@@ -53,7 +53,7 @@ module Legion
 
       if crypt
         require 'legion/crypt'
-        Legion::Crypt.start
+        Legion::Crypt.start(mode: Legion::Mode.current)
         Legion::Readiness.mark_ready(:crypt)
         setup_mtls_rotation
         # Phase 5: fetch short-lived bootstrap RMQ creds from Vault before transport connects.
@@ -585,11 +585,11 @@ module Legion
       end
 
       # Phase 5: Swap from bootstrap RMQ credentials to identity-scoped credentials.
-      # Gate on vault_connected? + dynamic_rmq_creds? — NOT on resolved? (fallback identity
-      # still needs scoped creds via the mode-based role).
+      # Gate on vault_connected? + the dynamic_rmq_creds setting — NOT on resolved?
+      # (fallback identity still needs scoped creds via the mode-based role).
       if defined?(Legion::Crypt) &&
          Legion::Crypt.respond_to?(:vault_connected?) && Legion::Crypt.vault_connected? &&
-         Legion::Crypt.respond_to?(:dynamic_rmq_creds?) && Legion::Crypt.dynamic_rmq_creds? &&
+         Legion::Settings[:crypt][:vault][:dynamic_rmq_creds] == true &&
          Legion::Crypt.respond_to?(:swap_to_identity_creds) &&
          !Legion::Mode.lite?
         log.info '[Identity] swapping to identity-scoped RMQ credentials'
@@ -920,7 +920,7 @@ module Legion
       Legion::Settings.load(force: true, config_dirs: Legion::Settings::Loader.default_directories.select { |d| Dir.exist?(d) })
       Legion::Readiness.mark_ready(:settings)
 
-      Legion::Crypt.start if defined?(Legion::Crypt)
+      Legion::Crypt.start(mode: Legion::Mode.current) if defined?(Legion::Crypt)
       Legion::Readiness.mark_ready(:crypt) if defined?(Legion::Crypt)
       # Phase 5: fetch bootstrap RMQ creds after Vault reconnects on reload.
       fetch_phase5_bootstrap_creds unless Legion::Mode.lite?
@@ -1172,7 +1172,7 @@ module Legion
       return unless defined?(Legion::Crypt)
       return unless Legion::Crypt.respond_to?(:fetch_bootstrap_rmq_creds)
       return unless Legion::Crypt.respond_to?(:vault_connected?) && Legion::Crypt.vault_connected?
-      return unless Legion::Crypt.respond_to?(:dynamic_rmq_creds?) && Legion::Crypt.dynamic_rmq_creds?
+      return unless Legion::Settings[:crypt][:vault][:dynamic_rmq_creds] == true
 
       Legion::Crypt.fetch_bootstrap_rmq_creds
     end
