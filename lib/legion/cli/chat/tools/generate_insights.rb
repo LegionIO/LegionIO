@@ -163,7 +163,7 @@ module Legion
               s = Legion::LLM::Scheduling.status
               result.merge!(s)
             end
-            result[:batch] = Legion::LLM::Batch.status if defined?(Legion::LLM::Batch)
+            result[:batch] = Legion::LLM::Scheduling::Batch.status if defined?(Legion::LLM::Scheduling::Batch)
             result.empty? ? nil : result
           rescue StandardError => e
             Legion::Logging.debug("GenerateInsights#scheduling_status failed: #{e.message}") if defined?(Legion::Logging)
@@ -172,12 +172,8 @@ module Legion
 
           def self.llm_status
             result = {}
-            if defined?(Legion::LLM::EscalationTracker)
-              s = Legion::LLM::EscalationTracker.summary
-              result[:escalations] = s[:total_escalations]
-            end
-            if defined?(Legion::LLM::ShadowEval)
-              s = Legion::LLM::ShadowEval.summary
+            if defined?(Legion::LLM::Quality::ShadowEval)
+              s = Legion::LLM::Quality::ShadowEval.summary
               result[:shadow_evals] = s[:total_evaluations]
             end
             result.empty? ? nil : result

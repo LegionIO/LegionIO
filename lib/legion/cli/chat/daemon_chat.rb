@@ -2,12 +2,9 @@
 
 require 'securerandom'
 require 'legion/cli/chat_command'
+require 'legion/cli/error'
 
-begin
-  require 'legion/llm/call/daemon_client'
-rescue LoadError
-  # legion-llm not yet loaded; DaemonClient must be defined before DaemonChat#ask is called.
-end
+require 'legion/llm/call/daemon_client'
 
 module Legion
   module CLI

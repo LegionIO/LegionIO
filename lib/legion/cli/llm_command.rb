@@ -179,17 +179,6 @@ module Legion
         end
 
         def collect_system
-          return {} unless defined?(Legion::LLM::Inventory::Discovery::System) # legit optional-gem guard (standards §6)
-
-          Legion::LLM::Inventory::Discovery::System.refresh! if Legion::LLM::Inventory::Discovery::System.stale?
-          {
-            platform:        Legion::LLM::Inventory::Discovery::System.platform,
-            total_memory_mb: Legion::LLM::Inventory::Discovery::System.total_memory_mb,
-            avail_memory_mb: Legion::LLM::Inventory::Discovery::System.available_memory_mb,
-            memory_pressure: Legion::LLM::Inventory::Discovery::System.memory_pressure?
-          }
-        rescue StandardError => e
-          handle_exception(e, level: :warn, operation: 'cli.llm.collect_system')
           {}
         end
 
@@ -201,11 +190,12 @@ module Legion
             next unless cfg[:enabled]
 
             models = [cfg[:default_model]].compact
-            if name == :ollama && defined?(Legion::LLM::Inventory) # legit optional-gem guard (standards §6)
+            if defined?(Legion::LLM::Inventory)
               begin
-                discovered = Legion::LLM::Inventory.lanes
-                                                   .select { |l| l[:provider_family].to_s == 'ollama' }
-                                                   .map { |l| l[:model] }.compact.uniq
+                snapshot = Legion::LLM::Inventory.snapshot
+                discovered = Legion::LLM::Inventory.models(
+                  snapshot: snapshot, filters: { provider_family: name }
+                )
                 models = discovered unless discovered.empty?
               rescue StandardError => e
                 handle_exception(e, level: :warn, operation: 'cli.llm.collect_models')

@@ -122,7 +122,7 @@ module Legion
               flight = @groups_fetch = { owner: Thread.current, result: Concurrent::IVar.new }
             end
           end
-          return flight[:result].value unless owner
+          return flight[:result].value! unless owner
 
           error = nil
           fetched = nil
@@ -184,8 +184,8 @@ module Legion
         def shutdown
           renewers.each_value do |r|
             r.stop!
-          rescue Exception # rubocop:disable Lint/RescueException
-            nil
+          rescue ::Exception => e # rubocop:disable Lint/RescueException
+            handle_exception(e, level: :warn, operation: 'identity.broker.shutdown')
           end
           renewers.clear
           static_leases.clear

@@ -281,4 +281,48 @@ RSpec.describe Legion::API::Routes::Extensions do
       expect(last_response.status).to eq(404)
     end
   end
+
+  describe 'POST /api/extension_catalog/:name/runners/:runner_name/functions/:function_name/invoke outcomes' do
+    [
+      ['task.completed', true, 201],
+      ['task.failed', false, 422],
+      ['task.blocked', false, 403],
+      ['task.exception', false, 500],
+      ['timeout', false, 504]
+    ].each do |status, success, http_status|
+      it "returns HTTP #{http_status} with the #{status} outcome" do
+        allow(Legion::Ingress).to receive(:run).and_return(
+          { success: success, status: status, result: nil }
+        )
+
+        post '/api/extension_catalog/lex-fake_ext/runners/things/functions/do_stuff/invoke',
+             '{}', 'CONTENT_TYPE' => 'application/json'
+
+        expect(last_response.status).to eq(http_status)
+        expect(Legion::JSON.load(last_response.body)[:data]).to include(success: success, status: status)
+      end
+    end
+
+    it 'preserves a numeric execution error status' do
+      allow(Legion::Ingress).to receive(:run).and_return(
+        { success: false, status: 'task.failed', error: { code: 503, message: 'backend unavailable' } }
+      )
+
+      post '/api/extension_catalog/lex-fake_ext/runners/things/functions/do_stuff/invoke',
+           '{}', 'CONTENT_TYPE' => 'application/json'
+
+      expect(last_response.status).to eq(503)
+      expect(Legion::JSON.load(last_response.body)[:data][:error]).to include(code: 503, message: 'backend unavailable')
+    end
+
+    it 'reports a runner-body NameError as an execution error' do
+      allow(Legion::Ingress).to receive(:run).and_raise(NameError, 'body constant missing')
+
+      post '/api/extension_catalog/lex-fake_ext/runners/things/functions/do_stuff/invoke',
+           '{}', 'CONTENT_TYPE' => 'application/json'
+
+      expect(last_response.status).to eq(500)
+      expect(Legion::JSON.load(last_response.body)[:error][:code]).to eq('execution_error')
+    end
+  end
 end

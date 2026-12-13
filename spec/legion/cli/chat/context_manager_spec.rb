@@ -60,8 +60,8 @@ RSpec.describe Legion::CLI::Chat::ContextManager do
 
     context 'with dedup strategy' do
       it 'removes duplicates when compressor is available' do
-        stub_const('Legion::LLM::Compressor', Module.new)
-        allow(Legion::LLM::Compressor).to receive(:deduplicate_messages).and_return(
+        stub_const('Legion::LLM::Context::Compressor', Module.new)
+        allow(Legion::LLM::Context::Compressor).to receive(:deduplicate_messages).and_return(
           { messages: [messages[1].to_h, messages[2].to_h, messages[3].to_h], removed: 1, original_count: 4 }
         )
 
@@ -72,8 +72,8 @@ RSpec.describe Legion::CLI::Chat::ContextManager do
       end
 
       it 'reports no duplicates found' do
-        stub_const('Legion::LLM::Compressor', Module.new)
-        allow(Legion::LLM::Compressor).to receive(:deduplicate_messages).and_return(
+        stub_const('Legion::LLM::Context::Compressor', Module.new)
+        allow(Legion::LLM::Context::Compressor).to receive(:deduplicate_messages).and_return(
           { messages: messages.map(&:to_h), removed: 0, original_count: 4 }
         )
 
@@ -85,8 +85,8 @@ RSpec.describe Legion::CLI::Chat::ContextManager do
 
     context 'with summarize strategy' do
       it 'uses LLM compressor summarization' do
-        stub_const('Legion::LLM::Compressor', Module.new)
-        allow(Legion::LLM::Compressor).to receive(:summarize_messages).and_return(
+        stub_const('Legion::LLM::Context::Compressor', Module.new)
+        allow(Legion::LLM::Context::Compressor).to receive(:summarize_messages).and_return(
           { summary: 'Discussion about caching and persistence in Legion.', compressed: true, original_count: 4 }
         )
 
@@ -105,8 +105,8 @@ RSpec.describe Legion::CLI::Chat::ContextManager do
 
     context 'with auto strategy' do
       it 'runs dedup and returns results' do
-        stub_const('Legion::LLM::Compressor', Module.new)
-        allow(Legion::LLM::Compressor).to receive(:deduplicate_messages).and_return(
+        stub_const('Legion::LLM::Context::Compressor', Module.new)
+        allow(Legion::LLM::Context::Compressor).to receive(:deduplicate_messages).and_return(
           { messages: messages.map(&:to_h), removed: 0, original_count: 4 }
         )
 

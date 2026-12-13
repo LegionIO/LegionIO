@@ -66,12 +66,13 @@ module Legion
           end
 
           def fleet_queue_depth(queue_name)
-            return nil unless defined?(Legion::Transport::Session)
+            return nil unless defined?(Legion::Transport::Connection)
 
-            channel = Legion::Transport::Session.channel
+            channel = Legion::Transport::Connection.channel
             queue = channel.queue(queue_name, passive: true)
             queue.message_count
-          rescue StandardError
+          rescue StandardError => e
+            Legion::Logging.warn("Fleet#fleet_queue_depth failed for #{queue_name}: #{e.message}")
             nil
           end
 

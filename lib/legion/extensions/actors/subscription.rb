@@ -274,7 +274,7 @@ module Legion
           consumer = @consumer
           return true unless consumer
 
-          channel = consumer.channel if consumer.respond_to?(:channel)
+          channel = consumer.respond_to?(:channel) ? consumer.channel : nil
           if channel.respond_to?(:open?) && !channel.open?
             raise IOError, 'closed subscription consumer could not be deregistered from recovery' unless deregister_consumer_from_recovery(channel, consumer)
           else

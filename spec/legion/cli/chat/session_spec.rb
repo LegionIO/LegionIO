@@ -2,7 +2,7 @@
 
 require 'spec_helper'
 
-ChatResponse = Struct.new(:content, :role, :tool_call?, :input_tokens, :output_tokens)
+ChatResponse = Struct.new(:content, :role, :tool_call?, :tokens, :routing)
 ChatChunk = Struct.new(:content)
 ChatModel = Struct.new(:id)
 
@@ -20,7 +20,7 @@ module RubyLLM
     def ask(msg, &block)
       @messages << { role: :user, content: msg }
       response = ChatResponse.new(content: "Echo: #{msg}", role: :assistant, tool_call?: false,
-                                  input_tokens: 10, output_tokens: 5)
+                                  tokens: { input_tokens: 10, output_tokens: 5 }, routing: { model: 'test-model' })
       block&.call(ChatChunk.new(content: "Echo: #{msg}"))
       @messages << { role: :assistant, content: response.content }
       response
@@ -37,6 +37,13 @@ require 'legion/cli/chat/session'
 
 RSpec.describe Legion::CLI::Chat::Session do
   subject(:session) { described_class.new(chat: RubyLLM::Chat.new) }
+
+  before do
+    allow(Legion::Settings).to receive(:[]).and_call_original
+    allow(Legion::Settings).to receive(:[]).with(:llm).and_return(
+      pricing: { 'test-model' => { input: 4, output: 14 } }
+    )
+  end
 
   it 'initializes with a chat object' do
     expect(session).to be_a(described_class)
@@ -67,19 +74,17 @@ RSpec.describe Legion::CLI::Chat::Session do
       expect(session.estimated_cost).to eq(0)
     end
 
-    it 'calculates cost from token usage' do
+    it 'calculates cost using configured model rates' do
       session.send_message('hello') # 10 input, 5 output per stub
       cost = session.estimated_cost
-      expected = (10 * described_class::INPUT_RATE) + (5 * described_class::OUTPUT_RATE)
-      expect(cost).to eq(expected)
+      expect(cost).to be_within(0.000000001).of(0.00011)
     end
 
     it 'accumulates across multiple messages' do
       session.send_message('hello')
       session.send_message('world')
       cost = session.estimated_cost
-      expected = (20 * described_class::INPUT_RATE) + (10 * described_class::OUTPUT_RATE)
-      expect(cost).to eq(expected)
+      expect(cost).to be_within(0.000000001).of(0.00022)
     end
   end
 
@@ -91,9 +96,9 @@ RSpec.describe Legion::CLI::Chat::Session do
 
     it 'raises BudgetExceeded when cost reaches limit' do
       # Each message: 10 input + 5 output tokens
-      # Cost per msg: 10 * 0.000003 + 5 * 0.000015 = ~0.000105
+      # Configured model cost: (10 * $4 + 5 * $14) / 1_000_000 = $0.00011.
       budget_session = described_class.new(chat: RubyLLM::Chat.new, budget_usd: 0.0001)
-      budget_session.send_message('first') # costs ~0.000105, exceeds 0.0001
+      budget_session.send_message('first')
       expect { budget_session.send_message('second') }.to raise_error(
         described_class::BudgetExceeded, /Budget exceeded/
       )

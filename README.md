@@ -221,3 +221,28 @@ the required gem for normal installations.
 Explicit input schemas remain authoritative. Synthesized schemas mark required
 positional and keyword arguments as required; arguments without type metadata
 use an unconstrained property schema instead of a fabricated string type.
+
+## Runner outcomes
+
+Extension runners return a Hash. Explicit failure outcomes fail the task;
+exceptions retain their original diagnostics, and nil or scalar returns are
+contract errors. Local execution follows the same outcome contract without
+creating task records or publishing subtasks.
+
+Catalog invocation endpoints return `201` for completed work, `422` for explicit
+failures, `403` for blocked work, `500` for execution exceptions, and `504` for
+timeouts. Explicit numeric execution error statuses are preserved. Queued AMQP
+dispatch still returns `202`; acceptance is not proof that the runner completed.
+
+## LLM capability consumers
+
+CLI and API consumers require `legion-llm >= 0.16.41`. Provider health reads
+instance availability and models from one inventory snapshot; it does not
+invent circuit-breaker state. Chat costs and budget enforcement use configured
+`llm.pricing` rates per million tokens, with the metering owner's
+`llm.metering.unknown_model_price` policy for unlisted models.
+
+Arbitrage and escalation status tools have been removed because their backing
+features no longer exist. Digital-worker consent remains governed by the worker
+registry; worker identities are not passed to the unrelated cognitive consent
+domain API.

@@ -114,6 +114,7 @@ module Legion
 
             if request.env['HTTP_X_LEGION_SYNC'] == 'true'
               result = Legion::API::SyncDispatch.dispatch(exchange_name, routing_key, payload, envelope)
+              context.status result_http_status(result)
               return Legion::JSON.dump(result)
             else
               unless defined?(Legion::Transport) &&
@@ -144,6 +145,7 @@ module Legion
             source:        'lex_dispatch',
             generate_task: true
           )
+          context.status result_http_status(result)
 
           response_body = envelope.merge(
             status: result[:status],
@@ -277,6 +279,7 @@ module Legion
             check_subtask: true,
             generate_task: true
           )
+          context.status result_http_status(result)
 
           response_body = envelope.merge(
             status: result[:status],
@@ -286,10 +289,26 @@ module Legion
           Legion::JSON.dump(response_body)
         end
 
+        def self.result_http_status(result)
+          return 200 unless result.is_a?(Hash)
+
+          status = result[:status].to_s
+          return 200 unless result[:success] == false ||
+                            %w[task.failed task.exception task.blocked failed timeout].include?(status)
+
+          error_code = result[:error][:code] if result[:error].is_a?(Hash)
+          return error_code if error_code.is_a?(Integer) && error_code.between?(400, 599)
+          return 403 if status == 'task.blocked'
+          return 504 if status == 'timeout'
+          return 500 if status == 'task.exception'
+
+          422
+        end
+
         class << self
           private :register_discovery, :register_dispatch, :dispatch_request, :parse_header_integer,
                   :build_envelope, :extension_loaded_locally?, :definition_blocks_remote?, :dispatch_async_amqp,
-                  :hook_base_subclass?, :dispatch_hook
+                  :hook_base_subclass?, :dispatch_hook, :result_http_status
         end
       end
     end

@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative 'digital_worker/registry'
+
 module Legion
   module Ingress
     MAX_PAYLOAD_SIZE = 524_288 # 512KB serialized
@@ -94,20 +96,20 @@ module Legion
         end
 
         if local_runner?(rc)
-          Legion::Logging.debug "[Ingress] local short-circuit: #{rc}.#{fn}" if defined?(Legion::Logging)
-          ctx = message.merge(runner_class: rc.to_s, function: fn.to_s)
-          return Legion::Context.with_task_context(ctx) { resolved_rc.send(fn.to_sym, **message) }
+          Legion::Logging.debug "[Ingress] local execution without task creation: #{rc}.#{fn}" if defined?(Legion::Logging)
+          check_subtask = false
+          generate_task = false
         end
 
         runner_block = lambda {
           ctx = message.merge(runner_class: rc.to_s, function: fn.to_s)
           Legion::Context.with_task_context(ctx) do
             Legion::Runner.run(
+              **message,
               runner_class:  resolved_rc,
               function:      fn,
               check_subtask: check_subtask,
-              generate_task: generate_task,
-              **message
+              generate_task: generate_task
             )
           end
         }

@@ -106,9 +106,9 @@ module Legion
                Legion::Crypt.kerberos_principal
               @resolved_identity = Legion::Crypt.kerberos_principal
               @identity_source = :kerberos
-            elsif entra_principal
-              @resolved_identity = entra_principal
-              @identity_source = :entra
+            elsif identity_process_principal
+              @resolved_identity = identity_process_principal
+              @identity_source = :identity_process
             end
 
             @resolved_identity
@@ -121,18 +121,15 @@ module Legion
 
           private
 
-          def entra_principal
-            return nil unless defined?(Legion::Extensions::MicrosoftTeams::Helpers::TokenCache)
+          def identity_process_principal
+            return nil unless Legion::Identity::Process.respond_to?(:trust) &&
+                              Legion::Identity::Process.respond_to?(:canonical_name)
+            return nil unless %i[verified authenticated].include?(Legion::Identity::Process.trust)
 
-            cache = Legion::Extensions::MicrosoftTeams::Helpers::TokenCache
-            return nil unless cache.respond_to?(:instance)
-
-            instance = cache.instance
-            return nil unless instance.respond_to?(:user_principal)
-
-            principal = instance.user_principal
-            principal unless principal.nil? || principal.empty?
-          rescue StandardError
+            principal = Legion::Identity::Process.canonical_name
+            principal unless principal.nil? || principal.empty? || principal == 'anonymous'
+          rescue StandardError => e
+            Legion::Logging.warn("[Secret] identity resolution failed: #{e.message}") if defined?(Legion::Logging)
             nil
           end
         end

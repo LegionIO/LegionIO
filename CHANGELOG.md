@@ -18,14 +18,26 @@
 - Render CLI intent, help, and scalar results through text output rather than hash-detail formatting.
 - Consume Claude hook session, transcript, and working-directory inputs; honor the current session environment variable, encode project paths correctly, and report successful ingestion counts.
 - Read Apollo team-memory response envelopes and load the namespaced LLM daemon client.
+- Propagate runner exceptions, explicit failure outcomes, and invalid non-Hash returns instead of fabricating successful completion.
+- Preserve original runner error details through ingress and API dispatch; local execution uses the same outcome contract without creating task records or publishing subtasks.
+- Convert function names to strings for Sequel task preflight lookups.
+- Return truthful catalog invocation statuses for completed, failed, blocked, exceptional, and timed-out work, including explicit numeric error statuses.
+- Use the current conversation, inventory, metering, compression, scheduling, shadow-evaluation, and transport APIs in CLI and API consumers.
+- Report each provider instance's actual availability and model inventory from one snapshot, including partially unavailable providers.
+- Apply configured model pricing to chat cost tracking and budget enforcement instead of load-order-dependent hardcoded rates.
+- Use authenticated, verified process identity for Teams secret lookup rather than a deleted token cache.
+- Keep digital-worker consent in its existing registry policy instead of invoking a nonexistent cross-domain consent API.
 
 ### Added
 - Publish function-level tool trigger provenance in generated tool classes, registry metadata, and API catalog responses, with legacy trigger words derived from the scoped sources.
 - Permit authenticated administrators to request HTTP reloads, deferring teardown until the response completes; anonymous callers and non-administrators remain denied.
 
+### Removed
+- Remove obsolete arbitrage and escalation chat tools whose backing LLM features no longer exist.
+
 ### Dependencies
 - Require `legion-crypt >= 1.6.2` and `legion-settings >= 1.4.7` for the canonical certificate settings and trigger normalization contracts.
-- Require `legion-llm >= 0.13.0` for the namespaced daemon-client API.
+- Require `legion-llm >= 0.16.41` for the current inventory, metering, conversation, and daemon-client contracts.
 - Use the immutable merged Settings companion source for CI and security checks during coordinated dependency validation.
 
 ## [1.9.52] - 2026-08-07

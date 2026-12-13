@@ -158,8 +158,8 @@ module Legion
               check_subtask: body.fetch(:check_subtask, true),
               generate_task: body.fetch(:generate_task, true)
             )
-            json_response(result, status_code: 201)
-          rescue NameError => e
+            json_response(result, status_code: Legion::API::Routes::Extensions.result_http_status(result: result, success_status: 201))
+          rescue Legion::Ingress::InvalidRunnerClass => e
             json_error('invalid_runner', e.message, status_code: 422)
           rescue StandardError => e
             Legion::Logging.error "API POST /api/extension_catalog invoke: #{e.class} - #{e.message}" if defined?(Legion::Logging)
@@ -236,6 +236,19 @@ module Legion
             }.compact
           end
 
+          def result_http_status(result:, success_status:)
+            return success_status unless result.is_a?(Hash)
+            return success_status unless result[:success] == false ||
+                                         %w[task.failed task.exception task.blocked failed timeout].include?(result[:status].to_s)
+
+            error_code = result[:error][:code] if result[:error].is_a?(Hash)
+            return error_code if error_code.is_a?(Integer) && error_code.between?(400, 599)
+            return 403 if result[:status].to_s == 'task.blocked'
+            return 504 if result[:status].to_s == 'timeout'
+            return 500 if result[:status].to_s == 'task.exception'
+
+            422
+          end
           private :register_loaded_summary_route, :register_tools_route, :register_available_route,
                   :register_extension_routes, :register_runner_routes, :register_function_routes,
                   :register_invoke_route

@@ -168,6 +168,27 @@ RSpec.describe Legion::Extensions::Actors::Subscription, 'shutdown' do
     pool.shutdown
   end
 
+  it 'dead-letters malformed public-key ciphertext after its retry budget without acknowledging or running it' do
+    keypair = OpenSSL::PKey::RSA.new(2048)
+    allow(Legion::Crypt).to receive(:private_key).and_return(keypair)
+    allow(actor).to receive(:process_message).and_call_original
+    metadata = instance_double(
+      Bunny::MessageProperties,
+      content_encoding: 'encrypted/pk',
+      content_type:     'application/json',
+      headers:          { 'x-retry-count' => Legion::Extensions::Actors::RetryPolicy.retry_threshold }
+    )
+    expect(queue).to receive(:reject).with(delivery.delivery_tag, requeue: false)
+    expect(queue).not_to receive(:acknowledge)
+    expect(runner).not_to receive(:insert)
+
+    @delivery_callback.call(delivery, metadata, ['not encrypted'].pack('m0'))
+
+    expect(actor).to have_received(:handle_exception).with(
+      kind_of(StandardError), lex: 'test', fn: nil, routing_key: delivery.routing_key
+    )
+  end
+
   it 'does not republish a completed invocation when its original channel cannot acknowledge' do
     allow(runner).to receive(:insert)
     error = Bunny::ChannelAlreadyClosed.new('closed during acknowledgement', channel)

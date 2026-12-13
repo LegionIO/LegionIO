@@ -1,17 +1,13 @@
 # frozen_string_literal: true
 
 require 'legion/cli/chat_command'
+require 'legion/llm/metering/estimator'
 
 module Legion
   module CLI
     class Chat
       class Session
         class BudgetExceeded < StandardError; end
-
-        # Conservative per-token rates (USD) — roughly Sonnet-class pricing.
-        # Used as a safety cap, not a billing system.
-        INPUT_RATE  = 0.003 / 1000.0  # $3 per million input tokens
-        OUTPUT_RATE = 0.015 / 1000.0  # $15 per million output tokens
 
         attr_reader :chat, :stats, :cache_hits_tokens
         attr_accessor :budget_usd
@@ -66,19 +62,21 @@ module Legion
           response = @chat.ask(message, &wrapped_block)
           @stats[:messages_received] += 1
 
-          if response.respond_to?(:input_tokens)
-            in_tok  = response.input_tokens || 0
-            out_tok = response.output_tokens || 0
+          tokens = response.respond_to?(:tokens) && response.tokens.is_a?(Hash) ? response.tokens : {}
+          in_tok = tokens[:input_tokens].to_i
+          out_tok = tokens[:output_tokens].to_i
+          unless tokens.empty?
             @stats[:input_tokens]  = (@stats[:input_tokens] || 0) + in_tok
             @stats[:output_tokens] = (@stats[:output_tokens] || 0) + out_tok
 
-            resp_model = response.respond_to?(:model_id) ? response.model_id : model_id
+            routing = response.respond_to?(:routing) && response.routing.is_a?(Hash) ? response.routing : {}
+            resp_model = routing[:model] || model_id
             entry = @model_usage[resp_model.to_s]
             entry[:input_tokens]  += in_tok
             entry[:output_tokens] += out_tok
             entry[:requests]      += 1
 
-            @cache_hits_tokens += response.cache_read_input_tokens.to_i if response.respond_to?(:cache_read_input_tokens) && response.cache_read_input_tokens
+            @cache_hits_tokens += tokens[:cache_read_input_tokens].to_i
           end
 
           emit(:llm_complete, { turn: current_turn, user_message: message })
@@ -87,16 +85,10 @@ module Legion
         end
 
         def estimated_cost
-          if cost_estimator_available? && @model_usage.any?
-            @model_usage.sum do |model, usage|
-              Legion::LLM::CostEstimator.estimate(
-                model_id: model, input_tokens: usage[:input_tokens], output_tokens: usage[:output_tokens]
-              )
-            end
-          else
-            input  = (@stats[:input_tokens] || 0) * INPUT_RATE
-            output = (@stats[:output_tokens] || 0) * OUTPUT_RATE
-            input + output
+          @model_usage.sum do |model, usage|
+            Legion::LLM::Metering::Pricing.estimate(
+              model_id: model, input_tokens: usage[:input_tokens], output_tokens: usage[:output_tokens]
+            )
           end
         end
 
@@ -106,13 +98,9 @@ module Legion
 
         def cost_breakdown
           @model_usage.map do |model, usage|
-            cost = if cost_estimator_available?
-                     Legion::LLM::CostEstimator.estimate(
-                       model_id: model, input_tokens: usage[:input_tokens], output_tokens: usage[:output_tokens]
-                     )
-                   else
-                     (usage[:input_tokens] * INPUT_RATE) + (usage[:output_tokens] * OUTPUT_RATE)
-                   end
+            cost = Legion::LLM::Metering::Pricing.estimate(
+              model_id: model, input_tokens: usage[:input_tokens], output_tokens: usage[:output_tokens]
+            )
             { model: model, input_tokens: usage[:input_tokens], output_tokens: usage[:output_tokens],
               requests: usage[:requests], cost: cost }
           end
@@ -130,10 +118,6 @@ module Legion
         end
 
         private
-
-        def cost_estimator_available?
-          defined?(Legion::LLM::CostEstimator)
-        end
 
         def check_budget!
           return unless @budget_usd

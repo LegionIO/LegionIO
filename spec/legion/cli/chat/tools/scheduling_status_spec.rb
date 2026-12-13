@@ -38,7 +38,7 @@ RSpec.describe Legion::CLI::Chat::Tools::SchedulingStatus do
 
   before do
     stub_const('Legion::LLM::Scheduling', scheduling_mod)
-    stub_const('Legion::LLM::Batch', batch_mod)
+    stub_const('Legion::LLM::Scheduling::Batch', batch_mod)
   end
 
   describe '#execute' do
@@ -72,7 +72,7 @@ RSpec.describe Legion::CLI::Chat::Tools::SchedulingStatus do
     end
 
     it 'handles missing batch module' do
-      hide_const('Legion::LLM::Batch')
+      hide_const('Legion::LLM::Scheduling::Batch')
       result = tool.call(action: 'batch')
       expect(result).to eq('Batch module not available.')
     end

@@ -37,8 +37,6 @@ require 'legion/cli/chat/tools/provider_health'
 require 'legion/cli/chat/tools/model_comparison'
 require 'legion/cli/chat/tools/shadow_eval_status'
 require 'legion/cli/chat/tools/entity_extract'
-require 'legion/cli/chat/tools/arbitrage_status'
-require 'legion/cli/chat/tools/escalation_status'
 require 'legion/cli/chat/tools/graph_explore'
 require 'legion/cli/chat/tools/scheduling_status'
 require 'legion/cli/chat/tools/memory_status'
@@ -85,8 +83,6 @@ module Legion
           Tools::ModelComparison,
           Tools::ShadowEvalStatus,
           Tools::EntityExtract,
-          Tools::ArbitrageStatus,
-          Tools::EscalationStatus,
           Tools::GraphExplore,
           Tools::SchedulingStatus,
           Tools::MemoryStatus

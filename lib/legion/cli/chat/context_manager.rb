@@ -7,7 +7,7 @@ module Legion
     class Chat
       # Manages conversation context window size through deduplication,
       # stopword compression, and LLM-based summarization.
-      # Integrates with Legion::LLM::Compressor when available.
+      # Integrates with Legion::LLM::Context::Compressor when available.
       module ContextManager
         COMPACT_THRESHOLD = 40
         TOKEN_ESTIMATE_RATIO = 4 # ~4 chars per token
@@ -82,7 +82,7 @@ module Legion
 
           def summarize_compact(session, messages)
             if compressor_available?
-              result = Legion::LLM::Compressor.summarize_messages(messages, max_tokens: 2000)
+              result = Legion::LLM::Context::Compressor.summarize_messages(messages, max_tokens: 2000)
               if result[:compressed]
                 session.chat.reset_messages!
                 session.chat.add_message(role: :assistant, content: result[:summary])
@@ -97,7 +97,7 @@ module Legion
           def try_dedup(messages)
             return nil unless compressor_available?
 
-            Legion::LLM::Compressor.deduplicate_messages(messages, threshold: 0.85)
+            Legion::LLM::Context::Compressor.deduplicate_messages(messages, threshold: 0.85)
           rescue StandardError => e
             log_debug("dedup failed: #{e.message}")
             nil
@@ -108,7 +108,7 @@ module Legion
               content = msg[:content].to_s
               next msg if content.length < 50
 
-              compressed_content = Legion::LLM::Compressor.compress(content, level: 2)
+              compressed_content = Legion::LLM::Context::Compressor.compress(content, level: 2)
               msg.merge(content: compressed_content)
             end
             { messages: compressed }
@@ -123,7 +123,7 @@ module Legion
           end
 
           def compressor_available?
-            defined?(Legion::LLM::Compressor)
+            defined?(Legion::LLM::Context::Compressor)
           end
 
           def log_debug(msg)
