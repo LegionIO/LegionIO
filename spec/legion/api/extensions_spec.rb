@@ -141,14 +141,39 @@ RSpec.describe Legion::API::Routes::Extensions do
     let(:tool_entries) do
       [
         { name: 'get_key', description: 'Get a key', extension: 'redis', runner: 'keys',
-          deferred: false, trigger_words: %w[redis key], source: 'lex', sticky: false },
+          deferred: false, trigger_sources: { extension: ['redis'], runner: ['key'], function: [], declared: [] },
+          trigger_words: %w[redis key], source: 'lex', sticky: false },
         { name: 'run_query', description: 'Run a query', extension: 'data', runner: 'sql',
-          deferred: true, trigger_words: [], source: 'lex', sticky: false }
+          deferred: true, trigger_sources: { extension: [], runner: [], function: [], declared: [] },
+          trigger_words: [], source: 'lex', sticky: false }
       ]
     end
 
     before do
       allow(Legion::Settings::Extensions).to receive(:tools).and_return(tool_entries)
+    end
+
+    it 'returns trigger_sources alongside effective trigger_words' do
+      get '/api/extensions/tools'
+
+      body = Legion::JSON.load(last_response.body)
+      entry = body[:data][:tools].find { |tool| tool[:name] == 'get_key' }
+      expect(entry).to include(
+        trigger_sources: {
+          extension: ['redis'],
+          runner:    ['key'],
+          function:  [],
+          declared:  []
+        },
+        trigger_words:   %w[redis key]
+      )
+    end
+
+    it 'keeps triggered filtering based on nonempty effective trigger_words' do
+      get '/api/extensions/tools?triggered=true'
+
+      body = Legion::JSON.load(last_response.body)
+      expect(body[:data][:tools].map { |tool| tool[:name] }).to eq(['get_key'])
     end
 
     it 'returns 200 with serialized tools (regression: helpers are class methods, not instance)' do

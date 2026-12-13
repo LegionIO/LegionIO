@@ -5,6 +5,7 @@ require 'rack/test'
 require 'sinatra/base'
 require 'legion/api/helpers'
 require 'legion/api/validators'
+require 'legion/rbac/entra_claims_mapper'
 
 # ---------------------------------------------------------------------------
 # Stub the optional ruby-saml gem so specs run without it installed.
@@ -95,7 +96,7 @@ RSpec.describe 'SAML Auth API routes' do
         want_assertions_signed:    false,
         want_assertions_encrypted: false,
         default_role:              'worker',
-        group_map:                 {}
+        group_map:                 { 'group-a': 'admin' }
       }
     }
   end
@@ -199,10 +200,11 @@ RSpec.describe 'SAML Auth API routes' do
       expect(body[:data][:expires_in]).to eq(28_800)
     end
 
-    it 'returns roles array' do
+    it 'returns configured roles from SAML group claims' do
       post '/api/auth/saml/acs', valid_params
       body = Legion::JSON.load(last_response.body)
-      expect(body[:data][:roles]).to be_an(Array)
+
+      expect(body[:data][:roles]).to eq(['admin'])
     end
 
     it 'returns display name' do
@@ -316,37 +318,18 @@ RSpec.describe 'SAML Auth API routes' do
   end
 
   describe 'Routes::AuthSaml.map_roles' do
-    context 'when Legion::Rbac::ClaimsMapper is not loaded' do
-      it 'returns the default worker role' do
-        roles = Legion::API::Routes::AuthSaml.map_roles(['some-group'])
-        expect(roles).to eq(['worker'])
-      end
+    it 'maps configured SAML groups through EntraClaimsMapper' do
+      roles = Legion::API::Routes::AuthSaml.map_roles(['group-a'])
+
+      expect(roles).to eq(['admin'])
     end
 
-    context 'when Legion::Rbac::ClaimsMapper is available' do
-      before do
-        mapper = Module.new do
-          def self.groups_to_roles(groups, group_map: {}, default_role: 'worker')
-            groups.map { |g| group_map[g] || default_role }
-          end
-        end
-        stub_const('Legion::Rbac::ClaimsMapper', mapper)
-      end
+    it 'uses configured default_role when no group maps' do
+      allow(Legion::API::Routes::AuthSaml).to receive(:resolve_saml_config).and_return(
+        enabled: true, group_map: {}, default_role: 'governance-observer'
+      )
 
-      it 'delegates to ClaimsMapper.groups_to_roles' do
-        roles = Legion::API::Routes::AuthSaml.map_roles(['admin-group'])
-        expect(roles).to eq(['worker'])
-      end
-
-      it 'applies group_map when configured' do
-        allow(Legion::API::Routes::AuthSaml).to receive(:resolve_saml_config).and_return(
-          enabled:      true,
-          group_map:    { 'admin-group' => 'admin' },
-          default_role: 'worker'
-        )
-        roles = Legion::API::Routes::AuthSaml.map_roles(['admin-group'])
-        expect(roles).to eq(['admin'])
-      end
+      expect(Legion::API::Routes::AuthSaml.map_roles(['unmapped'])).to eq(['governance-observer'])
     end
   end
 

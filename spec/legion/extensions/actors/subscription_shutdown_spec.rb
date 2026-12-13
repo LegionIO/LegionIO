@@ -11,7 +11,11 @@ RSpec.describe Legion::Extensions::Actors::Subscription, 'shutdown' do
   let(:release) { Concurrent::Event.new }
   let(:cancelled) { Concurrent::Event.new }
   let(:events) { Queue.new }
-  let(:channel) { double('channel', work_pool: pool, prefetch: nil, register_queue: nil, open?: true) }
+  let(:connection) { double('connection', recovering_from_network_failure?: false) }
+  let(:channel) do
+    double('channel', work_pool: pool, prefetch: nil, register_queue: nil, open?: true, connection: connection,
+                      consumers: {}, delete_recorded_consumer: nil, unregister_consumer: nil)
+  end
   let(:queue) { double('queue', channel: channel, name: 'shutdown.test') }
   let(:consumer) { double('consumer') }
   let(:runner) { double('runner') }
@@ -111,8 +115,12 @@ RSpec.describe Legion::Extensions::Actors::Subscription, 'shutdown' do
     end
   end
 
-  it 'retains a failed cancellation instead of declaring the subscription drained' do
-    allow(consumer).to receive(:cancel).and_raise(IOError, 'cancel failed')
+  it 'retries a failed cancellation without closing active resources' do
+    attempts = 0
+    allow(consumer).to receive(:cancel) do
+      attempts += 1
+      raise IOError, 'cancel failed' if attempts == 1
+    end
 
     actor.cancel
 
@@ -120,10 +128,44 @@ RSpec.describe Legion::Extensions::Actors::Subscription, 'shutdown' do
       actor.await_stopped(deadline: ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) + 2)
     end.to raise_error(IOError, 'cancel failed')
     expect(channel).not_to have_received(:close)
+
+    actor.cancel
+
+    expect(actor.await_stopped(deadline: ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) + 2)).to be true
+    actor.close
+    expect(consumer).to have_received(:cancel).twice
     expect(actor).to have_received(:handle_exception).with(instance_of(IOError), level: :error, operation: :subscription_cancel)
   ensure
     pool.shutdown
-    actor.instance_variable_set(:@cancel_error, nil)
+  end
+
+  it 'treats a closed consumer channel as already cancelled' do
+    allow(consumer).to receive(:channel).and_return(channel)
+    allow(consumer).to receive(:consumer_tag).and_return('consumer-tag')
+    allow(channel).to receive(:delete_recorded_consumer)
+    allow(channel).to receive(:open?).and_return(false)
+
+    actor.cancel
+
+    expect(actor.await_stopped(deadline: ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) + 2)).to be true
+    expect(consumer).not_to have_received(:cancel)
+  ensure
+    pool.shutdown
+  end
+
+  it 'treats a closed-channel cancellation error as already cancelled' do
+    error = Bunny::ChannelAlreadyClosed.new('channel closed', channel)
+    allow(channel).to receive(:delete_recorded_consumer)
+    allow(consumer).to receive(:channel).and_return(channel)
+    allow(consumer).to receive(:consumer_tag).and_return('consumer-tag')
+    allow(consumer).to receive(:cancel).and_raise(error)
+
+    actor.cancel
+
+    expect(actor.await_stopped(deadline: ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) + 2)).to be true
+    expect(pool.running?).to be false
+  ensure
+    pool.shutdown
   end
 
   it 'does not republish a completed invocation when its original channel cannot acknowledge' do

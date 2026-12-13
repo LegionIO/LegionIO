@@ -2,6 +2,7 @@
 
 require 'sinatra/base'
 require 'legion/json'
+require 'rack/body_proxy'
 require_relative 'events'
 require_relative 'readiness'
 require_relative 'api/default_settings'
@@ -121,9 +122,18 @@ module Legion
     end
 
     post '/api/reload' do
-      log.error "[api] reload attempted by #{request.ip} — blocked"
-      halt 418, { 'Content-Type' => 'application/json' },
-           Legion::JSON.dump({ error: 'reload is disabled', status: 418 })
+      halt 401, json_error('unauthorized', 'authentication is required', status_code: 401) unless authenticated?
+      unless Array(current_claims[:roles]).any? { |role| role.to_s == 'admin' }
+        halt 403, json_error('forbidden', 'administrator role is required', status_code: 403)
+      end
+
+      Rack::BodyProxy.new([json_response({ status: 'reload_requested' }, status_code: 202)]) do
+        Thread.new do
+          Legion.reload
+        rescue StandardError => e
+          Legion::Logging.log_exception(e, payload_summary: 'API service reload failed', component_type: :api)
+        end
+      end
     end
 
     # Global error handlers

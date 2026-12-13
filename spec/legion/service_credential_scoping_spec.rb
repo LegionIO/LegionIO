@@ -6,7 +6,9 @@ require 'legion/service'
 # Specs for Phase 5 Credential Scoping — service.rb integration
 # Covers §8 of docs/plans/2026-04-07-credential-scoping-design.md
 RSpec.describe Legion::Service do
-  subject(:service) { described_class.allocate }
+  subject(:service) do
+    described_class.allocate.tap { |instance| instance.instance_variable_set(:@lifecycle_mutex, Mutex.new) }
+  end
 
   # ---------------------------------------------------------------------------
   # Helpers
@@ -533,7 +535,7 @@ RSpec.describe Legion::Service do
 
       extensions_mod = Module.new do
         def self.respond_to?(method, *) = method == :shutdown ? true : super
-        def self.shutdown = true
+        def self.shutdown(**) = true
       end
       stub_const('Legion::Extensions', extensions_mod)
 
@@ -543,6 +545,8 @@ RSpec.describe Legion::Service do
 
       cache_mod = Module.new { def self.shutdown = nil }
       stub_const('Legion::Cache', cache_mod)
+
+      stub_const('Legion::Apollo', Module.new { def self.shutdown = nil })
     end
 
     context 'when Crypt responds to revoke_bootstrap_lease' do
@@ -587,9 +591,6 @@ RSpec.describe Legion::Service do
 
   describe '#reload — bootstrap fetch and resolve_secrets! after Crypt.start' do
     before do
-      # Stop the guard from early-exiting
-      service.instance_variable_set(:@reloading, false)
-
       allow(service).to receive(:shutdown_network_watchdog)
       allow(service).to receive(:shutdown_api)
       allow(service).to receive(:shutdown_apm)
@@ -650,7 +651,7 @@ RSpec.describe Legion::Service do
       extensions_mod = Module.new do
         def self.respond_to?(mth, *) = %i[flush_pending_registrations! shutdown loaded_extension_modules].include?(mth) || super
         def self.flush_pending_registrations! = nil
-        def self.shutdown = true
+        def self.shutdown(**) = true
         def self.loaded_extension_modules = []
       end
       tools_mod = Module.new { def self.clear = nil }
@@ -671,6 +672,7 @@ RSpec.describe Legion::Service do
         data:       { connected: false },
         llm:        { connected: false },
         rbac:       { connected: false },
+        crypt:      { mtls: { enabled: false } },
         extensions: { shutdown_timeout: 5 }
       }
       allow(Legion::Settings).to receive(:[]) { |k| settings_hash[k] }

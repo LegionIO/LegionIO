@@ -57,6 +57,8 @@ module Legion
       check_pid
       daemonize if daemonize?
       write_pid
+      yield if block_given?
+      Dir.chdir '/' if daemonize?
       trap_signals
       retrap_after_puma
 
@@ -80,7 +82,6 @@ module Legion
       exit if fork
       ::Process.setsid
       exit if fork
-      Dir.chdir '/'
     end
 
     def write_pid

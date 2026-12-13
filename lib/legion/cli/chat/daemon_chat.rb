@@ -118,7 +118,7 @@ module Legion
         private
 
         def call_daemon_inference
-          Legion::LLM::DaemonClient.inference(
+          Legion::LLM::Call::DaemonClient.inference(
             messages:        build_messages,
             tools:           build_tool_schemas,
             model:           @model.id,

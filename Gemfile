@@ -10,7 +10,10 @@ gem 'mysql2'
 
 gem 'legion-data', path: '../legion-data' if File.exist?(File.expand_path('../legion-data', __dir__))
 gem 'legion-logging', path: '../legion-logging' if File.exist?(File.expand_path('../legion-logging', __dir__))
-gem 'legion-settings', path: '../legion-settings' if File.exist?(File.expand_path('../legion-settings', __dir__))
+settings_path = %w[.ci-dependencies/legion-settings ../legion-settings].find do |path|
+  File.directory?(File.expand_path(path, __dir__))
+end
+gem 'legion-settings', path: settings_path if settings_path
 
 gem 'legion-apollo', path: '../legion-apollo' if File.exist?(File.expand_path('../legion-apollo', __dir__))
 gem 'legion-gaia', path: '../legion-gaia' if File.exist?(File.expand_path('../legion-gaia', __dir__))
@@ -49,6 +52,7 @@ group :test do
   gem 'faraday'
   gem 'faraday-net_http'
   gem 'graphql'
+  gem 'legion-rbac'
   gem 'lex-codegen'
   gem 'lex-eval'
   gem 'rack-test'

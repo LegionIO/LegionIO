@@ -60,14 +60,32 @@ RSpec.describe Legion::Extensions, '.shutdown' do
     expect(described_class).not_to have_received(:transition_loaded_extensions)
   end
 
-  it 'does not declare success or clear handles after a cancellation error' do
+  it 'drains healthy actors and dispatch after one actor reports a cancellation error' do
     allow(first).to receive(:await_stopped).and_raise(IOError, 'cancel failed')
+    allow(Legion::Dispatch).to receive(:shutdown).and_return(true)
     allow(described_class).to receive(:handle_exception)
 
-    expect { described_class.shutdown }.to raise_error(IOError, 'cancel failed')
+    expect(described_class.shutdown).to be false
 
+    expect(first).to have_received(:cancel)
+    expect(second).to have_received(:cancel)
+    expect(second).to have_received(:await_stopped)
+    expect(Legion::Dispatch).to have_received(:shutdown)
     expect(instances).to eq([first, second])
     expect(first).not_to have_received(:close)
+  end
+
+  it 'continues awaiting and dispatch after one actor cancellation raises' do
+    allow(first).to receive(:cancel).and_raise(IOError, 'cancel failed')
+    allow(Legion::Dispatch).to receive(:shutdown).and_return(true)
+    allow(described_class).to receive(:handle_exception)
+
+    expect(described_class.shutdown).to be false
+
+    expect(second).to have_received(:cancel)
+    expect(second).to have_received(:await_stopped)
+    expect(Legion::Dispatch).to have_received(:shutdown)
+    expect(instances).to eq([first, second])
   end
 
   it 'retains actors when local dispatch still has an accepted job' do

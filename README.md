@@ -184,8 +184,40 @@ and local dispatch jobs before closing shared dependencies. Subscription channel
 remain open until their buffered deliveries finish and delivery workers exit.
 Messages still ready at RabbitMQ remain queued for another consumer or restart.
 
-Actor drain has no automatic force-close deadline. The former
-`extensions.shutdown_timeout` setting no longer terminates active actors. A slow
-or stuck runner can therefore delay shutdown; dependency connections remain
-available while it finishes. This ordering also applies to timer, poll, one-shot,
-and loop actors. It does not change the delivery guarantees of the transport.
+`extensions.shutdown_timeout` bounds each actor drain attempt; `nil` imposes no
+time limit. An expired deadline, failed cancellation, or in-progress broker
+recovery reports an incomplete drain and retains dependencies for a later
+attempt. It never force-closes resources still used by active work. The process
+retries incomplete shutdowns, so a stuck runner can still delay process exit.
+This ordering also applies to timer, poll, one-shot, and loop actors and does
+not change the transport's delivery guarantees.
+
+Reloads and shutdowns have one lifecycle owner. An incomplete reload restores
+the API control plane while keeping the service unready; it does not pretend
+that cancelled actors are healthy. Intentional API teardown does not request
+process exit. `SIGHUP` requests a process reload. HTTP `POST /api/reload` requires
+authenticated `admin` claims, returns `202`, and begins reload after its response
+completes. Anonymous callers remain denied even when global API authentication
+is disabled. Successful reload restarts Apollo and certificate rotation along
+with their dependencies. Certificate rotation reads `crypt.mtls.enabled`, not
+the legacy `security.mtls.enabled` flag.
+
+Daemon startup forks before loading settings and starting service workers.
+Startup keeps the caller's working directory; the daemon changes to `/` only
+after service initialization.
+
+## Tool discovery metadata
+
+Generated tools publish `trigger_sources` with `function`, `runner`, `extension`,
+and `declared` buckets. Legacy `trigger_words` is the derived union, not a
+separately mutable copy. Function identity and scoped sources are also exposed
+in the API tool catalog. Publishing this metadata does not by itself change an
+LLM consumer's tool-selection policy.
+
+The provenance producer requires `legion-settings >= 1.4.7`. Coordinated CI
+checks use an immutable companion checkout; this does not replace publishing
+the required gem for normal installations.
+
+Explicit input schemas remain authoritative. Synthesized schemas mark required
+positional and keyword arguments as required; arguments without type metadata
+use an unconstrained property schema instead of a fabricated string type.

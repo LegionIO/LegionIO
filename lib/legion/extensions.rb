@@ -61,23 +61,28 @@ module Legion
         return true if @loaded_extensions.nil?
 
         instances = @running_instances.to_a
-        instances.each(&:cancel)
-
-        if @subscription_pool
-          @subscription_pool.shutdown
-          remaining = [deadline - ::Process.clock_gettime(::Process::CLOCK_MONOTONIC), 0].max if deadline
-          return false unless @subscription_pool.wait_for_termination(remaining)
-
-          @subscription_pool = nil
-        end
+        cancelled = instances.map { |instance| shutdown_actor(instance: instance, operation: :cancel) }.all?
+        pool_stopped = shutdown_subscription_pool(deadline: deadline)
 
         log.info 'Waiting for active actors to finish'
-        instances.each do |instance|
-          return false unless instance.await_stopped(deadline: deadline)
+        stopped = instances.map do |instance|
+          shutdown_actor(instance: instance, operation: :await_stopped, deadline: deadline)
+        end.all?
+        dispatch_stopped = begin
+          Legion::Dispatch.shutdown(deadline: deadline)
+        rescue StandardError => e
+          handle_exception(e, level: :error, operation: :dispatch_shutdown)
+          false
         end
-        return false unless Legion::Dispatch.shutdown(deadline: deadline)
+        return false unless cancelled && pool_stopped && stopped && dispatch_stopped
 
-        instances.each(&:close)
+        closed = instances.map do |instance|
+          next false unless shutdown_actor(instance: instance, operation: :close)
+
+          @running_instances.delete(instance)
+          true
+        end.all?
+        return false unless closed
 
         transition_loaded_extensions(:stopping)
         transition_loaded_extensions(:stopped) { |name| unregister_capabilities(name) }
@@ -86,7 +91,7 @@ module Legion
         true
       rescue StandardError => e
         handle_exception(e, level: :error, operation: :extensions_shutdown)
-        raise
+        false
       end
 
       def flush_pending_registrations!
@@ -492,6 +497,27 @@ module Legion
       end
 
       private
+
+      def shutdown_actor(instance:, operation:, **)
+        instance.public_send(operation, **) != false
+      rescue StandardError => e
+        handle_exception(e, level: :error, operation: operation, actor: instance.class.name)
+        false
+      end
+
+      def shutdown_subscription_pool(deadline:, **)
+        return true unless @subscription_pool
+
+        @subscription_pool.shutdown
+        remaining = [deadline - ::Process.clock_gettime(::Process::CLOCK_MONOTONIC), 0].max if deadline
+        return false unless @subscription_pool.wait_for_termination(remaining)
+
+        @subscription_pool = nil
+        true
+      rescue StandardError => e
+        handle_exception(e, level: :error, operation: :subscription_pool_shutdown)
+        false
+      end
 
       def autobuild_submodules(extension, has_logger)
         return unless extension.is_a?(Module)

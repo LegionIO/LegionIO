@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'timeout'
+require 'legion/process'
 require 'legion/logging'
 require_relative 'readiness'
 require_relative 'mode'
@@ -31,6 +32,7 @@ module Legion
     def initialize(transport: nil, cache: nil, data: nil, supervision: nil, extensions: nil, # rubocop:disable Metrics/CyclomaticComplexity,Metrics/ParameterLists,Metrics/MethodLength,Metrics/PerceivedComplexity,Metrics/AbcSize
                    crypt: nil, api: nil, llm: nil, gaia: nil, log_level: nil, http_port: nil,
                    role: nil)
+      @lifecycle_mutex = Mutex.new
       role_opts = Legion::ProcessRole.resolve(role || Legion::ProcessRole.current)
       transport = role_opts[:transport] if transport.nil?
       cache = role_opts[:cache] if cache.nil?
@@ -421,6 +423,8 @@ module Legion
 
       register_extension_routes_with_api_router
 
+      api_stop_requested = Concurrent::AtomicBoolean.new(false)
+      @api_stop_requested = api_stop_requested
       @api_thread = Thread.new do
         retries = 0
         max_retries = api_settings[:bind_retries]
@@ -441,7 +445,7 @@ module Legion
             Legion::Readiness.mark_not_ready(:api)
           end
         ensure
-          Legion::Process.quit_flag&.make_true if !@shutdown && defined?(Legion::Process)
+          Legion::Process.quit_flag&.make_true unless api_stop_requested.true?
         end
       end
       Legion::Readiness.mark_ready(:api)
@@ -792,96 +796,122 @@ module Legion
     end
 
     def shutdown_api
-      return unless @api_thread
+      api_thread = @api_thread
+      return unless api_thread
 
-      Legion::API.quit! if defined?(Legion::API) && Legion::API.running?
-      @api_thread.kill
+      @api_stop_requested&.make_true
       @api_thread = nil
-      Legion::Readiness.mark_not_ready(:api)
+      begin
+        Legion::API.quit! if defined?(Legion::API) && Legion::API.running?
+      ensure
+        api_thread.kill
+        api_thread.join unless api_thread == Thread.current
+        Legion::Readiness.mark_not_ready(:api)
+      end
     rescue StandardError => e
       handle_exception(e, level: :warn, operation: 'service.shutdown_api')
     end
 
     def shutdown
-      log.info('Legion::Service.shutdown was called')
-      @shutdown = true
-      Legion::Settings[:client][:shutting_down] = true
-      Legion::Events.emit('service.shutting_down')
+      return false unless @lifecycle_mutex.try_lock
 
-      shutdown_network_watchdog
-      shutdown_audit_archiver
-      shutdown_api
-      shutdown_apm
+      begin
+        log.info('Legion::Service.shutdown was called')
+        @shutdown = true
+        Legion::Settings[:client][:shutting_down] = true
+        Legion::Settings[:client][:ready] = false
+        Legion::Events.emit('service.shutting_down')
 
-      return false unless Legion::Extensions.shutdown
+        shutdown_network_watchdog
+        shutdown_audit_archiver
+        shutdown_api
+        shutdown_apm
 
-      Legion::Readiness.mark_not_ready(:extensions)
+        Legion::Readiness.mark_not_ready(:extensions)
+        timeout = Legion::Settings.dig(:extensions, :shutdown_timeout)
+        deadline = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) + timeout if timeout
+        return false unless Legion::Extensions.shutdown(deadline: deadline)
 
-      Legion::Metrics.reset! if defined?(Legion::Metrics)
+        Legion::Metrics.reset! if defined?(Legion::Metrics)
 
-      if defined?(Legion::Gaia) && Legion::Gaia.respond_to?(:started?) && Legion::Gaia.started?
-        shutdown_component('Gaia') { Legion::Gaia.shutdown }
-        Legion::Readiness.mark_not_ready(:gaia)
+        if defined?(Legion::Gaia) && Legion::Gaia.respond_to?(:started?) && Legion::Gaia.started?
+          shutdown_component('Gaia') { Legion::Gaia.shutdown }
+          Legion::Readiness.mark_not_ready(:gaia)
+        end
+
+        if defined?(Legion::Apollo)
+          shutdown_component('Apollo') { Legion::Apollo.shutdown }
+          Legion::Readiness.mark_not_ready(:apollo)
+        end
+
+        if @cluster_leader
+          @cluster_leader.stop
+          @cluster_leader = nil
+        end
+
+        Legion::Tools::Registry.clear if defined?(Legion::Tools::Registry)
+
+        if Legion::Settings[:llm]&.dig(:connected)
+          shutdown_component('LLM') { Legion::LLM.shutdown }
+          Legion::Readiness.mark_not_ready(:llm)
+        end
+
+        if defined?(Legion::Rbac) && Legion::Settings[:rbac]&.dig(:connected)
+          shutdown_component('Rbac') { Legion::Rbac.shutdown }
+          Legion::Readiness.mark_not_ready(:rbac)
+        end
+
+        shutdown_component('Data') { Legion::Data.shutdown } if Legion::Settings[:data][:connected]
+        Legion::Readiness.mark_not_ready(:data)
+
+        Legion::Leader.reset! if defined?(Legion::Leader)
+
+        shutdown_component('Cache') { Legion::Cache.shutdown }
+        Legion::Readiness.mark_not_ready(:cache)
+
+        # Identity: cooperative shutdown of Broker (stops all LeaseRenewer threads)
+        if defined?(Legion::Identity::Broker)
+          shutdown_component('Identity::Broker') { Legion::Identity::Broker.shutdown }
+          Legion::Readiness.mark_not_ready(:identity)
+        end
+
+        # Stop JWKS background refresh
+        if defined?(Legion::Crypt::JwksClient) && Legion::Crypt::JwksClient.respond_to?(:stop_background_refresh!)
+          Legion::Crypt::JwksClient.stop_background_refresh!
+        end
+
+        teardown_logging_transport
+        shutdown_component('Transport') { Legion::Transport::Connection.shutdown }
+        Legion::Readiness.mark_not_ready(:transport)
+
+        shutdown_mtls_rotation
+        # Phase 5: Revoke bootstrap RMQ lease on clean shutdown (defense-in-depth;
+        # lease expires naturally if process crashes before identity swap).
+        shutdown_component('Crypt bootstrap lease') do
+          Legion::Crypt.revoke_bootstrap_lease if defined?(Legion::Crypt) && Legion::Crypt.respond_to?(:revoke_bootstrap_lease)
+        end
+        shutdown_component('Crypt') { Legion::Crypt.shutdown if defined?(Legion::Crypt) }
+        Legion::Readiness.mark_not_ready(:crypt)
+
+        Legion::Settings[:client][:ready] = false
+        Legion::Events.emit('service.shutdown')
+        true
+      rescue StandardError => e
+        handle_exception(e, level: :warn, operation: 'service.shutdown')
+        false
+      ensure
+        @lifecycle_mutex.unlock
       end
-
-      if @cluster_leader
-        @cluster_leader.stop
-        @cluster_leader = nil
-      end
-
-      Legion::Tools::Registry.clear if defined?(Legion::Tools::Registry)
-
-      if Legion::Settings[:llm]&.dig(:connected)
-        shutdown_component('LLM') { Legion::LLM.shutdown }
-        Legion::Readiness.mark_not_ready(:llm)
-      end
-
-      if defined?(Legion::Rbac) && Legion::Settings[:rbac]&.dig(:connected)
-        shutdown_component('Rbac') { Legion::Rbac.shutdown }
-        Legion::Readiness.mark_not_ready(:rbac)
-      end
-
-      shutdown_component('Data') { Legion::Data.shutdown } if Legion::Settings[:data][:connected]
-      Legion::Readiness.mark_not_ready(:data)
-
-      Legion::Leader.reset! if defined?(Legion::Leader)
-
-      shutdown_component('Cache') { Legion::Cache.shutdown }
-      Legion::Readiness.mark_not_ready(:cache)
-
-      # Identity: cooperative shutdown of Broker (stops all LeaseRenewer threads)
-      if defined?(Legion::Identity::Broker)
-        shutdown_component('Identity::Broker') { Legion::Identity::Broker.shutdown }
-        Legion::Readiness.mark_not_ready(:identity)
-      end
-
-      # Stop JWKS background refresh
-      if defined?(Legion::Crypt::JwksClient) && Legion::Crypt::JwksClient.respond_to?(:stop_background_refresh!)
-        Legion::Crypt::JwksClient.stop_background_refresh!
-      end
-
-      teardown_logging_transport
-      shutdown_component('Transport') { Legion::Transport::Connection.shutdown }
-      Legion::Readiness.mark_not_ready(:transport)
-
-      shutdown_mtls_rotation
-      # Phase 5: Revoke bootstrap RMQ lease on clean shutdown (defense-in-depth;
-      # lease expires naturally if process crashes before identity swap).
-      shutdown_component('Crypt bootstrap lease') do
-        Legion::Crypt.revoke_bootstrap_lease if defined?(Legion::Crypt) && Legion::Crypt.respond_to?(:revoke_bootstrap_lease)
-      end
-      shutdown_component('Crypt') { Legion::Crypt.shutdown if defined?(Legion::Crypt) }
-      Legion::Readiness.mark_not_ready(:crypt)
-
-      Legion::Settings[:client][:ready] = false
-      Legion::Events.emit('service.shutdown')
-      true
     end
 
     def reload # rubocop:disable Metrics/MethodLength, Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
-      return if @reloading
+      reload_started = false
+      reload_complete = false
+      return false unless @lifecycle_mutex.try_lock
 
-      @reloading = true
+      reload_started = true
+      return false if @shutdown
+
       log.info 'Legion::Service.reload was called'
       Legion::Settings[:client][:ready] = false
 
@@ -889,14 +919,23 @@ module Legion
       shutdown_api
       shutdown_apm
 
-      return false unless Legion::Extensions.shutdown
-
       Legion::Readiness.mark_not_ready(:extensions)
+      timeout = Legion::Settings.dig(:extensions, :shutdown_timeout)
+      deadline = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) + timeout if timeout
+      return false unless Legion::Extensions.shutdown(deadline: deadline)
 
       if defined?(Legion::Gaia) && Legion::Gaia.respond_to?(:started?) && Legion::Gaia.started?
         shutdown_component('Gaia') { Legion::Gaia.shutdown }
         Legion::Readiness.mark_not_ready(:gaia)
       end
+
+      if defined?(Legion::Apollo)
+        shutdown_component('Apollo') { Legion::Apollo.shutdown }
+        Legion::Readiness.mark_not_ready(:apollo)
+      end
+
+      shutdown_component('LLM') { Legion::LLM.shutdown } if Legion::Settings[:llm]&.dig(:connected)
+      Legion::Readiness.mark_not_ready(:llm)
 
       Legion::Tools::Registry.clear if defined?(Legion::Tools::Registry)
       Legion::Tools::EmbeddingCache.clear_memory if defined?(Legion::Tools::EmbeddingCache) && Legion::Tools::EmbeddingCache.respond_to?(:clear_memory)
@@ -911,6 +950,7 @@ module Legion
       shutdown_component('Transport') { Legion::Transport::Connection.shutdown }
       Legion::Readiness.mark_not_ready(:transport)
 
+      shutdown_mtls_rotation
       shutdown_component('Crypt') { Legion::Crypt.shutdown if defined?(Legion::Crypt) }
       Legion::Readiness.mark_not_ready(:crypt)
 
@@ -921,6 +961,7 @@ module Legion
 
       Legion::Crypt.start if defined?(Legion::Crypt)
       Legion::Readiness.mark_ready(:crypt) if defined?(Legion::Crypt)
+      setup_mtls_rotation if defined?(Legion::Crypt)
       # Phase 5: fetch bootstrap RMQ creds after Vault reconnects on reload.
       fetch_phase5_bootstrap_creds unless Legion::Mode.lite?
 
@@ -1000,8 +1041,23 @@ module Legion
       Legion::Settings[:client][:ready] = true
       Legion::Events.emit('service.ready')
       log.info 'Legion has been reloaded'
+      reload_complete = true
+      true
+    rescue StandardError => e
+      handle_exception(e, level: :warn, operation: 'service.reload')
+      false
     ensure
-      @reloading = false
+      if reload_started
+        begin
+          unless reload_complete || @shutdown
+            setup_apm if @api_enabled
+            setup_api if @api_enabled
+            setup_network_watchdog unless @network_watchdog
+          end
+        ensure
+          @lifecycle_mutex.unlock
+        end
+      end
     end
 
     def load_extensions
@@ -1052,7 +1108,7 @@ module Legion
     end
 
     def setup_mtls_rotation
-      enabled = Legion::Settings[:security]&.dig(:mtls, :enabled)
+      enabled = Legion::Settings[:crypt][:mtls][:enabled]
       return unless enabled
 
       unless defined?(Legion::Crypt::CertRotation)
@@ -1123,7 +1179,7 @@ module Legion
           @consecutive_failures.value = 0
           if prev >= threshold
             log.info '[Watchdog] Network restored, triggering reload'
-            Thread.new { Legion.reload } unless @reloading
+            Thread.new { Legion.reload }
           end
         else
           count = @consecutive_failures.increment

@@ -10,13 +10,13 @@ module Legion
             raise SystemExit, 1
           end
 
-          formatter.detail("Routing intent: #{intent}")
+          formatter.info("Routing intent: #{intent}")
 
           result = try_daemon(intent, options) || try_in_process(intent) || try_llm_classify(intent)
 
           if result.nil?
             formatter.error('No matching tool found')
-            formatter.detail('Try: legion lex list  (to see available extensions)')
+            formatter.info('Try: legion lex list  (to see available extensions)')
             raise SystemExit, 1
           end
 
@@ -190,7 +190,7 @@ module Legion
             formatter.detail(result.except(:matched))
           else
             formatter.success('Done')
-            formatter.detail(result)
+            result.is_a?(Hash) ? formatter.detail(result) : formatter.info(result.to_s)
           end
         end
       end

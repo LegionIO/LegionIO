@@ -224,14 +224,15 @@ module Legion
 
           def serialize_tool_entry(entry)
             {
-              name:          entry[:name],
-              description:   entry[:description],
-              extension:     entry[:extension],
-              runner:        entry[:runner],
-              deferred:      entry[:deferred],
-              trigger_words: entry[:trigger_words],
-              source:        entry[:source],
-              sticky:        entry[:sticky]
+              name:            entry[:name],
+              description:     entry[:description],
+              extension:       entry[:extension],
+              runner:          entry[:runner],
+              deferred:        entry[:deferred],
+              trigger_words:   entry[:trigger_words],
+              trigger_sources: entry[:trigger_sources],
+              source:          entry[:source],
+              sticky:          entry[:sticky]
             }.compact
           end
 

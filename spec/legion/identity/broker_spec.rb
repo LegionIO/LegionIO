@@ -452,6 +452,51 @@ RSpec.describe Legion::Identity::Broker do
         results.each { |r| expect(r).to include('stale').or include('concurrent') }
       end
     end
+
+    context 'single-flight: concurrent calls on an empty cache' do
+      it 'shares one fetch result without polling' do
+        started = Queue.new
+        release = Queue.new
+        fetch_count = Concurrent::AtomicFixnum.new(0)
+        allow(Legion::Identity::Process).to receive(:identity_hash) do
+          fetch_count.increment
+          started << true
+          release.pop
+          { groups: ['concurrent'] }
+        end
+
+        threads = Array.new(5) { Thread.new { described_class.groups } }
+        started.pop
+        release << true
+
+        expect(threads.map(&:value)).to all(eq(['concurrent']))
+        expect(fetch_count.value).to eq(1)
+      end
+    end
+
+    context 'when the single-flight fetch fails' do
+      it 'clears the request state and permits a later retry' do
+        fetch_count = Concurrent::AtomicFixnum.new(0)
+        allow(Legion::Identity::Process).to receive(:identity_hash) do
+          raise 'temporary identity failure' if fetch_count.increment == 1
+
+          { groups: ['recovered'] }
+        end
+
+        expect { described_class.groups }.to raise_error(RuntimeError, 'temporary identity failure')
+        expect(described_class.groups).to eq(['recovered'])
+        expect(fetch_count.value).to eq(2)
+      end
+    end
+
+    it 'does not deadlock when the fetch owner recursively accesses groups' do
+      allow(described_class).to receive(:fetch_groups) do
+        expect(described_class.groups).to eq([])
+        ['recursive']
+      end
+
+      expect(described_class.groups).to eq(['recursive'])
+    end
   end
 
   # ---------------------------------------------------------------------------
@@ -591,10 +636,10 @@ RSpec.describe Legion::Identity::Broker do
       expect(described_class.groups).to eq(%w[after])
     end
 
-    it 'resets the in-progress flag to false' do
+    it 'clears the in-flight request state' do
       described_class.reset!
-      flag = described_class.instance_variable_get(:@groups_fetch_in_progress)
-      expect(flag.true?).to be(false)
+
+      expect(described_class.instance_variable_get(:@groups_fetch)).to be_nil
     end
   end
 

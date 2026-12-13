@@ -2,9 +2,31 @@
 
 ## [1.9.53] - 2026-11-21
 ### Fixed
-- Stop subscription intake once and drain buffered delivery callbacks before closing actor channels. Delivery callbacks no longer cancel their own consumer.
+- Stop subscription intake and drain buffered delivery callbacks before closing actor channels. Delivery callbacks no longer cancel their own consumer.
 - Wait for active timer, poll, one-shot, loop, and local dispatch work before shutdown or reload closes shared dependencies; retain actor resources when a bounded drain is incomplete.
 - Preserve subscription metadata on the local delivery path, and avoid retrying a completed invocation after a closed-channel acknowledgement failure.
+- Boot settings and service workers in the final daemon child, before changing its working directory.
+- Separate intentional API shutdown from process-exit signaling; serialize reload/shutdown ownership and restore the control plane after an incomplete reload without advertising readiness.
+- Honor the configured actor drain deadline without force-closing active work; log cancellation failures and continue draining other actors and local dispatch.
+- Shut down Apollo and LLM before reload reinitialization, and stop/restart certificate rotation against the canonical `crypt.mtls.enabled` setting.
+- Pass public-key encrypted subscription payloads through the keyword-only decryption API.
+- Mark required keyword arguments in synthesized tool schemas and leave unknown parameter types unconstrained rather than incorrectly declaring strings.
+- Keep shutdown incomplete while Bunny recovery can replay captured consumers; remove live and recorded registrations before declaring cancellation complete.
+- Enforce configured JWT audiences for token exchange, worker tokens, and human login, distinguishing server configuration failures from invalid credentials.
+- Map SAML groups through the existing RBAC claims mapper, including symbol-keyed settings and configured default roles.
+- Replace identity group-fetch polling with a shared in-flight result, preserving stale-cache access and propagating fetch failures.
+- Render CLI intent, help, and scalar results through text output rather than hash-detail formatting.
+- Consume Claude hook session, transcript, and working-directory inputs; honor the current session environment variable, encode project paths correctly, and report successful ingestion counts.
+- Read Apollo team-memory response envelopes and load the namespaced LLM daemon client.
+
+### Added
+- Publish function-level tool trigger provenance in generated tool classes, registry metadata, and API catalog responses, with legacy trigger words derived from the scoped sources.
+- Permit authenticated administrators to request HTTP reloads, deferring teardown until the response completes; anonymous callers and non-administrators remain denied.
+
+### Dependencies
+- Require `legion-crypt >= 1.6.2` and `legion-settings >= 1.4.7` for the canonical certificate settings and trigger normalization contracts.
+- Require `legion-llm >= 0.13.0` for the namespaced daemon-client API.
+- Use the immutable merged Settings companion source for CI and security checks during coordinated dependency validation.
 
 ## [1.9.52] - 2026-08-07
 ### Fixed

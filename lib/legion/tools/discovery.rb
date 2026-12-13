@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/settings/extensions/normalizer'
+
 module Legion
   module Tools
     module Discovery
@@ -96,11 +98,14 @@ module Legion
           required = []
 
           args.each do |type, name|
-            next if name.nil? || %i[** * block].include?(name)
+            next unless name && %i[req opt keyreq key].include?(type)
 
             param_name = name.to_s
-            properties[param_name] = { type: 'string' }
-            required << param_name if type == :req
+            # Method#parameters carries shape, not runtime type metadata. An
+            # unconstrained property is truthful; guessing from names/defaults
+            # would publish a schema the callable does not guarantee.
+            properties[param_name] = {}
+            required << param_name if %i[req keyreq].include?(type)
           end
 
           return {} if properties.empty?
@@ -125,7 +130,7 @@ module Legion
           )
           return unless Legion::Tools::Registry.register(tool_class)
 
-          register_in_settings_extensions(tool_class, ext, runner_mod, is_deferred)
+          register_in_settings_extensions(tool_class, ext, runner_mod, func_name, is_deferred)
           record_tool_owner(ext, tool_class)
         end
 
@@ -176,16 +181,16 @@ module Legion
           ext_name = derive_extension_name(ext)
           runner_snake = derive_runner_snake(runner_mod)
           {
-            tool_name:     defn&.dig(:mcp_prefix) || "legion-#{ext_name}-#{runner_snake}-#{func_name}",
-            description:   meta[:desc] || defn&.dig(:desc) || "#{ext_name}##{func_name}",
-            input_schema:  normalize_schema(defn&.dig(:inputs)&.any? ? defn[:inputs] : meta[:options]),
-            mcp_category:  defn&.dig(:mcp_category),
-            mcp_tier:      defn&.dig(:mcp_tier),
-            deferred:      deferred,
-            ext_name:      ext_name,
-            runner_snake:  runner_snake,
-            trigger_words: merge_trigger_words(ext, runner_mod),
-            sticky:        ext.respond_to?(:sticky_tools?) ? ext.sticky_tools? == true : true
+            tool_name:    defn&.dig(:mcp_prefix) || "legion-#{ext_name}-#{runner_snake}-#{func_name}",
+            description:  meta[:desc] || defn&.dig(:desc) || "#{ext_name}##{func_name}",
+            input_schema: normalize_schema(defn&.dig(:inputs)&.any? ? defn[:inputs] : meta[:options]),
+            mcp_category: defn&.dig(:mcp_category),
+            mcp_tier:     defn&.dig(:mcp_tier),
+            deferred:     deferred,
+            ext_name:     ext_name,
+            runner_snake: runner_snake,
+            **tool_trigger_metadata(ext, runner_mod, defn),
+            sticky:       ext.respond_to?(:sticky_tools?) ? ext.sticky_tools? == true : true
           }
         end
 
@@ -199,7 +204,7 @@ module Legion
             runner(attrs[:runner_snake])
             mcp_category(attrs[:mcp_category]) if attrs[:mcp_category]
             mcp_tier(attrs[:mcp_tier]) if attrs[:mcp_tier]
-            trigger_words(attrs[:trigger_words])
+            trigger_sources(value: attrs[:trigger_sources])
             sticky(attrs[:sticky])
 
             define_singleton_method(:call) do |**params|
@@ -217,23 +222,25 @@ module Legion
           end
         end
 
-        def register_in_settings_extensions(tool_class, ext, runner_mod, is_deferred)
+        def register_in_settings_extensions(tool_class, ext, runner_mod, func_name, is_deferred)
           return unless defined?(Legion::Settings::Extensions) &&
                         Legion::Settings::Extensions.respond_to?(:register_tool)
 
           ext_name = derive_extension_name(ext)
           Legion::Settings::Extensions.register_tool(tool_class.tool_name, {
-                                                       description:   tool_class.respond_to?(:description) ? tool_class.description : nil,
-                                                       input_schema:  tool_class.respond_to?(:input_schema) ? tool_class.input_schema : {},
-                                                       tool_class:    tool_class,
-                                                       dispatch_type: :class_call,
-                                                       extension:     "lex-#{ext_name}",
-                                                       runner:        derive_runner_snake(runner_mod),
-                                                       source:        :tools_discovery,
-                                                       deferred:      is_deferred,
-                                                       trigger_words: tool_class.respond_to?(:trigger_words) ? tool_class.trigger_words : [],
-                                                       sticky:        tool_class.respond_to?(:sticky?) ? tool_class.sticky? : true,
-                                                       mcp_tier:      tool_class.respond_to?(:mcp_tier) ? tool_class.mcp_tier : nil
+                                                       description:     tool_class.respond_to?(:description) ? tool_class.description : nil,
+                                                       input_schema:    tool_class.respond_to?(:input_schema) ? tool_class.input_schema : {},
+                                                       tool_class:      tool_class,
+                                                       dispatch_type:   :class_call,
+                                                       extension:       "lex-#{ext_name}",
+                                                       runner:          derive_runner_snake(runner_mod),
+                                                       function:        func_name.to_s,
+                                                       source:          :tools_discovery,
+                                                       deferred:        is_deferred,
+                                                       trigger_sources: tool_class.trigger_sources,
+                                                       trigger_words:   tool_class.trigger_words,
+                                                       sticky:          tool_class.sticky,
+                                                       mcp_tier:        tool_class.mcp_tier
                                                      })
         rescue StandardError => e
           handle_exception(e, level: :warn, handled: true, operation: :register_in_settings_extensions)
@@ -248,22 +255,25 @@ module Legion
           handle_exception(e, level: :warn, handled: true, operation: :record_tool_owner)
         end
 
-        def merge_trigger_words(ext, runner_mod)
-          ext_words = ext.respond_to?(:trigger_words) ? Array(ext.trigger_words) : []
+        def tool_trigger_metadata(ext, runner_mod, defn)
+          ext_words = ext.respond_to?(:trigger_words) ? ext.trigger_words : []
 
           # Prefer explicit trigger_words on the runner module itself.
           # Fall back to the runner entry stored by builders/runners.rb, which
           # defaults to [runner_name] when the module doesn't define them.
           runner_words = if runner_mod.respond_to?(:trigger_words) && runner_mod.trigger_words.any?
-                           Array(runner_mod.trigger_words)
+                           runner_mod.trigger_words
                          elsif ext.respond_to?(:runners) && ext.runners.is_a?(Hash)
                            entry = ext.runners.values.find { |r| r[:runner_module] == runner_mod }
-                           Array(entry&.dig(:trigger_words))
+                           entry&.dig(:trigger_words) || []
                          else
                            []
                          end
 
-          (ext_words + runner_words).uniq
+          Legion::Settings::Extensions::Normalizer.normalize_tool_trigger_metadata(
+            metadata: { trigger_sources: { extension: ext_words, runner: runner_words,
+                                           function: defn&.dig(:trigger_words) || [], declared: [] } }
+          )
         end
 
         def derive_runner_snake(runner_mod)

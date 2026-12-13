@@ -154,19 +154,24 @@ module Legion
       end
 
       desc 'transcript', 'Capture a Claude Code session transcript as knowledge'
-      option :session_id, type: :string, desc: 'Session ID (defaults to CLAUDE_SESSION_ID env)'
-      option :cwd,        type: :string, desc: 'Working directory (defaults to CLAUDE_CWD env)'
+      option :session_id, type: :string, desc: 'Session ID (defaults to hook input or CLAUDE_CODE_SESSION_ID env)'
+      option :cwd,        type: :string, desc: 'Working directory (defaults to hook input or CLAUDE_CWD env)'
       option :max_chunks, type: :numeric, default: 50, desc: 'Max conversation turn chunks to ingest'
       def transcript
-        session_id = options[:session_id] || ENV.fetch('CLAUDE_SESSION_ID', nil)
-        cwd        = options[:cwd] || ENV.fetch('CLAUDE_CWD', nil) || ::Dir.pwd
+        hook = transcript_hook_payload
+        session_id = options[:session_id] || hook[:session_id] ||
+                     ENV.fetch('CLAUDE_CODE_SESSION_ID', nil) || ENV.fetch('CLAUDE_SESSION_ID', nil)
+        cwd = options[:cwd] || hook[:cwd] || ENV.fetch('CLAUDE_CWD', nil) || ::Dir.pwd
 
         unless session_id
-          formatter.warn('No session ID provided (set CLAUDE_SESSION_ID or --session-id)')
+          formatter.warn('No session ID provided (set CLAUDE_CODE_SESSION_ID or --session-id)')
           return
         end
 
-        jsonl_path = resolve_transcript_path(session_id, cwd)
+        matching_hook = hook[:session_id] == session_id &&
+                        (!options[:cwd] || (hook[:cwd] && ::File.expand_path(hook[:cwd]) == ::File.expand_path(cwd)))
+        jsonl_path = matching_hook && hook[:transcript_path]
+        jsonl_path = resolve_transcript_path(session_id, cwd) if !jsonl_path || jsonl_path.empty?
         unless jsonl_path && ::File.exist?(jsonl_path)
           formatter.warn("Transcript not found: #{jsonl_path || 'could not resolve path'}")
           return
@@ -191,7 +196,7 @@ module Legion
                             content: content,
                             tags:    base_tags + ["turn:#{idx + 1}"],
                             source:  "claude-code:#{session_id}:turn-#{idx + 1}")
-          ingested += 1 if result[:success]
+          ingested += 1 if result[:status] == 'ingested'
         end
 
         out = formatter
@@ -209,8 +214,27 @@ module Legion
           @formatter ||= Output::Formatter.new(json: options[:json], color: !options[:no_color])
         end
 
+        def transcript_hook_payload
+          return {} if $stdin.respond_to?(:tty?) && $stdin.tty?
+
+          input = $stdin.read
+          return {} if input.strip.empty?
+
+          payload = ::JSON.parse(input, symbolize_names: true)
+          unless payload.is_a?(Hash) &&
+                 %i[session_id cwd transcript_path].all? { |key| !payload.key?(key) || payload[key].is_a?(String) }
+            Legion::Logging.warn('CaptureCommand transcript hook payload must contain string metadata')
+            return {}
+          end
+
+          payload
+        rescue ::JSON::ParserError => e
+          Legion::Logging.warn("CaptureCommand transcript hook JSON invalid: #{e.message}")
+          {}
+        end
+
         def resolve_transcript_path(session_id, cwd)
-          project_dir = cwd.gsub('/', '-')
+          project_dir = cwd.gsub(/[^a-zA-Z0-9-]/, '-')
           ::File.expand_path("~/.claude/projects/#{project_dir}/#{session_id}.jsonl")
         end
 
@@ -232,7 +256,8 @@ module Legion
               text = extract_message_text(entry)
               current_turn[:assistant] << text unless text.empty?
             end
-          rescue ::JSON::ParserError
+          rescue ::JSON::ParserError => e
+            Legion::Logging.warn("CaptureCommand skipping malformed transcript JSON: #{e.message}")
             next
           end
 

@@ -4,7 +4,9 @@ require 'spec_helper'
 require 'timeout'
 
 RSpec.describe Legion::Service do
-  let(:service) { described_class.allocate }
+  let(:service) do
+    described_class.allocate.tap { |instance| instance.instance_variable_set(:@lifecycle_mutex, Mutex.new) }
+  end
 
   before do
     allow(Legion::Logging).to receive(:info)
@@ -86,6 +88,8 @@ RSpec.describe Legion::Service do
 
       # Stub extensions shutdown
       allow(Legion::Extensions).to receive(:shutdown).and_return(true)
+      stub_const('Legion::Apollo', Module.new)
+      allow(Legion::Apollo).to receive(:shutdown)
 
       # Stub cache shutdown
       cache_mod = Module.new
@@ -108,14 +112,20 @@ RSpec.describe Legion::Service do
       expect(service).to have_received(:shutdown_network_watchdog)
     end
 
-    it 'does not close dependencies when actor shutdown fails' do
+    it 'retains dependencies and permits retry after actor shutdown raises' do
       allow(Legion::Extensions).to receive(:shutdown).and_raise(IOError, 'consumer cancellation failed')
 
-      expect { service.shutdown }.to raise_error(IOError, 'consumer cancellation failed')
+      expect(service.shutdown).to be false
 
       expect(Legion::Cache).not_to have_received(:shutdown)
       expect(Legion::Transport::Connection).not_to have_received(:shutdown)
       expect(Legion::Crypt).not_to have_received(:shutdown)
+
+      allow(Legion::Extensions).to receive(:shutdown).and_return(true)
+      expect(service.shutdown).to be true
+      expect(Legion::Cache).to have_received(:shutdown)
+      expect(Legion::Transport::Connection).to have_received(:shutdown)
+      expect(Legion::Crypt).to have_received(:shutdown)
     end
 
     it 'retains dependencies when actors report an incomplete drain' do
@@ -126,7 +136,8 @@ RSpec.describe Legion::Service do
       expect(Legion::Cache).not_to have_received(:shutdown)
       expect(Legion::Transport::Connection).not_to have_received(:shutdown)
       expect(Legion::Crypt).not_to have_received(:shutdown)
-      expect(Legion::Readiness).not_to have_received(:mark_not_ready).with(:extensions)
+      expect(Legion::Settings[:client][:ready]).to be false
+      expect(Legion::Readiness).to have_received(:mark_not_ready).with(:extensions)
     end
 
     it 'waits for actor completion before closing shared dependencies' do
@@ -149,6 +160,28 @@ RSpec.describe Legion::Service do
       expect(Legion::Cache).to have_received(:shutdown)
       expect(Legion::Transport::Connection).to have_received(:shutdown)
       expect(Legion::Crypt).to have_received(:shutdown)
+    ensure
+      release&.set
+      thread&.join(2)
+    end
+
+    it 'bounds a drain attempt without closing dependencies used by unfinished work' do
+      release = Concurrent::Event.new
+      allow(Legion::Settings).to receive(:dig).with(:extensions, :shutdown_timeout).and_return(0.01)
+      allow(Legion::Extensions).to receive(:shutdown) do |deadline: nil|
+        remaining = [deadline - ::Process.clock_gettime(::Process::CLOCK_MONOTONIC), 0].max if deadline
+        release.wait(remaining)
+      end
+      thread = Thread.new { service.shutdown }
+
+      expect(thread.join(2)).to eq(thread)
+      expect(thread.value).to be false
+      expect(Legion::Cache).not_to have_received(:shutdown)
+      expect(Legion::Transport::Connection).not_to have_received(:shutdown)
+
+      release.set
+      expect(service.shutdown).to be true
+      expect(Legion::Transport::Connection).to have_received(:shutdown)
     ensure
       release&.set
       thread&.join(2)

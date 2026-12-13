@@ -10,6 +10,7 @@ RSpec.describe Legion::Memory::Consolidator do
   let(:sessions_dir) { File.join(tmpdir, 'sessions') }
 
   before do
+    allow(Legion::Settings).to receive(:dig).and_call_original
     stub_const('Legion::Memory::Consolidator::LOCK_FILE', lock_file)
     stub_const('Legion::Memory::Consolidator::SESSIONS_DIR', sessions_dir)
     FileUtils.mkdir_p(sessions_dir)

@@ -104,28 +104,44 @@ module Legion
         end
 
         def groups
-          cached = @groups_cache&.get
-          return cached[:groups] if cached && (Time.now - cached[:fetched_at]) < GROUPS_CACHE_TTL
+          owner = false
+          flight = cache = nil
+          @groups_mutex.synchronize do
+            cache = @groups_cache
+            cached = cache.get
+            return cached[:groups] if cached && (Time.now - cached[:fetched_at]) < GROUPS_CACHE_TTL
 
-          if @groups_fetch_in_progress.make_true
-            begin
-              fetched = fetch_groups
-              @groups_cache.set({ groups: fetched, fetched_at: Time.now })
-              fetched
-            ensure
-              @groups_fetch_in_progress.make_false
+            if @groups_fetch
+              return cached[:groups] if cached
+              # The fetching thread cannot wait for itself; use the existing no-cache fallback.
+              return [] if @groups_fetch[:owner] == Thread.current
+
+              flight = @groups_fetch
+            else
+              owner = true
+              flight = @groups_fetch = { owner: Thread.current, result: Concurrent::IVar.new }
             end
-          else
-            loop do
-              current = @groups_cache&.get
-              return current[:groups] if current
+          end
+          return flight[:result].value unless owner
 
-              break unless @groups_fetch_in_progress.true?
-
-              sleep(0.01)
+          error = nil
+          fetched = nil
+          begin
+            fetched = fetch_groups
+            cache.set({ groups: fetched, fetched_at: Time.now })
+            fetched
+          rescue StandardError => e
+            error = e
+            raise
+          ensure
+            @groups_mutex.synchronize do
+              if error
+                flight[:result].fail(error)
+              else
+                flight[:result].set(fetched)
+              end
+              @groups_fetch = nil if @groups_fetch.equal?(flight)
             end
-
-            cached ? cached[:groups] : []
           end
         end
 
@@ -180,8 +196,10 @@ module Legion
 
         def reset!
           shutdown
-          @groups_cache = Concurrent::AtomicReference.new(nil)
-          @groups_fetch_in_progress = Concurrent::AtomicBoolean.new(false)
+          @groups_mutex.synchronize do
+            @groups_cache = Concurrent::AtomicReference.new(nil)
+            @groups_fetch = nil
+          end
           @audit_queue = Concurrent::Array.new
           @audit_drops = Concurrent::AtomicFixnum.new(0)
           @audit_drainer = nil
@@ -308,7 +326,8 @@ module Legion
 
       # Initialize atomics at module definition time
       @groups_cache = Concurrent::AtomicReference.new(nil)
-      @groups_fetch_in_progress = Concurrent::AtomicBoolean.new(false)
+      @groups_mutex = Mutex.new
+      @groups_fetch = nil
       @audit_queue = Concurrent::Array.new
       @audit_drops = Concurrent::AtomicFixnum.new(0)
       @audit_drainer = nil

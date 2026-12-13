@@ -58,17 +58,12 @@ module Legion
         def cancel(**)
           @actor_lifecycle_mutex.synchronize do
             @actor_stopping = true
-            @cancel_thread ||= Thread.new do
-              @consumer&.cancel
-              if @dedicated_channel
-                [@delivery_pool, @dedicated_channel.work_pool].compact.uniq.each do |pool|
-                  pool.shutdown if pool.running?
-                end
-              end
-            rescue StandardError => e
-              handle_exception(e, level: :error, operation: :subscription_cancel)
-              @cancel_error = e
-            end
+            return true if @cancel_thread&.alive?
+            return true if @cancel_thread && @cancel_error.nil? && @consumer_cancelled
+
+            @cancel_error = nil
+            @consumer_cancelled = false
+            @cancel_thread = Thread.new { cancel_consumer_and_stop_pools }
           end
           true
         end
@@ -78,6 +73,7 @@ module Legion
           return false unless await_actor_thread(thread: @cancel_thread, deadline: deadline)
 
           raise @cancel_error if @cancel_error
+          return false unless @consumer_cancelled
 
           pools = [@delivery_pool, @dedicated_channel&.work_pool].compact.uniq
           pools.each do |pool|
@@ -183,7 +179,7 @@ module Legion
 
                       Legion::Crypt.decrypt(message, iv)
                     elsif metadata.content_encoding && metadata.content_encoding == 'encrypted/pk'
-                      Legion::Crypt.decrypt_from_keypair(metadata.headers[:public_key], message)
+                      Legion::Crypt.decrypt_from_keypair(message: message)
                     else
                       message
                     end
@@ -264,6 +260,80 @@ module Legion
         end
 
         private
+
+        def cancel_consumer_and_stop_pools
+          @consumer_cancelled = cancel_consumer
+        rescue StandardError => e
+          handle_exception(e, level: :error, operation: :subscription_cancel)
+          @cancel_error = e
+        ensure
+          stop_consumer_pools
+        end
+
+        def cancel_consumer
+          consumer = @consumer
+          return true unless consumer
+
+          channel = consumer.channel if consumer.respond_to?(:channel)
+          if channel.respond_to?(:open?) && !channel.open?
+            raise IOError, 'closed subscription consumer could not be deregistered from recovery' unless deregister_consumer_from_recovery(channel, consumer)
+          else
+            consumer.cancel
+          end
+          consumer_cancellation_complete?(channel: channel, consumer: consumer)
+        rescue StandardError => e
+          if closed_transport_error?(e) && deregister_consumer_from_recovery(channel, consumer)
+            handle_exception(e, level: :debug, operation: :subscription_cancel_already_closed)
+            return consumer_cancellation_complete?(channel: channel, consumer: consumer)
+          end
+
+          raise
+        end
+
+        def stop_consumer_pools
+          pools = [@delivery_pool, @dedicated_channel&.work_pool].compact.uniq
+          pools.each do |pool|
+            next if pool.respond_to?(:running?) && !pool.running?
+
+            pool.shutdown
+          end
+        rescue StandardError => e
+          handle_exception(e, level: :error, operation: :subscription_pool_shutdown)
+          @cancel_error ||= e
+        end
+
+        def deregister_consumer_from_recovery(channel, consumer)
+          return false unless channel.respond_to?(:delete_recorded_consumer)
+          return false unless channel.respond_to?(:unregister_consumer)
+          return false unless consumer.respond_to?(:consumer_tag)
+
+          channel.delete_recorded_consumer(consumer.consumer_tag)
+          channel.unregister_consumer(consumer.consumer_tag)
+          true
+        rescue StandardError => e
+          handle_exception(e, level: :error, operation: :subscription_recovery_deregister)
+          false
+        end
+
+        def consumer_cancellation_complete?(channel:, consumer:)
+          return true unless channel
+
+          connection = channel.connection
+          return false if connection.recovering_from_network_failure?
+
+          # Recovery can finish a captured replay after the first deregistration.
+          # Remove its record only after recovery finishes, then check for a new replay.
+          channel.delete_recorded_consumer(consumer.consumer_tag)
+          !connection.recovering_from_network_failure? && !channel.consumers.key?(consumer.consumer_tag)
+        end
+
+        def closed_transport_error?(error)
+          connector = Legion::Transport::CONNECTOR
+          names = %i[ChannelAlreadyClosed ConnectionAlreadyClosed ConnectionClosedError]
+          names.any? do |name|
+            connector.const_defined?(name, false) && error.is_a?(connector.const_get(name, false))
+          end
+        end
 
         def record_cross_region_metric(message)
           return unless defined?(Legion::Extensions::Telemetry::Runners::Telemetry)

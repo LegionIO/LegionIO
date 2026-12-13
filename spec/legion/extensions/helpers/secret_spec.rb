@@ -20,6 +20,7 @@ RSpec.describe Legion::Extensions::Helpers::Secret do
 
   before do
     described_class.reset_identity!
+    stub_const('Legion::Crypt', Module.new { def self.kerberos_principal(**) = nil })
     stub_const('Legion::Settings', Module.new do
       extend self
 
