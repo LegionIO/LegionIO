@@ -357,13 +357,15 @@ RSpec.describe Legion::Extensions::Actors::Subscription, 'scheduled retries' do
       settings = Legion::Settings.loader.settings
       transport_present = settings.key?(:transport)
       previous_transport = settings[:transport]
-      settings[:transport] = Legion::Transport::Settings.default
-      example.run
-    ensure
-      if transport_present
-        settings[:transport] = previous_transport
-      else
-        settings.delete(:transport)
+      begin
+        settings[:transport] = Legion::Transport::Settings.default
+        example.run
+      ensure
+        if transport_present
+          settings[:transport] = previous_transport
+        else
+          settings.delete(:transport)
+        end
       end
     end
 
