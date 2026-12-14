@@ -124,7 +124,8 @@ module Legion
 
       desc 'session', 'Capture a session note from stdin'
       def session
-        input = $stdin.gets(nil) if $stdin.ready? rescue nil # rubocop:disable Style/RescueModifier
+        stream = cli_input
+        input = stream.respond_to?(:tty?) && stream.tty? ? nil : stream.gets(nil)
         input = input.to_s.strip
 
         if input.empty?
@@ -208,9 +209,9 @@ module Legion
         include ApiClient
 
         def transcript_hook_payload
-          return {} if $stdin.respond_to?(:tty?) && $stdin.tty?
+          return {} if cli_input.respond_to?(:tty?) && cli_input.tty?
 
-          input = $stdin.read
+          input = cli_input.read
           return {} if input.strip.empty?
 
           payload = ::JSON.parse(input, symbolize_names: true)
