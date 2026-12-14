@@ -39,7 +39,7 @@
 - Keep standalone CLI startup logging on stderr and preserve inherited JSON output flags for connection commands.
 
 ### Added
-- Publish function-level tool trigger provenance in generated tool classes, registry metadata, and API catalog responses, with legacy trigger words derived from the scoped sources.
+- Preserve existing function-DSL trigger declarations through discovery and rediscovery, publish the actual function identity in the settings registry, and add scoped provenance to API catalog responses without changing existing filters. Legacy trigger words remain the derived union; manual declarations retain their own source bucket.
 - Permit authenticated administrators to request HTTP reloads, deferring teardown until the response completes; anonymous callers and non-administrators remain denied.
 - Accept request-local `input:`, `output:`, and `error_output:` streams when embedding CLI commands, including nested dispatch, prompts, formatters, and Thor diagnostics.
 - Add instance-scoped native ChatGPT browser/device login, cached credential status, and local disconnect through the OpenAI provider's Auth facade in both CLI entrypoints, with sanitized output and explicit failure exits.

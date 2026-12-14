@@ -138,42 +138,192 @@ RSpec.describe Legion::API::Routes::Extensions do
   end
 
   describe 'GET /api/extensions/tools' do
-    let(:tool_entries) do
-      [
-        { name: 'get_key', description: 'Get a key', extension: 'redis', runner: 'keys',
-          deferred: false, trigger_sources: { extension: ['redis'], runner: ['key'], function: [], declared: [] },
-          trigger_words: %w[redis key], source: 'lex', sticky: false },
-        { name: 'run_query', description: 'Run a query', extension: 'data', runner: 'sql',
-          deferred: true, trigger_sources: { extension: [], runner: [], function: [], declared: [] },
-          trigger_words: [], source: 'lex', sticky: false }
-      ]
+    let(:extension_words) { %w[redis shared] }
+    let(:runner_words) { %w[key shared] }
+    let(:function_words) { %w[get shared] }
+
+    let(:keys_runner) do
+      runner = Module.new do
+        def self.name = 'Legion::Extensions::Redis::Runners::Keys'
+
+        def self.settings
+          {
+            functions: {
+              get_key: {
+                desc:    'Get a key',
+                options: { properties: { key: { type: 'string' } }, required: ['key'] }
+              }
+            }
+          }
+        end
+
+        def self.get_key(key:, **) = { key: key }
+      end
+      runner.extend(Legion::Extensions::Definitions)
+      runner.definition(:get_key, trigger_words: function_words)
+      words = runner_words
+      runner.define_singleton_method(:trigger_words) { words }
+      runner
+    end
+
+    let(:redis_extension) do
+      runner = keys_runner
+      words = extension_words
+      Module.new do
+        def self.name = 'Legion::Extensions::Redis'
+        def self.lex_name = 'redis'
+        def self.mcp_tools? = true
+        def self.mcp_tools_deferred? = false
+        def self.sticky_tools? = false
+        define_singleton_method(:trigger_words) { words }
+        define_singleton_method(:runner_modules) { [runner] }
+      end
+    end
+
+    let(:sql_runner) do
+      runner = Module.new do
+        def self.name = 'Legion::Extensions::Data::Runners::Sql'
+
+        def self.settings
+          {
+            functions: {
+              run_query: {
+                desc:    'Run a query',
+                options: { properties: { query: { type: 'string' } } }
+              }
+            }
+          }
+        end
+
+        def self.trigger_words = []
+        def self.run_query(query:, **) = { query: query }
+      end
+      runner.extend(Legion::Extensions::Definitions)
+      runner.definition(:run_query, trigger_words: [])
+      runner
+    end
+
+    let(:data_extension) do
+      runner = sql_runner
+      Module.new do
+        def self.name = 'Legion::Extensions::Data'
+        def self.lex_name = 'data'
+        def self.mcp_tools? = true
+        def self.mcp_tools_deferred? = true
+        def self.sticky_tools? = false
+        def self.trigger_words = []
+        define_singleton_method(:runner_modules) { [runner] }
+      end
     end
 
     before do
-      allow(Legion::Settings::Extensions).to receive(:tools).and_return(tool_entries)
+      Legion::Tools::Registry.clear
+      Legion::Settings::Extensions.reset!
+      allow(Legion::Extensions).to receive(:loaded_extension_modules).and_return([redis_extension, data_extension])
+      Legion::Tools::Discovery.discover_and_register
     end
 
-    it 'returns trigger_sources alongside effective trigger_words' do
+    after do
+      Legion::Tools::Registry.clear
+      Legion::Settings::Extensions.reset!
+    end
+
+    it 'publishes scoped and effective triggers without changing discovered tool metadata' do
       get '/api/extensions/tools'
 
+      expect(last_response.status).to eq(200)
       body = Legion::JSON.load(last_response.body)
-      entry = body[:data][:tools].find { |tool| tool[:name] == 'get_key' }
-      expect(entry).to include(
+      entry = body[:data][:tools].find { |tool| tool[:name] == 'legion-redis-keys-get_key' }
+      expect(entry).to eq(
+        name:            'legion-redis-keys-get_key',
+        description:     'Get a key',
+        extension:       'lex-redis',
+        runner:          'keys',
+        deferred:        false,
         trigger_sources: {
-          extension: ['redis'],
-          runner:    ['key'],
-          function:  [],
+          extension: %w[redis shared],
+          runner:    %w[key shared],
+          function:  %w[get shared],
           declared:  []
         },
-        trigger_words:   %w[redis key]
+        trigger_words:   %w[redis shared key get],
+        source:          'tools_discovery',
+        sticky:          false
       )
+      registered = Legion::Settings::Extensions.find_tool(entry[:name])
+      tool_class = Legion::Tools::Registry.all_tools.find { |tool| tool.tool_name == entry[:name] }
+      expect(registered).to include(
+        function:     'get_key',
+        tool_class:   tool_class,
+        input_schema: { type: 'object', properties: { key: { type: 'string' } }, required: ['key'] }
+      )
+      expect(tool_class.input_schema).to eq(registered[:input_schema])
+      expect(tool_class.trigger_sources).to eq(entry[:trigger_sources])
+      expect(tool_class.trigger_words).to eq(entry[:trigger_words])
+    end
+
+    it 'publishes explicit empty provenance without changing deferred tool metadata' do
+      get '/api/extensions/tools'
+
+      expect(last_response.status).to eq(200)
+      body = Legion::JSON.load(last_response.body)
+      entry = body[:data][:tools].find { |tool| tool[:name] == 'legion-data-sql-run_query' }
+      expect(entry).to eq(
+        name:            'legion-data-sql-run_query',
+        description:     'Run a query',
+        extension:       'lex-data',
+        runner:          'sql',
+        deferred:        true,
+        trigger_sources: { extension: [], runner: [], function: [], declared: [] },
+        trigger_words:   [],
+        source:          'tools_discovery',
+        sticky:          false
+      )
+      registered = Legion::Settings::Extensions.find_tool(entry[:name])
+      tool_class = Legion::Tools::Registry.all_tools.find { |tool| tool.tool_name == entry[:name] }
+      expect(registered).to include(
+        function:     'run_query',
+        tool_class:   tool_class,
+        input_schema: { type: 'object', properties: { query: { type: 'string' } } }
+      )
+      expect(tool_class.input_schema).to eq(registered[:input_schema])
+      expect(tool_class.trigger_sources).to eq(entry[:trigger_sources])
+      expect(tool_class.trigger_words).to eq([])
     end
 
     it 'keeps triggered filtering based on nonempty effective trigger_words' do
       get '/api/extensions/tools?triggered=true'
 
       body = Legion::JSON.load(last_response.body)
-      expect(body[:data][:tools].map { |tool| tool[:name] }).to eq(['get_key'])
+      expect(body[:data][:tools].map { |tool| tool[:name] }).to eq(['legion-redis-keys-get_key'])
+      expect(body[:data][:tools].first[:trigger_words]).to eq(%w[redis shared key get])
+    end
+
+    context 'when only inherited terms are populated' do
+      let(:function_words) { [] }
+
+      it 'includes inherited triggers even without function triggers' do
+        get '/api/extensions/tools?triggered=true'
+
+        body = Legion::JSON.load(last_response.body)
+        expect(body[:data][:tools].map { |tool| tool[:name] }).to eq(['legion-redis-keys-get_key'])
+        expect(body[:data][:tools].first[:trigger_words]).to eq(%w[redis shared key])
+        expect(body[:data][:tools].first[:trigger_sources][:function]).to eq([])
+      end
+    end
+
+    context 'when only function terms are populated' do
+      let(:extension_words) { [] }
+      let(:runner_words) { [] }
+
+      it 'includes function triggers even without inherited triggers' do
+        get '/api/extensions/tools?triggered=true'
+
+        body = Legion::JSON.load(last_response.body)
+        expect(body[:data][:tools].map { |tool| tool[:name] }).to eq(['legion-redis-keys-get_key'])
+        expect(body[:data][:tools].first[:trigger_words]).to eq(%w[get shared])
+        expect(body[:data][:tools].first[:trigger_sources]).to include(extension: [], runner: [])
+      end
     end
 
     it 'returns 200 with serialized tools (regression: helpers are class methods, not instance)' do
@@ -181,19 +331,25 @@ RSpec.describe Legion::API::Routes::Extensions do
       expect(last_response.status).to eq(200)
       body = Legion::JSON.load(last_response.body)
       expect(body[:data][:total]).to eq(2)
-      expect(body[:data][:tools].map { |t| t[:name] }).to contain_exactly('get_key', 'run_query')
+      expect(body[:data][:tools].map { |t| t[:name] }).to contain_exactly('legion-redis-keys-get_key', 'legion-data-sql-run_query')
     end
 
     it 'filters by ?extension= param' do
-      get '/api/extensions/tools?extension=redis'
+      get '/api/extensions/tools?extension=lex-redis'
       body = Legion::JSON.load(last_response.body)
-      expect(body[:data][:tools].map { |t| t[:name] }).to contain_exactly('get_key')
+      expect(body[:data][:tools].map { |t| t[:name] }).to contain_exactly('legion-redis-keys-get_key')
+    end
+
+    it 'filters by ?runner= param' do
+      get '/api/extensions/tools?runner=keys'
+      body = Legion::JSON.load(last_response.body)
+      expect(body[:data][:tools].map { |t| t[:name] }).to contain_exactly('legion-redis-keys-get_key')
     end
 
     it 'filters by ?deferred= param' do
       get '/api/extensions/tools?deferred=true'
       body = Legion::JSON.load(last_response.body)
-      expect(body[:data][:tools].map { |t| t[:name] }).to contain_exactly('run_query')
+      expect(body[:data][:tools].map { |t| t[:name] }).to contain_exactly('legion-data-sql-run_query')
     end
   end
 

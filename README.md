@@ -254,11 +254,36 @@ after service initialization.
 
 ## Tool discovery metadata
 
-Generated tools publish `trigger_sources` with `function`, `runner`, `extension`,
-and `declared` buckets. Legacy `trigger_words` is the derived union, not a
-separately mutable copy. Function identity and scoped sources are also exposed
-in the API tool catalog. Publishing this metadata does not by itself change an
-LLM consumer's tool-selection policy.
+Declare function-specific words with the existing `Legion::Extensions::Definitions`
+DSL on the runner, alongside its other function metadata:
+
+```ruby
+definition :status,
+           desc:          'Return git porcelain status and parsed working tree state',
+           mcp_prefix:    'exec.git.status',
+           mcp_category:  'exec_git',
+           mcp_tier:      :standard,
+           idempotent:    true,
+           inputs:        { properties: { path: { type: 'string' } }, required: ['path'] },
+           trigger_words: %w[git status changes working-tree]
+```
+
+Generated tools publish `trigger_sources` with `extension`, `runner`, `function`,
+and `declared` buckets. `trigger_words` is their stable, deduplicated union in
+that order, not a separately mutable copy. Function words come only from
+`definition_for`; extension and runner defaults remain available without a
+function declaration. Generated tools leave `declared` empty. For manual tool
+classes, the existing `trigger_words(...)` setter replaces the `declared` bucket
+without changing the other sources. Rediscovery replaces the complete source
+object, so removed declarations do not leave stale words behind.
+
+The settings registry publishes the actual function identity separately from
+the tool name, including when `mcp_prefix` overrides that name.
+`GET /api/extensions/tools` exposes `trigger_sources` alongside the existing
+`trigger_words` and catalog fields. `?triggered=true` still selects tools with
+nonempty effective words; extension, runner and deferred filters are unchanged.
+Publishing provenance does not change tool exposure or deferral, and does not
+by itself change an LLM consumer's tool-selection policy.
 
 The provenance producer requires `legion-settings >= 1.4.7`. Coordinated CI
 checks use an immutable companion checkout; this does not replace publishing
