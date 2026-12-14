@@ -43,6 +43,7 @@
 - Permit authenticated administrators to request HTTP reloads, deferring teardown until the response completes; anonymous callers and non-administrators remain denied.
 - Accept request-local `input:`, `output:`, and `error_output:` streams when embedding CLI commands, including nested dispatch, prompts, formatters, and Thor diagnostics.
 - Add instance-scoped native ChatGPT browser/device login, cached credential status, and local disconnect through the OpenAI provider's Auth facade in both CLI entrypoints, with sanitized output and explicit failure exits.
+- Document the privacy-gated shared-PostgreSQL audit/repair and ordered client-node recovery runbook, without implying that deployment or production remediation has occurred.
 
 ### Removed
 - Remove obsolete arbitrage and escalation chat tools whose backing LLM features no longer exist.

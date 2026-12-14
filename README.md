@@ -317,3 +317,278 @@ Arbitrage and escalation status tools have been removed because their backing
 features no longer exist. Digital-worker consent remains governed by the worker
 registry; worker identities are not passed to the unrelated cognitive consent
 domain API.
+
+## Shared PostgreSQL and client-node recovery
+
+This is the operator runbook for [#239](https://github.com/LegionIO/LegionIO/issues/239),
+not evidence that an affected fleet has been repaired.
+
+**Do not repair shared-PG grants until
+[Gaia #48](https://github.com/LegionIO/legion-gaia/issues/48) is merged AND deployed
+on the affected fleet.** Missing grants currently contain a partner-private-data
+promotion leak. Record deployment evidence before authorizing SQL writes.
+
+### PostgreSQL: audit first, repair only after the privacy gate
+
+Preserve the existing inherited application DML contract; keep migration DDL
+separate. Current process profiles do not select PostgreSQL credentials.
+Framework migrations are gated on infra mode, but execute as the connection's
+current role, not automatically as a named migrator role. Standalone Data calls
+without `Legion::Mode` can also migrate. Identify the actual object-creating
+principal; role membership alone does not establish ownership.
+
+Use an approved libpq service profile, not credentials in shell history. Set
+`PGSERVICE`, `APP_ROLE`, and `RUNTIME_ROLE` from the affected deployment. The
+incident uses `legionioapp`; some infrastructure templates use `legionio_app`.
+Do not assume they are interchangeable or infer live Vault grants from templates.
+
+```sh
+PGSERVICE="${PGSERVICE:?Select the approved connection profile}" \
+  psql -X --set=ON_ERROR_STOP=1 \
+  --set=app_role="${APP_ROLE:?Identify the inherited application role}" \
+  --set=runtime_role="${RUNTIME_ROLE:?Identify the affected login role}"
+```
+
+Read-only audit; retain its output privately, including existing ACLs:
+
+```sql
+SELECT current_database(), session_user, current_user, current_setting('role');
+SELECT rolname, rolinherit, rolcanlogin, rolvaliduntil,
+       rolsuper, rolcreatedb, rolcreaterole
+FROM pg_roles WHERE rolname IN (:'runtime_role', :'app_role');
+SELECT pg_has_role(:'runtime_role', :'app_role', 'MEMBER') AS member,
+       pg_has_role(:'runtime_role', :'app_role', 'USAGE') AS inherited_now,
+       has_schema_privilege(:'runtime_role', 'public', 'USAGE') AS schema_usage,
+       has_schema_privilege(:'runtime_role', 'public', 'CREATE') AS schema_create;
+SELECT nspname, nspowner::regrole AS owner, nspacl
+FROM pg_namespace WHERE nspname = 'public';
+SELECT member::regrole AS member, roleid::regrole AS granted_role, admin_option
+FROM pg_auth_members;
+SELECT c.relname, c.relkind, c.relowner::regrole AS owner, c.relacl,
+       p.privilege, has_table_privilege(:'runtime_role', c.oid, p.privilege) AS allowed
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+CROSS JOIN (VALUES ('SELECT'), ('INSERT'), ('UPDATE'), ('DELETE')) p(privilege)
+WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+ORDER BY c.relname, p.privilege;
+SELECT c.relname, c.relowner::regrole AS owner, c.relacl,
+       p.privilege, has_sequence_privilege(:'runtime_role', c.oid, p.privilege) AS allowed
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+CROSS JOIN (VALUES ('USAGE'), ('SELECT')) p(privilege)
+WHERE n.nspname = 'public' AND c.relkind = 'S'
+ORDER BY c.relname, p.privilege;
+SELECT defaclrole::regrole AS owner, defaclnamespace, defaclobjtype, defaclacl
+FROM pg_default_acl
+WHERE defaclnamespace IN (0, 'public'::regnamespace::oid);
+SELECT to_regclass('public.functions') AS functions_table;
+SELECT extname, extversion FROM pg_extension WHERE extname = 'citus';
+```
+
+Check each privilege separately: comma-separated privilege lists test whether
+*any* privilege is present, not whether all are present. Default ACL namespace
+`0` means all schemas. An ACL row's presence alone does not prove the app role
+has the required privileges. Include every actual future migration owner.
+
+After the privacy gate, freeze concurrent migrations and have the database owner
+approve the object scope, ACL snapshot, and rollback plan. On Citus, also obtain
+platform-owner verification of inherited privileges on worker shards; a
+coordinator-only check is insufficient. If role membership or schema USAGE is
+missing, correct the separately owned credential configuration rather than
+granting privileges directly to ephemeral Vault users.
+
+In an authorized maintenance session, bind `migration_owner` to one verified
+creating role with psql's `--set=migration_owner="$MIGRATION_OWNER"`. Then:
+
+```sql
+BEGIN;
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '30s';
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO :"app_role";
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO :"app_role";
+ALTER DEFAULT PRIVILEGES FOR ROLE :"migration_owner" IN SCHEMA public
+  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO :"app_role";
+ALTER DEFAULT PRIVILEGES FOR ROLE :"migration_owner" IN SCHEMA public
+  GRANT USAGE, SELECT ON SEQUENCES TO :"app_role";
+```
+
+Repeat only the two default-privilege statements for each verified creating role.
+Re-run the audit in the same transaction. Require effective DML on `functions`
+and other approved tables, sequence USAGE/SELECT, and matching owner-scoped
+default ACLs. Runtime roles must not gain schema CREATE, ownership, SUPERUSER,
+or role-creation privileges. Do not use `GRANT ALL`.
+
+Only then issue `COMMIT;`; on any error or failed predicate, issue `ROLLBACK;`.
+Before commit, rollback restores the exact prior ACLs. After commit, recovery
+requires an owner-reviewed inverse of the captured changes, not blanket
+`REVOKE ALL`. Verify a normal registration/Apollo path and an authorized fresh
+runtime connection. PostgreSQL login expiry and Vault lease revocation/renewal
+are different checks; successful SQL does not prove lease health.
+
+### Affected node: ordered recovery
+
+Use the affected node's service account and approved maintenance window. Do not
+copy private identities, tokens, local database contents, or ACL snapshots into
+issues or VCS.
+
+1. **Reconcile Ruby, gems, and launchers.** Record the executable paths and
+   activated versions before changing anything:
+
+   ```sh
+   command -v ruby gem legion legionio
+   type -a legion legionio
+   ruby -v
+   gem env home
+   gem list --local '^legionio$'
+   gem list --local '^legion-llm$'
+   legionio version --json --full
+   bundle exec legionio version --json --full
+   bundle exec ruby -e 'puts %w[legionio legion-llm].map { |name| s = Gem.loaded_specs.fetch(name); "#{name} #{s.version} #{s.full_gem_path}" }'
+   ```
+
+   Select a published, compatible release set or an explicitly approved locked
+   deployment; do not reinstall the incident's historical versions blindly.
+   Remove only confirmed obsolete versions from the owned Ruby environment with
+   `gem uninstall "$OBSOLETE_GEM" --version "$OBSOLETE_VERSION" --no-executables`.
+   Reinstall the approved locked bundle with `BUNDLE_FROZEN=true bundle install`,
+   regenerate that environment's shims if applicable, and run `hash -r`.
+   Repeat the inventory: both launchers, loaded Core/LLM paths, and the service's
+   Ruby must agree. Do not remove versions used by other services.
+
+2. **One-time Teams delegated reauthentication.** With the daemon's Entra
+   tenant, application, callback URL, and consented scopes already configured,
+   run `legionio auth teams`. This is a workaround while the refresher fix is
+   unavailable, not proof of automatic renewal. Require the CLI's successful
+   callback result; do not print stored tokens. The CLI's tenant/client options
+   do not configure the daemon. Revalidate renewal after deploying the refresher
+   with persisted refresh-token, tenant, and client metadata.
+
+3. **Remove only confirmed seeded local entries, after bond-formation and
+   seed-removal fixes are deployed.** Stop all writers to the affected node's
+   local database during the approved maintenance window. Apollo Local uses
+   `Legion::Data::Local.connection`, not the global Apollo store; resolve that
+   deployment's actual SQLite path as `LOCAL_DB`. There is no public local
+   deletion API. Global entry deprecation is not a substitute.
+
+   Privately review exact IDs, content hashes, identity scope, source, and
+   version ancestry. Create a headerless `incident-entries.csv` containing only
+   approved `id,content_hash` pairs in a private working directory. Never select
+   deletions by a name substring, wildcard, or tag alone. Back up the entire
+   local database, including its other framework tables:
+
+   ```sh
+   umask 077
+   test -f "${LOCAL_DB:?Identify the affected local SQLite database}" &&
+     test ! -e apollo-local-before-recovery.sqlite3 &&
+     sqlite3 -readonly "$LOCAL_DB" '.backup apollo-local-before-recovery.sqlite3'
+   ```
+
+   Verify the backup opens and passes `PRAGMA integrity_check;` before proceeding.
+   Open the existing database with `sqlite3 -bail "$LOCAL_DB"`. The following
+   transaction rejects empty/stale manifests and deletion of a parent with an
+   unapproved surviving child. It removes FTS entries before their content rows:
+
+   ```sqlite
+   PRAGMA foreign_keys = ON;
+   BEGIN IMMEDIATE;
+   CREATE TEMP TABLE incident_entries(id INTEGER PRIMARY KEY, content_hash TEXT NOT NULL);
+   .import --csv incident-entries.csv incident_entries
+   CREATE TEMP TABLE recovery_guard(ok INTEGER NOT NULL CHECK (ok = 1));
+   INSERT INTO recovery_guard
+   SELECT (SELECT COUNT(*) FROM incident_entries) > 0
+     AND NOT EXISTS (
+       SELECT 1 FROM incident_entries i LEFT JOIN local_knowledge k
+         ON k.id = i.id AND k.content_hash = i.content_hash WHERE k.id IS NULL
+     )
+     AND NOT EXISTS (
+       SELECT 1 FROM local_knowledge k
+       WHERE k.parent_knowledge_id IN (SELECT id FROM incident_entries)
+         AND k.id NOT IN (SELECT id FROM incident_entries)
+     );
+   DELETE FROM local_knowledge_fts WHERE rowid IN (SELECT id FROM incident_entries);
+   DELETE FROM local_source_links WHERE entry_id IN (SELECT id FROM incident_entries);
+   DELETE FROM local_knowledge WHERE id IN (SELECT id FROM incident_entries);
+   PRAGMA integrity_check;
+   PRAGMA foreign_key_check;
+   ```
+
+   Commit only after integrity checks pass and the exact approved IDs/source
+   links are absent while unrelated rows remain unchanged; otherwise roll back.
+   SQLite `-bail` exits on a failed guard, rolling back the open transaction.
+   Do not automatically expand the manifest to include descendants. Resume the
+   node only with the deployed seed/bond fixes, and verify its own authenticated
+   identity auto-bonds without recreating the removed entries.
+
+4. **Reopen imprint only after coldstart and route-registration fixes are
+   deployed.** Verify coldstart is loaded on the affected node, not merely
+   advertised by another fleet member. Set `LEGION_API_URL` to that node's
+   approved HTTPS origin or loopback endpoint. Keep its authorized Legion bearer
+   header in a mode-0600 curl config at `LEGION_API_CURL_CONFIG`; never put the
+   credential in argv. Use the registered runner route, not a guessed
+   coldstart-specific API or a bypass for a missing route:
+
+   ```sh
+   curl -q --config "${LEGION_API_CURL_CONFIG:?Use the protected credential file}" \
+     --fail-with-body --silent --show-error \
+     -H 'X-Legion-Sync: true' \
+     -H 'Content-Type: application/json' --data-binary '{"force":true}' \
+     "${LEGION_API_URL:?Select the affected node}/api/extensions/coldstart/runners/coldstart/begin_imprint"
+   ```
+
+   Require HTTP `200`, `status == "task.completed"`, `result.started == true`,
+   `result.imprint_active == true`, and `result.observation_count == 0`.
+   `force: true` resets observations; do not repeat it as a polling command.
+   Poll the same node's registered progress runner; `legionio coldstart status`
+   reads a separate process-local bootstrap, not the running daemon:
+
+   ```sh
+   curl -q --config "${LEGION_API_CURL_CONFIG:?Use the protected credential file}" \
+     --fail-with-body --silent --show-error \
+     -H 'X-Legion-Sync: true' \
+     -H 'Content-Type: application/json' --data-binary '{}' \
+     "${LEGION_API_URL:?Select the affected node}/api/extensions/coldstart/runners/coldstart/coldstart_progress"
+   ```
+
+   A `404` means the registration/deployment prerequisite is still unmet,
+   not permission to skip it.
+
+5. **Teams manual replay is currently blocked by a missing operator entry
+   point.** Core has no supported CLI/API or daemon console for invoking the
+   token-resolving `Legion::Extensions::MicrosoftTeams::Actor::ApiIngest#manual`
+   flow. Do not treat an ordinary IRB process as attached to the daemon, or use `Service.new` as a
+   maintenance shortcut: normal startup also initializes background services,
+   and enabling extensions starts scheduled actors.
+
+   **Do not send a Graph token through a runner/task HTTP request or CLI task
+   arguments.** Those paths persist task arguments. The actor resolves the
+   delegated token internally and invokes `ingest_api` without task generation,
+   but its Ruby method is not an executable operator procedure.
+
+   Keep this step blocked until a supported node-local replay entry point is
+   deployed with the Teams ingest fixes. It must retain the affected node's
+   resolved identity, delegated credential source, memory partition and Apollo
+   stores without starting duplicate actors or recording the Graph token.
+   Quiesce scheduled ingestion and honor the active Graph throttle window
+   before invoking that entry point once.
+
+   Require `stored > 0` or `fetch_failures > 0`, never silent zero for this
+   incident. A fetch failure is diagnostic progress, not successful ingestion.
+   A nil outcome can mean missing authentication, throttle deferral, or an
+   exception; it is not success. Inspect the owner logs and do not loop retries.
+   Resume scheduled ingestion only after the maintenance checks and applicable
+   throttle window.
+
+   Compare this read-only query on the identified local database before and
+   after replay; check source and identity as well as timestamps, not total row
+   count alone:
+
+   ```sqlite
+   SELECT id, source_channel, source_agent, identity_canonical_name,
+          identity_principal_id, identity_id, access_scope,
+          parent_knowledge_id, created_at, updated_at
+   FROM local_knowledge
+   WHERE is_latest = 1
+   ORDER BY updated_at DESC, id DESC LIMIT 20;
+   ```
+
+   Recovery is complete only when relevant latest knowledge advances under the
+   correct identity and normal operation remains healthy. Keep #239 open while
+   deployment, grant repair, or these affected-node checks remain outstanding.
