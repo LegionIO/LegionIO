@@ -1,13 +1,13 @@
 # frozen_string_literal: true
 
-require 'thor'
+require 'legion/cli/command'
 require 'fileutils'
 require 'legion/cli/output'
 require 'legion/cli/connection'
 
 module Legion
   module CLI
-    class Mode < Thor
+    class Mode < Legion::CLI::Command
       SETTINGS_DIR = File.expand_path('~/.legionio/settings')
       ROLE_FILE    = File.join(SETTINGS_DIR, 'role.json')
 
@@ -115,10 +115,6 @@ module Legion
       end
 
       no_commands do
-        def formatter
-          @formatter ||= Output::Formatter.new(json: options[:json], color: !options[:no_color])
-        end
-
         def validate_inputs!(out, profile)
           if profile
             sym = profile.to_sym
@@ -189,7 +185,7 @@ module Legion
 
           count = count_extensions_for_profile(profile.to_sym)
           out.spacer
-          puts "  Extensions that would load: #{count}"
+          cli_output.puts "  Extensions that would load: #{count}"
         end
 
         def show_written_config(out, config)
@@ -200,7 +196,7 @@ module Legion
           parts << "process_role=#{role}" if role
           exts = config.dig(:role, :extensions)
           parts << "extensions=#{exts.join(',')}" if exts.is_a?(Array) && exts.any?
-          out.dim("  #{parts.join('  ')}")&.then { |msg| puts msg }
+          out.dim("  #{parts.join('  ')}")&.then { |msg| cli_output.puts msg }
         end
 
         def trigger_reload(out)
@@ -214,7 +210,7 @@ module Legion
           end
         rescue StandardError => e
           out.warn("Could not reach daemon for reload: #{e.message}")
-          out.dim('  Changes will take effect on next `legionio start`')&.then { |msg| puts msg }
+          out.dim('  Changes will take effect on next `legionio start`')&.then { |msg| cli_output.puts msg }
         end
 
         def count_extensions_for_profile(profile)

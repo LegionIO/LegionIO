@@ -1,10 +1,12 @@
 # frozen_string_literal: true
 
+require 'legion/cli/command'
+
 require_relative 'config_scaffold'
 
 module Legion
   module CLI
-    class Config < Thor
+    class Config < Legion::CLI::Command
       def self.exit_on_failure?
         true
       end
@@ -74,11 +76,11 @@ module Legion
         out.spacer
         paths.each do |p|
           if p[:active]
-            puts "  #{out.colorize('>>', :green)} #{p[:path]} #{out.colorize('(active)', :green)}"
+            cli_output.puts "  #{out.colorize('>>', :green)} #{p[:path]} #{out.colorize('(active)', :green)}"
           elsif p[:exists]
-            puts "  #{out.colorize(' *', :yellow)} #{p[:path]} #{out.colorize('(exists)', :yellow)}"
+            cli_output.puts "  #{out.colorize(' *', :yellow)} #{p[:path]} #{out.colorize('(exists)', :yellow)}"
           else
-            puts "  #{out.colorize('  ', :gray)} #{out.colorize(p[:path], :gray)}"
+            cli_output.puts "  #{out.colorize('  ', :gray)} #{out.colorize(p[:path], :gray)}"
           end
         end
 
@@ -88,9 +90,9 @@ module Legion
         env_vars.each do |var|
           val = ENV.fetch(var, nil)
           if val
-            puts "  #{out.colorize(var, :cyan)} = #{val}"
+            cli_output.puts "  #{out.colorize(var, :cyan)} = #{val}"
           else
-            puts "  #{out.colorize(var, :gray)} (not set)"
+            cli_output.puts "  #{out.colorize(var, :gray)} (not set)"
           end
         end
       rescue CLI::Error => e
@@ -203,9 +205,9 @@ module Legion
 
         unless options[:force]
           out.warn("This will remove #{files.size} JSON file(s) from #{dir}:")
-          files.each { |f| puts "    #{File.basename(f)}" }
-          print '  Continue? [y/N] '
-          answer = $stdin.gets&.strip
+          files.each { |f| cli_output.puts "    #{File.basename(f)}" }
+          cli_output.print '  Continue? [y/N] '
+          answer = cli_input.gets&.strip
           unless answer&.match?(/\Ay(es)?\z/i)
             out.warn('Aborted.')
             return
@@ -249,13 +251,6 @@ module Legion
       end
 
       no_commands do
-        def formatter
-          @formatter ||= Output::Formatter.new(
-            json:  options[:json],
-            color: !options[:no_color]
-          )
-        end
-
         def config_search_paths
           active_found = false
           [
@@ -314,12 +309,12 @@ module Legion
             pad = '  ' * (indent + 1)
             case value
             when Hash
-              puts "#{pad}#{out.colorize("#{key}:", :cyan)}"
+              cli_output.puts "#{pad}#{out.colorize("#{key}:", :cyan)}"
               print_nested(out, value, indent: indent + 1)
             when Array
-              puts "#{pad}#{out.colorize("#{key}:", :cyan)} [#{value.join(', ')}]"
+              cli_output.puts "#{pad}#{out.colorize("#{key}:", :cyan)} [#{value.join(', ')}]"
             else
-              puts "#{pad}#{out.colorize("#{key}:", :cyan)} #{value}"
+              cli_output.puts "#{pad}#{out.colorize("#{key}:", :cyan)} #{value}"
             end
           end
         end

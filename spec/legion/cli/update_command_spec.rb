@@ -82,7 +82,7 @@ RSpec.describe Legion::CLI::Update do
     it 'does not shell out to gem install' do
       output = StringIO.new
       $stdout = output
-      expect(instance).not_to receive(:`).with(/gem install/)
+      expect(Open3).not_to receive(:capture2e)
       instance.gems
     ensure
       $stdout = STDOUT

@@ -30,10 +30,15 @@
 - Move subscription retry backoff off delivery workers: confirmed durable Bunny handoffs and lifecycle-owned local scheduling preserve retry headers, terminal handling, and captured-channel settlement.
 - Retain failed registration batches and serialize publisher ownership with concurrent loads; suppress unchanged manifests within a lifecycle.
 - Export actual task outcomes and synchronized safety totals without duplicate lifecycle listeners, and clear expired or restarted safety gauges.
+- Drain MCP prewarm and audit workers before shared dependencies close; serialize cluster leader lifecycle and readiness updates without locking thread-confined request state.
+- Preserve literal subprocess arguments for package management, Python discovery, Git directories, and editors while retaining explicitly requested shell commands.
+- Send service and lease-renewal diagnostics through structured logging instead of direct process-stream fallbacks.
+- Enforce shared runner/extension remote-invocation policy and function-level prohibitions for HTTP requests, including locally loaded runners and cold-boot route backfills.
 
 ### Added
 - Publish function-level tool trigger provenance in generated tool classes, registry metadata, and API catalog responses, with legacy trigger words derived from the scoped sources.
 - Permit authenticated administrators to request HTTP reloads, deferring teardown until the response completes; anonymous callers and non-administrators remain denied.
+- Accept request-local `input:`, `output:`, and `error_output:` streams when embedding CLI commands, including nested dispatch, prompts, formatters, and Thor diagnostics.
 
 ### Removed
 - Remove obsolete arbitrage and escalation chat tools whose backing LLM features no longer exist.

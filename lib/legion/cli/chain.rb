@@ -1,8 +1,10 @@
 # frozen_string_literal: true
 
+require 'legion/cli/command'
+
 module Legion
   class Cli
-    class Chain < Thor
+    class Chain < Legion::CLI::Command
       desc 'create', 'create'
       def create(name)
         Legion::Service.new(cache: false, crypt: false, extensions: false, log_level: 'error')

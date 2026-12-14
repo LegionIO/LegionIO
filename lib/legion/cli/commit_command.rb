@@ -1,14 +1,17 @@
 # frozen_string_literal: true
 
+require 'legion/cli/command'
+
 require 'thor'
 require 'legion/cli/output'
 require 'legion/cli/connection'
 require 'legion/cli/error'
 require 'open3'
+require 'shellwords'
 
 module Legion
   module CLI
-    class Commit < Thor
+    class Commit < Legion::CLI::Command
       def self.exit_on_failure?
         true
       end
@@ -46,15 +49,15 @@ module Legion
           return
         end
 
-        puts
-        puts out.colorize(message, :green)
-        puts
-        puts out.dim(stat)
-        puts
+        cli_output.puts
+        cli_output.puts out.colorize(message, :green)
+        cli_output.puts
+        cli_output.puts out.dim(stat)
+        cli_output.puts
 
         unless options[:yes]
-          $stderr.print "#{out.colorize('Commit with this message?', :yellow)} [Y/n/e(dit)] "
-          response = $stdin.gets&.strip&.downcase
+          cli_error_output.print "#{out.colorize('Commit with this message?', :yellow)} [Y/n/e(dit)] "
+          response = cli_input.gets&.strip&.downcase
           case response
           when 'n', 'no'
             out.warn('Commit aborted.')
@@ -76,13 +79,6 @@ module Legion
       default_task :generate
 
       no_commands do
-        def formatter
-          @formatter ||= Output::Formatter.new(
-            json:  options[:json],
-            color: !options[:no_color]
-          )
-        end
-
         def setup_connection
           Connection.config_dir = options[:config_dir] if options[:config_dir]
           Connection.log_level = options[:verbose] ? 'debug' : 'error'
@@ -152,7 +148,7 @@ module Legion
           file.close
 
           editor = ENV.fetch('EDITOR', ENV.fetch('VISUAL', 'vi'))
-          system(editor, file.path)
+          system(*Shellwords.split(editor), file.path)
 
           result = File.read(file.path)
           file.unlink

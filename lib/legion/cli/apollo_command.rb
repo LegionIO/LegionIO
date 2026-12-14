@@ -1,11 +1,13 @@
 # frozen_string_literal: true
 
+require 'legion/cli/command'
+
 require 'net/http'
 require 'json'
 
 module Legion
   module CLI
-    class Apollo < Thor
+    class Apollo < Legion::CLI::Command
       def self.exit_on_failure?
         true
       end
@@ -60,10 +62,10 @@ module Legion
           entries = data[:entries] || []
           formatter.header("Apollo Query (#{entries.size} results)")
           entries.each_with_index do |entry, idx|
-            puts "  #{idx + 1}. [#{entry[:content_type]}] #{truncate(entry[:content].to_s, 120)}"
-            puts "     confidence: #{entry[:confidence]} | status: #{entry[:status]}"
+            cli_output.puts "  #{idx + 1}. [#{entry[:content_type]}] #{truncate(entry[:content].to_s, 120)}"
+            cli_output.puts "     confidence: #{entry[:confidence]} | status: #{entry[:status]}"
           end
-          puts '  No results found.' if entries.empty?
+          cli_output.puts '  No results found.' if entries.empty?
         end
       end
 
@@ -105,10 +107,6 @@ module Legion
       end
 
       no_commands do
-        def formatter
-          @formatter ||= Output::Formatter.new(json: options[:json], color: !options[:no_color])
-        end
-
         private
 
         def api_get(path)
@@ -142,7 +140,7 @@ module Legion
 
           formatter.spacer
           formatter.header(title)
-          hash.each { |key, count| puts "  #{key}: #{count}" }
+          hash.each { |key, count| cli_output.puts "  #{key}: #{count}" }
         end
 
         def truncate(text, max)

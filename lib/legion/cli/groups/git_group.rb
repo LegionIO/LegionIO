@@ -1,11 +1,11 @@
 # frozen_string_literal: true
 
-require 'thor'
+require 'legion/cli/command'
 
 module Legion
   module CLI
     module Groups
-      class Git < Thor
+      class Git < Legion::CLI::Command
         namespace 'git'
 
         def self.exit_on_failure?

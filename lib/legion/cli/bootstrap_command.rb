@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
-require 'English'
+require 'legion/cli/command'
+
 require 'json'
 require 'fileutils'
 require 'open3'
@@ -10,7 +11,7 @@ require 'legion/cli/output'
 
 module Legion
   module CLI
-    class Bootstrap < Thor
+    class Bootstrap < Legion::CLI::Command
       namespace 'bootstrap'
 
       def self.exit_on_failure?
@@ -104,13 +105,6 @@ module Legion
       default_task :execute
 
       no_commands do # rubocop:disable Metrics/BlockLength
-        def formatter
-          @formatter ||= Output::Formatter.new(
-            json:  options[:json],
-            color: !options[:no_color]
-          )
-        end
-
         private
 
         def print_step(out, message)
@@ -120,11 +114,10 @@ module Legion
           out.header(message)
         end
 
-        # Wraps backtick execution, returning [output, success_bool].
-        # Extracted as a method so specs can stub it cleanly.
-        def shell_capture(cmd)
-          output = `#{cmd} 2>&1`
-          [output, $CHILD_STATUS.success?]
+        # Capture a program and literal arguments, including stderr.
+        def shell_capture(*cmd)
+          output, status = Open3.capture2e(cmd.first, *cmd.drop(1))
+          [output, status.success?]
         end
 
         # -----------------------------------------------------------------------
@@ -158,7 +151,7 @@ module Legion
         end
 
         def check_brew(out, warns)
-          _, success = shell_capture('brew --version')
+          _, success = shell_capture('brew', '--version')
           if success
             out.success('Homebrew available') unless options[:json]
             { status: :ok }
@@ -176,7 +169,7 @@ module Legion
         end
 
         def check_legionio_binary(out, warns)
-          _, success = shell_capture('legionio version')
+          _, success = shell_capture('legionio', 'version')
           if success
             out.success('legionio binary works') unless options[:json]
             { status: :ok }
@@ -292,8 +285,8 @@ module Legion
         end
 
         def install_single_gem(name, gem_bin, out)
-          puts "  Installing #{name}..." unless options[:json]
-          output, success = shell_capture("#{gem_bin} install #{name} --no-document --source https://rubygems.org/")
+          cli_output.puts "  Installing #{name}..." unless options[:json]
+          output, success = shell_capture(gem_bin, 'install', name, '--no-document', '--source', 'https://rubygems.org/')
           if success
             out.success("  #{name} installed") unless options[:json]
             { name: name, status: 'installed' }
@@ -339,14 +332,14 @@ module Legion
         end
 
         def print_config_sections(summary)
-          puts "  Config sections: #{summary[:config_sections].join(', ')}" if summary[:config_sections].any?
+          cli_output.puts "  Config sections: #{summary[:config_sections].join(', ')}" if summary[:config_sections].any?
         end
 
         def print_subsystem_files(summary)
           present = summary[:subsystem_files].select { |_, v| v }.keys
           absent  = summary[:subsystem_files].reject { |_, v| v }.keys
-          puts "  Subsystem files present: #{present.join(', ')}" if present.any?
-          puts "  Subsystem files missing: #{absent.join(', ')}"  if absent.any?
+          cli_output.puts "  Subsystem files present: #{present.join(', ')}" if present.any?
+          cli_output.puts "  Subsystem files missing: #{absent.join(', ')}"  if absent.any?
         end
 
         def print_packs_summary(out, summary)
@@ -374,9 +367,9 @@ module Legion
           return if options[:start]
 
           out.spacer
-          puts '  Next steps:'
-          puts '    brew services start redis && brew services start legionio'
-          puts '    legion'
+          cli_output.puts '  Next steps:'
+          cli_output.puts '    brew services start redis && brew services start legionio'
+          cli_output.puts '    legion'
         end
 
         # -----------------------------------------------------------------------
@@ -391,7 +384,7 @@ module Legion
         end
 
         def run_brew_service(service, out)
-          output, success = shell_capture("brew services start #{service}")
+          output, success = shell_capture('brew', 'services', 'start', service)
           unless success
             out.warn("#{service} failed to start: #{output.strip.lines.last&.strip}") unless options[:json]
             return false

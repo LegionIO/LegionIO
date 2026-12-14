@@ -1,8 +1,10 @@
 # frozen_string_literal: true
 
+require 'legion/cli/command'
+
 module Legion
   module CLI
-    class Coldstart < Thor
+    class Coldstart < Legion::CLI::Command
       def self.exit_on_failure?
         true
       end
@@ -103,13 +105,6 @@ module Legion
       end
 
       no_commands do # rubocop:disable Metrics/BlockLength
-        def formatter
-          @formatter ||= Output::Formatter.new(
-            json:  options[:json],
-            color: !options[:no_color]
-          )
-        end
-
         def run_local_ingest(out, path, dry_run:)
           runner = build_runner(Legion::Extensions::Coldstart::Runners::Ingest)
 
@@ -202,7 +197,7 @@ module Legion
           type_counts = traces.group_by { |t| t[:trace_type] }.transform_values(&:size)
           out.header('Trace Types')
           type_counts.sort_by { |_, v| -v }.each do |type, count|
-            puts "  #{out.colorize(type.to_s.ljust(15), :cyan)} #{count}"
+            cli_output.puts "  #{out.colorize(type.to_s.ljust(15), :cyan)} #{count}"
           end
         end
 
@@ -231,7 +226,7 @@ module Legion
 
           out.spacer
           out.header('Files Processed')
-          files.each { |f| puts "  #{f}" }
+          files.each { |f| cli_output.puts "  #{f}" }
         end
       end
     end

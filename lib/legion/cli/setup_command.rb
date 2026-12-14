@@ -1,17 +1,16 @@
 # frozen_string_literal: true
 
-require 'English'
 require 'json'
 require 'fileutils'
 require 'open3'
-require 'thor'
+require 'legion/cli/command'
 require 'rbconfig'
 require 'legion/cli/output'
 require 'legion/python'
 
 module Legion
   module CLI
-    class Setup < Thor
+    class Setup < Legion::CLI::Command
       namespace 'setup'
 
       def self.exit_on_failure?
@@ -117,7 +116,7 @@ module Legion
           out.spacer
           out.success("Legion configured for Claude Code (#{installed.size} item(s))")
           out.spacer
-          puts "  Run '/legion' in Claude Code to use your LegionIO tools."
+          cli_output.puts "  Run '/legion' in Claude Code to use your LegionIO tools."
         end
       end
 
@@ -135,7 +134,7 @@ module Legion
           out.spacer
           out.success("Legion configured for Cursor (#{installed.size} item(s))")
           out.spacer
-          puts "  MCP config written to: #{path}"
+          cli_output.puts "  MCP config written to: #{path}"
         end
       end
 
@@ -153,7 +152,7 @@ module Legion
           out.spacer
           out.success("Legion configured for VS Code (#{installed.size} item(s))")
           out.spacer
-          puts "  MCP config written to: #{path}"
+          cli_output.puts "  MCP config written to: #{path}"
         end
       end
 
@@ -179,16 +178,16 @@ module Legion
         else
           out.spacer
           out.success("LegionIO proxy mode configured (#{written.size} written, #{skipped.size} skipped)")
-          written.each { |f| puts "  Written:  #{f}" }
-          skipped.each { |f| puts "  Skipped (already exists, use --force to overwrite): #{f}" }
+          written.each { |f| cli_output.puts "  Written:  #{f}" }
+          skipped.each { |f| cli_output.puts "  Skipped (already exists, use --force to overwrite): #{f}" }
           out.spacer
-          puts "  LegionIO API: #{base_url.sub('/v1', '')}"
-          puts '  Codex CLI:    codex --profile legionio'
-          puts '  Claude Code:  set ANTHROPIC_BASE_URL in your shell or ~/.claude/settings.json'
+          cli_output.puts "  LegionIO API: #{base_url.sub('/v1', '')}"
+          cli_output.puts '  Codex CLI:    codex --profile legionio'
+          cli_output.puts '  Claude Code:  set ANTHROPIC_BASE_URL in your shell or ~/.claude/settings.json'
           if written.any? { |f| f.end_with?('.zsh_legionio') }
             out.spacer
-            puts '  To activate shell functions in this session, run:'
-            puts '    source ~/.zsh_legionio'
+            cli_output.puts '  To activate shell functions in this session, run:'
+            cli_output.puts '    source ~/.zsh_legionio'
           end
           out.spacer
         end
@@ -241,8 +240,8 @@ module Legion
             formatter.json(to_install: missing, already_installed: installed)
           else
             formatter.header('Fleet Setup (dry run)')
-            missing.each { |g| puts "  install  #{g}" }
-            installed.each { |g| puts "  skip     #{g} (already installed)" }
+            missing.each { |g| cli_output.puts "  install  #{g}" }
+            installed.each { |g| cli_output.puts "  skip     #{g} (already installed)" }
           end
           return
         end
@@ -310,7 +309,7 @@ module Legion
 
         failed = false
         packages.each do |pkg|
-          puts "  Installing #{pkg}..." unless options[:json]
+          cli_output.puts "  Installing #{pkg}..." unless options[:json]
           output, status = Open3.capture2e(pip, 'install', '--quiet', '--upgrade', pkg)
           if status.success?
             out.success("  #{pkg}") unless options[:json]
@@ -331,10 +330,10 @@ module Legion
           out.spacer
           out.success("Python environment ready: #{PYTHON_VENV_DIR}/bin/python3")
           out.spacer
-          puts "  Interpreter:    #{PYTHON_VENV_DIR}/bin/python3"
-          puts '  Env var:        $LEGION_PYTHON'
-          puts '  Add packages:   legionio setup python --packages <name> [<name>...]'
-          puts '  Rebuild venv:   legionio setup python --rebuild'
+          cli_output.puts "  Interpreter:    #{PYTHON_VENV_DIR}/bin/python3"
+          cli_output.puts '  Env var:        $LEGION_PYTHON'
+          cli_output.puts '  Add packages:   legionio setup python --packages <name> [<name>...]'
+          cli_output.puts '  Rebuild venv:   legionio setup python --rebuild'
         end
 
         exit 1 if failed
@@ -365,17 +364,17 @@ module Legion
           pack_statuses.each do |ps|
             all_installed = ps[:missing].empty?
             icon = all_installed ? out.colorize('installed', :success) : out.colorize('not installed', :muted)
-            puts "  #{out.colorize(ps[:name].to_s.ljust(12), :label)} #{icon}  #{ps[:description]}"
+            cli_output.puts "  #{out.colorize(ps[:name].to_s.ljust(12), :label)} #{icon}  #{ps[:description]}"
             ps[:installed].each do |g|
-              puts "    #{out.colorize(g[:name], :success)} #{g[:version]}"
+              cli_output.puts "    #{out.colorize(g[:name], :success)} #{g[:version]}"
             end
             ps[:missing].each do |g|
-              puts "    #{out.colorize(g, :muted)} (missing)"
+              cli_output.puts "    #{out.colorize(g, :muted)} (missing)"
             end
           end
           [python_status, proxy_status].each do |ps|
             icon = ps[:installed] ? out.colorize('installed', :success) : out.colorize('not installed', :muted)
-            puts "  #{out.colorize(ps[:name].to_s.ljust(12), :label)} #{icon}  #{ps[:description]}"
+            cli_output.puts "  #{out.colorize(ps[:name].to_s.ljust(12), :label)} #{icon}  #{ps[:description]}"
           end
           out.spacer
         end
@@ -393,23 +392,16 @@ module Legion
           out.spacer
           platforms.each do |p|
             icon = p[:configured] ? out.colorize('configured', :success) : out.colorize('not configured', :muted)
-            puts "  #{out.colorize(p[:name].ljust(16), :label)} #{icon}"
-            puts "    #{out.colorize(p[:path], :muted)}" if p[:path]
+            cli_output.puts "  #{out.colorize(p[:name].ljust(16), :label)} #{icon}"
+            cli_output.puts "    #{out.colorize(p[:path], :muted)}" if p[:path]
           end
           out.spacer
           configured_count = platforms.count { |p| p[:configured] }
-          puts "  #{configured_count} of #{platforms.size} platform(s) configured"
+          cli_output.puts "  #{configured_count} of #{platforms.size} platform(s) configured"
         end
       end
 
       no_commands do
-        def formatter
-          @formatter ||= Output::Formatter.new(
-            json:  options[:json],
-            color: !options[:no_color]
-          )
-        end
-
         private
 
         # -----------------------------------------------------------------------
@@ -421,8 +413,10 @@ module Legion
         end
 
         def python_version(python3)
-          `"#{python3}" --version 2>&1`.strip
-        rescue StandardError
+          output, = Open3.capture2e(python3, '--version')
+          output.strip
+        rescue StandardError => e
+          Legion::Logging.warn("SetupCommand#python_version: #{e.message}") if defined?(Legion::Logging)
           'unknown'
         end
 
@@ -462,7 +456,7 @@ module Legion
                      gems: installed.map { |g| { name: g, version: gem_version(g) } })
           else
             out.success("#{pack_name} pack already installed")
-            installed.each { |g| puts "  #{g} #{gem_version(g)}" }
+            installed.each { |g| cli_output.puts "  #{g} #{gem_version(g)}" }
           end
         end
 
@@ -473,8 +467,8 @@ module Legion
                      already_installed: installed.map { |g| { name: g, version: gem_version(g) } })
           else
             out.header("#{pack_name} pack (dry run)")
-            missing.each { |g| puts "  #{out.colorize('install', :accent)} #{g}" }
-            installed.each { |g| puts "  #{out.colorize('skip', :muted)} #{g} #{gem_version(g)} (already installed)" }
+            missing.each { |g| cli_output.puts "  #{out.colorize('install', :accent)} #{g}" }
+            installed.each { |g| cli_output.puts "  #{out.colorize('skip', :muted)} #{g} #{gem_version(g)} (already installed)" }
           end
         end
 
@@ -498,7 +492,7 @@ module Legion
               suggest_next_steps(out, pack_name)
             else
               out.error("#{failures.size} gem(s) failed to install")
-              failures.each { |f| puts "  #{f[:name]}: #{f[:error]}" }
+              failures.each { |f| cli_output.puts "  #{f[:name]}: #{f[:error]}" }
             end
           end
         end
@@ -522,9 +516,9 @@ module Legion
         end
 
         def install_gem(name, gem_bin, out)
-          puts "  Installing #{name}..." unless options[:json]
-          output = `#{gem_bin} install #{name} --no-document --source https://rubygems.org/ 2>&1`
-          if $CHILD_STATUS.success?
+          cli_output.puts "  Installing #{name}..." unless options[:json]
+          output, status = Open3.capture2e(gem_bin, 'install', name, '--no-document', '--source', 'https://rubygems.org/')
+          if status.success?
             out.success("  #{name} installed") unless options[:json]
             { name: name, status: 'installed' }
           else
@@ -566,25 +560,25 @@ module Legion
           out.spacer
           case pack_name
           when :agentic
-            puts '  Next steps:'
-            puts '    legion start          # full daemon with cognitive stack'
-            puts '    legion start --lite   # single-process, no external services'
-            puts '    legion chat           # interactive AI conversation'
+            cli_output.puts '  Next steps:'
+            cli_output.puts '    legion start          # full daemon with cognitive stack'
+            cli_output.puts '    legion start --lite   # single-process, no external services'
+            cli_output.puts '    legion chat           # interactive AI conversation'
           when :llm
-            puts '  Next steps:'
-            puts '    legion chat           # interactive AI conversation'
-            puts '    legion llm status     # check provider connectivity'
+            cli_output.puts '  Next steps:'
+            cli_output.puts '    legion chat           # interactive AI conversation'
+            cli_output.puts '    legion llm status     # check provider connectivity'
           when :gaia
-            puts '  Next steps:'
-            puts '    legion start          # start daemon with cognitive stack'
-            puts '    legion start --lite   # single-process, no external services'
+            cli_output.puts '  Next steps:'
+            cli_output.puts '    legion start          # start daemon with cognitive stack'
+            cli_output.puts '    legion start --lite   # single-process, no external services'
           when :identity
-            puts '  Next steps:'
-            puts '    Configure RBAC in settings: {"rbac": {"enabled": true}}'
-            puts '    legion start          # start daemon with identity services'
+            cli_output.puts '  Next steps:'
+            cli_output.puts '    Configure RBAC in settings: {"rbac": {"enabled": true}}'
+            cli_output.puts '    legion start          # start daemon with identity services'
           when :channels
-            puts '  Next steps:'
-            puts '    Configure channels in settings: {"gaia": {"channels": {"slack": {"enabled": true}}}}'
+            cli_output.puts '  Next steps:'
+            cli_output.puts '    Configure channels in settings: {"gaia": {"channels": {"slack": {"enabled": true}}}}'
           end
         end
 
@@ -598,7 +592,7 @@ module Legion
           servers  = existing['mcpServers'] || {}
 
           if servers.key?('legion') && !options[:force]
-            puts '  Claude Code MCP entry already present (use --force to overwrite)' unless options[:json]
+            cli_output.puts '  Claude Code MCP entry already present (use --force to overwrite)' unless options[:json]
             return
           end
 
@@ -607,21 +601,21 @@ module Legion
 
           write_json_file(settings_path, existing)
           installed << settings_path
-          puts "  Wrote MCP server entry to #{settings_path}" unless options[:json]
+          cli_output.puts "  Wrote MCP server entry to #{settings_path}" unless options[:json]
         end
 
         def install_claude_skill(installed)
           skill_path = File.expand_path('~/.claude/commands/legion.md')
 
           if File.exist?(skill_path) && !options[:force]
-            puts '  Claude Code skill already present (use --force to overwrite)' unless options[:json]
+            cli_output.puts '  Claude Code skill already present (use --force to overwrite)' unless options[:json]
             return
           end
 
           FileUtils.mkdir_p(File.dirname(skill_path))
           File.write(skill_path, SKILL_CONTENT)
           installed << skill_path
-          puts "  Wrote slash command skill to #{skill_path}" unless options[:json]
+          cli_output.puts "  Wrote slash command skill to #{skill_path}" unless options[:json]
         end
 
         def install_claude_hooks(installed)
@@ -633,7 +627,7 @@ module Legion
           has_commit     = Array(hooks['PostToolUse']).any? { |h| hook_commands(h).any? { |c| c.include?('knowledge capture commit') } }
           has_transcript = Array(hooks['Stop']).any? { |h| hook_commands(h).any? { |c| c.include?('knowledge capture transcript') } }
           if has_commit && has_transcript && !options[:force]
-            puts '  Write-back hooks already present (use --force to overwrite)' unless options[:json]
+            cli_output.puts '  Write-back hooks already present (use --force to overwrite)' unless options[:json]
             return
           end
 
@@ -657,7 +651,7 @@ module Legion
           existing['hooks'] = hooks
           write_json_file(settings_path, existing)
           installed << 'hooks'
-          puts '  Installed write-back hooks for knowledge capture' unless options[:json]
+          cli_output.puts '  Installed write-back hooks for knowledge capture' unless options[:json]
         end
 
         def hook_commands(hook_entry)
@@ -672,7 +666,7 @@ module Legion
           servers  = existing['mcpServers'] || {}
 
           if servers.key?('legion') && !options[:force]
-            puts "  Legion entry already present in #{path} (use --force to overwrite)" unless options[:json]
+            cli_output.puts "  Legion entry already present in #{path} (use --force to overwrite)" unless options[:json]
             return
           end
 
@@ -681,7 +675,7 @@ module Legion
 
           write_json_file(path, existing)
           installed << path
-          puts "  Wrote MCP config to #{path}" unless options[:json]
+          cli_output.puts "  Wrote MCP config to #{path}" unless options[:json]
         end
 
         def write_vscode_mcp_json(_out, path, installed)
@@ -689,7 +683,7 @@ module Legion
           servers  = existing['servers'] || {}
 
           if servers.key?('legion') && !options[:force]
-            puts "  Legion entry already present in #{path} (use --force to overwrite)" unless options[:json]
+            cli_output.puts "  Legion entry already present in #{path} (use --force to overwrite)" unless options[:json]
             return
           end
 
@@ -702,7 +696,7 @@ module Legion
 
           write_json_file(path, existing)
           installed << path
-          puts "  Wrote MCP config to #{path}" unless options[:json]
+          cli_output.puts "  Wrote MCP config to #{path}" unless options[:json]
         end
 
         def load_json_file(path)

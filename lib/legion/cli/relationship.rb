@@ -1,8 +1,10 @@
 # frozen_string_literal: true
 
+require 'legion/cli/command'
+
 module Legion
   class Cli
-    class Relationship < Thor
+    class Relationship < Legion::CLI::Command
       desc 'create', 'creates a new relationship'
       def create(_name, _type)
         trigger_id = invoke('legion:cli:function:find', [], internal: true, capture: true) # rubocop:disable Lint/UselessAssignment

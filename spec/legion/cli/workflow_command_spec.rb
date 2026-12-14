@@ -4,10 +4,6 @@ require 'spec_helper'
 require 'legion/cli/workflow_command'
 
 RSpec.describe Legion::CLI::Workflow do
-  it 'is a Thor subcommand' do
-    expect(described_class.superclass).to eq(Thor)
-  end
-
   it 'defines install command' do
     expect(described_class.all_commands).to have_key('install')
   end

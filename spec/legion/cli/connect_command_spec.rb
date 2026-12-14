@@ -48,14 +48,14 @@ RSpec.describe Legion::CLI::ConnectCommand do
   describe '#microsoft' do
     it 'forwards tenant_id, client_id, and scope (as --scopes) to the teams auth flow' do
       expect(Legion::CLI::Auth).to receive(:start).with(
-        ['teams', '--tenant_id', 'tid', '--client_id', 'cid', '--scopes', 'Calendars.Read']
+        ['teams', '--tenant_id', 'tid', '--client_id', 'cid', '--scopes', 'Calendars.Read'], anything
       )
       cmd = described_class.new([], { tenant_id: 'tid', client_id: 'cid', scope: 'Calendars.Read' })
       cmd.microsoft
     end
 
     it 'forwards only teams when no options are given' do
-      expect(Legion::CLI::Auth).to receive(:start).with(['teams'])
+      expect(Legion::CLI::Auth).to receive(:start).with(['teams'], anything)
       cmd = described_class.new([], {})
       cmd.microsoft
     end

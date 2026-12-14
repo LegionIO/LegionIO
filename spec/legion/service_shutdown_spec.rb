@@ -140,6 +140,35 @@ RSpec.describe Legion::Service do
       expect(Legion::Readiness).to have_received(:mark_not_ready).with(:extensions)
     end
 
+    it 'waits for MCP pre-warm completion before draining extensions' do
+      started = Queue.new
+      release = Queue.new
+      teardown = Queue.new
+      prewarm = Thread.new do
+        started << true
+        release.pop
+      end
+      service.instance_variable_set(:@mcp_prewarm_thread, prewarm)
+      allow(Legion::Extensions).to receive(:shutdown) do
+        teardown << true
+        true
+      end
+      shutdown_thread = Thread.new { service.shutdown }
+
+      expect(Timeout.timeout(2) { started.pop }).to be true
+      expect { Timeout.timeout(0.05) { teardown.pop } }.to raise_error(Timeout::Error)
+
+      release << true
+      expect(shutdown_thread.join(2)).to eq(shutdown_thread)
+      expect(shutdown_thread.value).to be true
+      expect(Timeout.timeout(2) { teardown.pop }).to be true
+      expect(prewarm.alive?).to be false
+    ensure
+      release&.<< true
+      shutdown_thread&.join(2)
+      prewarm&.join(2)
+    end
+
     it 'waits for actor completion before closing shared dependencies' do
       entered = Concurrent::Event.new
       release = Concurrent::Event.new
@@ -184,6 +213,29 @@ RSpec.describe Legion::Service do
       expect(Legion::Transport::Connection).to have_received(:shutdown)
     ensure
       release&.set
+      thread&.join(2)
+    end
+  end
+
+  describe '#shutdown_audit_archiver' do
+    it 'signals and joins the archiver without killing its worker' do
+      started = Queue.new
+      completed = Queue.new
+      stop = Concurrent::Event.new
+      thread = Thread.new do
+        started << true
+        stop.wait
+        completed << true
+      end
+      service.instance_variable_set(:@audit_archiver_thread, thread)
+      service.instance_variable_set(:@audit_archiver_stop, stop)
+
+      expect(Timeout.timeout(2) { started.pop }).to be true
+      expect(service.shutdown_audit_archiver).to be true
+      expect(Timeout.timeout(2) { completed.pop }).to be true
+      expect(thread.alive?).to be false
+    ensure
+      stop&.set
       thread&.join(2)
     end
   end

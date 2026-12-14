@@ -189,14 +189,7 @@ module Legion
       setup_metrics
       setup_task_outcome_observer
 
-      # Pre-warm MCP server in background; async embedding build
-      Thread.new do
-        require 'legion/mcp' if defined?(Legion::Settings) && !defined?(Legion::MCP)
-        Legion::MCP.server if defined?(Legion::MCP) && Legion::MCP.respond_to?(:server)
-        Legion::MCP::Server.populate_embedding_index if defined?(Legion::MCP::Server) && Legion::MCP::Server.respond_to?(:populate_embedding_index)
-      rescue StandardError => e
-        log.warn("MCP pre-warm failed: #{e.message}")
-      end
+      setup_mcp_prewarm
 
       require 'sinatra/base'
       require 'legion/api/default_settings'
@@ -471,6 +464,9 @@ module Legion
             component_name: route_entry[:runner_name],
             method_name:    route_entry[:function].to_s,
             runner_class:   route_entry[:runner_class],
+            runner_module:  route_entry[:runner_module],
+            extension:      route_entry[:extension],
+            settings_path:  route_entry[:settings_path],
             definition:     route_entry[:definition]
           )
           count += 1
@@ -755,17 +751,43 @@ module Legion
       handle_exception(e, level: :warn, operation: 'service.setup_telemetry', endpoint: endpoint, service_name: service_name)
     end
 
+    def setup_mcp_prewarm
+      return if @mcp_prewarm_thread&.alive?
+
+      @mcp_prewarm_thread = Thread.new do
+        require 'legion/mcp' if defined?(Legion::Settings) && !defined?(Legion::MCP)
+        Legion::MCP.server if defined?(Legion::MCP) && Legion::MCP.respond_to?(:server)
+        Legion::MCP::Server.populate_embedding_index if defined?(Legion::MCP::Server) && Legion::MCP::Server.respond_to?(:populate_embedding_index)
+      rescue StandardError => e
+        log.warn("MCP pre-warm failed: #{e.message}")
+      end
+    end
+
+    def shutdown_mcp_prewarm(deadline: nil)
+      return true unless @mcp_prewarm_thread
+
+      remaining = [deadline - ::Process.clock_gettime(::Process::CLOCK_MONOTONIC), 0].max if deadline
+      return false unless @mcp_prewarm_thread.join(remaining)
+
+      @mcp_prewarm_thread = nil
+      true
+    end
+
     def setup_audit_archiver
       require_relative 'audit/archiver_actor'
       return unless Legion::Audit::ArchiverActor.enabled?
+      return if @audit_archiver_thread&.alive?
 
+      stop = Concurrent::Event.new
+      @audit_archiver_stop = stop
       @audit_archiver_thread = Thread.new do
-        loop do
-          Legion::Audit::ArchiverActor.new.run_archival
-        rescue StandardError => e
-          handle_exception(e, level: :error, operation: 'service.audit_archiver.run')
-        ensure
-          sleep Legion::Audit::ArchiverActor::INTERVAL_SECONDS
+        until stop.set?
+          begin
+            Legion::Audit::ArchiverActor.new.run_archival
+          rescue StandardError => e
+            handle_exception(e, level: :error, operation: 'service.audit_archiver.run')
+          end
+          stop.wait(Legion::Audit::ArchiverActor::INTERVAL_SECONDS)
         end
       end
       @audit_archiver_thread.abort_on_exception = false
@@ -774,9 +796,15 @@ module Legion
       handle_exception(e, level: :warn, operation: 'service.setup_audit_archiver')
     end
 
-    def shutdown_audit_archiver
-      @audit_archiver_thread&.kill
+    def shutdown_audit_archiver(deadline: nil)
+      return true unless @audit_archiver_thread
+
+      @audit_archiver_stop.set
+      remaining = [deadline - ::Process.clock_gettime(::Process::CLOCK_MONOTONIC), 0].max if deadline
+      return false unless @audit_archiver_thread.join(remaining)
+
       @audit_archiver_thread = nil
+      true
     end
 
     def setup_safety_metrics
@@ -812,7 +840,7 @@ module Legion
       handle_exception(e, level: :warn, operation: 'service.shutdown_api')
     end
 
-    def shutdown
+    def shutdown # rubocop:disable Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
       return false unless @lifecycle_mutex.try_lock
 
       begin
@@ -823,13 +851,14 @@ module Legion
         Legion::Events.emit('service.shutting_down')
 
         shutdown_network_watchdog
-        shutdown_audit_archiver
         shutdown_api
         shutdown_apm
 
         Legion::Readiness.mark_not_ready(:extensions)
         timeout = Legion::Settings.dig(:extensions, :shutdown_timeout)
         deadline = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) + timeout if timeout
+        return false unless shutdown_mcp_prewarm(deadline: deadline)
+        return false if shutdown_audit_archiver(deadline: deadline) == false
         return false unless Legion::Extensions.shutdown(deadline: deadline)
 
         Legion::Metrics.reset! if defined?(Legion::Metrics)
@@ -844,10 +873,7 @@ module Legion
           Legion::Readiness.mark_not_ready(:apollo)
         end
 
-        if @cluster_leader
-          @cluster_leader.stop
-          @cluster_leader = nil
-        end
+        shutdown_cluster_leader
 
         Legion::Tools::Registry.clear if defined?(Legion::Tools::Registry)
 
@@ -922,7 +948,11 @@ module Legion
       Legion::Readiness.mark_not_ready(:extensions)
       timeout = Legion::Settings.dig(:extensions, :shutdown_timeout)
       deadline = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) + timeout if timeout
+      return false unless shutdown_mcp_prewarm(deadline: deadline)
+      return false if shutdown_audit_archiver(deadline: deadline) == false
       return false unless Legion::Extensions.shutdown(deadline: deadline)
+
+      shutdown_cluster_leader
 
       if defined?(Legion::Gaia) && Legion::Gaia.respond_to?(:started?) && Legion::Gaia.started?
         shutdown_component('Gaia') { Legion::Gaia.shutdown }
@@ -981,6 +1011,7 @@ module Legion
 
       setup_data
       Legion::Readiness.mark_ready(:data)
+      setup_cluster
 
       if defined?(Legion::Rbac)
         setup_rbac
@@ -1038,6 +1069,7 @@ module Legion
         Legion::MCP.server if Legion::MCP.respond_to?(:server)
       end
       setup_network_watchdog
+      setup_mcp_prewarm
       Legion::Settings[:client][:ready] = true
       Legion::Events.emit('service.ready')
       log.info 'Legion has been reloaded'
@@ -1050,9 +1082,18 @@ module Legion
       if reload_started
         begin
           unless reload_complete || @shutdown
+            begin
+              shutdown_cluster_leader
+            rescue StandardError => e
+              handle_exception(e, level: :warn, operation: 'service.reload.cluster_shutdown')
+            ensure
+              @cluster_leader = nil
+            end
             setup_apm if @api_enabled
             setup_api if @api_enabled
             setup_network_watchdog unless @network_watchdog
+            setup_audit_archiver unless @audit_archiver_thread
+            setup_mcp_prewarm unless @mcp_prewarm_thread
           end
         ensure
           @lifecycle_mutex.unlock
@@ -1148,13 +1189,9 @@ module Legion
                   'enterprise_data_privacy disabled: all tiers available'
                 end
 
-      if Legion.const_defined?('Logging')
-        log.info(message)
-      else
-        $stdout.puts "[Legion] #{message}"
-      end
+      log.info(message)
     rescue StandardError => e
-      handle_exception(e, level: :debug, operation: 'service.log_privacy_mode_status') if defined?(Legion::Logging)
+      handle_exception(e, level: :debug, operation: 'service.log_privacy_mode_status')
       nil
     end
 
@@ -1221,6 +1258,13 @@ module Legion
     end
 
     private
+
+    def shutdown_cluster_leader
+      return unless @cluster_leader
+
+      @cluster_leader.stop
+      @cluster_leader = nil
+    end
 
     # Phase 5: fetch short-lived bootstrap RMQ credentials from Vault.
     # Called after Crypt.start (boot) and after Crypt.start (reload).

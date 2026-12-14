@@ -23,9 +23,9 @@ module Legion
 
         def source_args_for_cli
           urls = source_urls
-          return '' if urls.empty? || urls == [DEFAULT_SOURCE]
+          return [] if urls.empty? || urls == [DEFAULT_SOURCE]
 
-          "#{urls.map { |url| "--source #{url}" }.join(' ')} --clear-sources"
+          urls.flat_map { |url| ['--source', url] } << '--clear-sources'
         end
 
         def install_gem(name, version: nil, gem_bin: nil, source_override: nil)

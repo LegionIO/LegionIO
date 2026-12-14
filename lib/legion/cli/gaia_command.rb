@@ -1,11 +1,13 @@
 # frozen_string_literal: true
 
+require 'legion/cli/command'
+
 require 'net/http'
 require 'json'
 
 module Legion
   module CLI
-    class Gaia < Thor
+    class Gaia < Legion::CLI::Command
       def self.exit_on_failure?
         true
       end
@@ -50,12 +52,12 @@ module Legion
         channels_list = data[:channels] || []
         out.header("GAIA Channels (#{channels_list.size})")
         if channels_list.empty?
-          puts '  No channels registered.'
+          cli_output.puts '  No channels registered.'
         else
           channels_list.each do |ch|
             status_str = ch[:started] ? 'active' : 'stopped'
             caps = ch[:capabilities]&.any? ? " [#{ch[:capabilities].join(', ')}]" : ''
-            puts "  #{ch[:id]} (#{ch[:type] || 'unknown'}) - #{status_str}#{caps}"
+            cli_output.puts "  #{ch[:id]} (#{ch[:type] || 'unknown'}) - #{status_str}#{caps}"
           end
         end
       end
@@ -106,13 +108,6 @@ module Legion
       end
 
       no_commands do
-        def formatter
-          @formatter ||= Output::Formatter.new(
-            json:  options[:json],
-            color: !options[:no_color]
-          )
-        end
-
         private
 
         def api_get(path)
@@ -164,14 +159,14 @@ module Legion
           channels_list = data[:active_channels] || []
           out.spacer
           out.header("Active Channels (#{channels_list.size})")
-          channels_list.each { |ch| puts "  #{ch}" }
+          channels_list.each { |ch| cli_output.puts "  #{ch}" }
 
           phases = data[:phase_list] || []
           return if phases.empty?
 
           out.spacer
           out.header("Wired Phases (#{phases.size})")
-          puts "  #{phases.join(', ')}"
+          cli_output.puts "  #{phases.join(', ')}"
         end
       end
     end

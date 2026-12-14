@@ -1,10 +1,12 @@
 # frozen_string_literal: true
 
+require 'legion/cli/command'
+
 require 'thor'
 
 module Legion
   module CLI
-    class ConnectCommand < Thor
+    class ConnectCommand < Legion::CLI::Command
       namespace :connect
 
       PROVIDERS = %w[microsoft github google].freeze
@@ -22,7 +24,7 @@ module Legion
         forwarded += ['--tenant_id', options[:tenant_id]] if options[:tenant_id]
         forwarded += ['--client_id', options[:client_id]] if options[:client_id]
         forwarded += ['--scopes', options[:scope]] if options[:scope]
-        Legion::CLI::Auth.start(forwarded)
+        Legion::CLI::Auth.start(forwarded, _shared_configuration)
       end
 
       desc 'github', 'Connect a GitHub account (OAuth2 device flow)'

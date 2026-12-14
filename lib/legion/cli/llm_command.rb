@@ -1,10 +1,10 @@
 # frozen_string_literal: true
 
-require 'thor'
+require 'legion/cli/command'
 
 module Legion
   module CLI
-    class Llm < Thor
+    class Llm < Legion::CLI::Command
       include Legion::Logging::Helper
 
       namespace 'llm'
@@ -73,13 +73,6 @@ module Legion
       end
 
       no_commands do # rubocop:disable Metrics/BlockLength
-        def formatter
-          @formatter ||= Output::Formatter.new(
-            json:  options[:json],
-            color: !options[:no_color]
-          )
-        end
-
         private
 
         def boot_llm_settings
@@ -326,7 +319,7 @@ module Legion
                     end
             name_str = p[:name].to_s.ljust(12)
             model_str = p[:default_model] ? " (#{p[:default_model]})" : ''
-            puts "  #{out.colorize(name_str, :label)}#{out.colorize(status, color)}#{model_str}"
+            cli_output.puts "  #{out.colorize(name_str, :label)}#{out.colorize(status, color)}#{model_str}"
           end
         end
 
@@ -339,8 +332,8 @@ module Legion
 
           models_data.each do |provider, model_list|
             out.spacer
-            puts "  #{out.colorize(provider.to_s, :accent)} (#{model_list.size} model#{'s' unless model_list.size == 1})"
-            model_list.each { |m| puts "    #{m}" }
+            cli_output.puts "  #{out.colorize(provider.to_s, :accent)} (#{model_list.size} model#{'s' unless model_list.size == 1})"
+            model_list.each { |m| cli_output.puts "    #{m}" }
           end
         end
 
@@ -357,7 +350,7 @@ module Legion
             when 'ok'
               passed += 1
             when 'skip'
-              puts "  #{out.colorize(r[:provider].to_s.ljust(12), :label)}#{out.colorize('skipped', :muted)} #{r[:message]}"
+              cli_output.puts "  #{out.colorize(r[:provider].to_s.ljust(12), :label)}#{out.colorize('skipped', :muted)} #{r[:message]}"
             else
               failed += 1
             end

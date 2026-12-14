@@ -1,13 +1,13 @@
 # frozen_string_literal: true
 
-require 'thor'
+require 'legion/cli/command'
 require 'legion/version'
 require 'legion/cli/error'
 require 'legion/cli/output'
 
 module Legion
   module CLI
-    class Interactive < Thor
+    class Interactive < Legion::CLI::Command
       def self.exit_on_failure?
         true
       end
@@ -19,7 +19,7 @@ module Legion
       desc 'version', 'Show version information'
       map %w[-v --version] => :version
       def version
-        Main.start(['version'] + ARGV.select { |a| a.start_with?('--') })
+        Legion::CLI::Main.start(['version'] + ARGV.select { |a| a.start_with?('--') }, _shared_configuration)
       end
 
       desc 'chat [SUBCOMMAND]', 'Text-based AI conversation'
@@ -49,16 +49,7 @@ module Legion
       desc 'ask TEXT', 'Quick AI prompt (shortcut for chat prompt)'
       map %w[-p --prompt] => :ask
       def ask(*text)
-        Legion::CLI::Chat.start(['prompt', text.join(' ')] + ARGV.select { |a| a.start_with?('--') })
-      end
-
-      no_commands do
-        def formatter
-          @formatter ||= Output::Formatter.new(
-            json:  options[:json],
-            color: !options[:no_color]
-          )
-        end
+        Legion::CLI::Chat.start(['prompt', text.join(' ')] + ARGV.select { |a| a.start_with?('--') }, _shared_configuration)
       end
     end
   end

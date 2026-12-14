@@ -1,11 +1,11 @@
 # frozen_string_literal: true
 
-require 'thor'
+require 'legion/cli/command'
 require 'legion/cli/output'
 
 module Legion
   module CLI
-    class Plan < Thor
+    class Plan < Legion::CLI::Command
       def self.exit_on_failure?
         true
       end
@@ -30,27 +30,20 @@ module Legion
         @session = Chat::Session.new(chat: chat_obj, system_prompt: system_prompt)
 
         out.header("Legion Plan Mode (#{@session.model_id})")
-        puts out.dim('  Read-only exploration. No file writes or shell commands.')
-        puts out.dim('  Type /save to save plan, /quit to exit')
-        puts
+        cli_output.puts out.dim('  Read-only exploration. No file writes or shell commands.')
+        cli_output.puts out.dim('  Type /save to save plan, /quit to exit')
+        cli_output.puts
 
         plan_repl(out)
       rescue Interrupt
-        puts
-        puts out.dim('Interrupted.')
+        cli_output.puts
+        cli_output.puts out.dim('Interrupted.')
       ensure
         Connection.shutdown
       end
       default_task :interactive
 
       no_commands do
-        def formatter
-          @formatter ||= Output::Formatter.new(
-            json:  options[:json],
-            color: !options[:no_color]
-          )
-        end
-
         def setup_connection
           Connection.config_dir = options[:config_dir] if options[:config_dir]
           Connection.log_level = options[:verbose] ? 'debug' : 'error'
@@ -109,8 +102,13 @@ module Legion
           @plan_buffer = String.new
 
           loop do
-            line = Reline.readline("\001\e[38;2;100;200;100m\002plan\001\e[0m\002 > ", true)
-            break if line.nil?
+            line = if cli_input.equal?($stdin) && cli_output.equal?($stdout)
+                     Reline.readline("\001\e[38;2;100;200;100m\002plan\001\e[0m\002 > ", true)
+                   else
+                     cli_output.print "\e[38;2;100;200;100mplan\e[0m > "
+                     cli_output.flush if cli_output.respond_to?(:flush)
+                     cli_input.gets&.chomp
+                   end
 
             stripped = line.strip
             next if stripped.empty?
@@ -126,26 +124,26 @@ module Legion
               next
             end
 
-            print out.colorize('legion', :title)
-            print out.dim(' > ')
+            cli_output.print out.colorize('legion', :title)
+            cli_output.print out.dim(' > ')
 
             buffer = String.new
             @session.send_message(stripped) { |chunk| buffer << chunk.content if chunk.content }
             @plan_buffer << "\n\n#{buffer}" unless buffer.empty?
-            print render_response(buffer, out)
-            puts
-            puts
+            cli_output.print render_response(buffer, out)
+            cli_output.puts
+            cli_output.puts
           rescue Interrupt
-            puts
+            cli_output.puts
             next
           rescue StandardError => e
-            puts
+            cli_output.puts
             out.error("Error: #{e.message}")
-            puts
+            cli_output.puts
           end
 
-          puts
-          puts out.dim('Goodbye.')
+          cli_output.puts
+          cli_output.puts out.dim('Goodbye.')
         end
 
         def save_plan(out)
@@ -179,8 +177,8 @@ module Legion
                        '/help' => 'Show this help',
                        '/quit' => 'Exit plan mode'
                      })
-          puts
-          puts out.dim('  Read-only: file reads and searches only. No writes or commands.')
+          cli_output.puts
+          cli_output.puts out.dim('  Read-only: file reads and searches only. No writes or commands.')
         end
       end
     end

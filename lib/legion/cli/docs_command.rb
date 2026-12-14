@@ -1,12 +1,12 @@
 # frozen_string_literal: true
 
-require 'thor'
+require 'legion/cli/command'
 require 'legion/cli/output'
 require 'legion/python'
 
 module Legion
   module CLI
-    class Docs < Thor
+    class Docs < Legion::CLI::Command
       namespace :docs
 
       def self.exit_on_failure?
@@ -29,8 +29,8 @@ module Legion
           out.json(stats)
         else
           out.success("Documentation generated in #{stats[:output]}")
-          puts "  #{out.colorize("#{stats[:pages]} pages", :accent)} written"
-          puts "  #{out.colorize("#{stats[:sections]} guide sections", :label)} converted"
+          cli_output.puts "  #{out.colorize("#{stats[:pages]} pages", :accent)} written"
+          cli_output.puts "  #{out.colorize("#{stats[:sections]} guide sections", :label)} converted"
         end
       end
 
@@ -48,20 +48,11 @@ module Legion
         end
 
         out.header('Documentation preview')
-        puts "  Open http://localhost:#{port}/ in your browser"
-        puts "  Serving files from: #{File.expand_path(dir)}"
-        puts ''
-        puts "  To start: #{Legion::Python.interpreter} -m http.server #{port} --directory #{dir}"
-        puts '  Press Ctrl+C to stop'
-      end
-
-      no_commands do
-        def formatter
-          @formatter ||= Output::Formatter.new(
-            json:  options[:json],
-            color: !options[:no_color]
-          )
-        end
+        cli_output.puts "  Open http://localhost:#{port}/ in your browser"
+        cli_output.puts "  Serving files from: #{File.expand_path(dir)}"
+        cli_output.puts ''
+        cli_output.puts "  To start: #{Legion::Python.interpreter} -m http.server #{port} --directory #{dir}"
+        cli_output.puts '  Press Ctrl+C to stop'
       end
     end
   end

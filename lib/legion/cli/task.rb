@@ -1,8 +1,10 @@
 # frozen_string_literal: true
 
+require 'legion/cli/command'
+
 module Legion
   class Cli
-    class Task < Thor
+    class Task < Legion::CLI::Command
       package_name 'Legion'
 
       option :limit, type: :numeric, required: true, default: 10, desc: 'how many tasks to return'

@@ -1,11 +1,13 @@
 # frozen_string_literal: true
 
+require 'legion/cli/command'
+
 require 'net/http'
 require 'uri'
 
 module Legion
   module CLI
-    class AdminCommand < Thor
+    class AdminCommand < Legion::CLI::Command
       namespace :admin
 
       desc 'purge-topology', 'Remove old v2.0 AMQP exchanges (legion.* that have lex.* counterparts)'

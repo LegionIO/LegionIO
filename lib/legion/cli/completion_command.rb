@@ -1,8 +1,10 @@
 # frozen_string_literal: true
 
+require 'legion/cli/command'
+
 module Legion
   module CLI
-    class Completion < Thor
+    class Completion < Legion::CLI::Command
       def self.exit_on_failure?
         true
       end
@@ -20,7 +22,7 @@ module Legion
           legion completion bash > /etc/bash_completion.d/legion
       DESC
       def bash
-        puts File.read(File.join(COMPLETION_DIR, 'legion.bash'))
+        cli_output.puts File.read(File.join(COMPLETION_DIR, 'legion.bash'))
       end
 
       desc 'zsh', 'Output zsh completion script'
@@ -35,7 +37,7 @@ module Legion
           exec zsh
       DESC
       def zsh
-        puts File.read(File.join(COMPLETION_DIR, '_legion'))
+        cli_output.puts File.read(File.join(COMPLETION_DIR, '_legion'))
       end
 
       desc 'install', 'Print shell completion installation instructions'
@@ -71,27 +73,27 @@ module Legion
 
         def print_bash_instructions(out)
           out.header('Bash')
-          puts '  # One-time (current session):'
-          puts '  source <(legion completion bash)'
+          cli_output.puts '  # One-time (current session):'
+          cli_output.puts '  source <(legion completion bash)'
           out.spacer
-          puts '  # Permanent (add to ~/.bashrc):'
-          puts "  echo 'source <(legion completion bash)' >> ~/.bashrc"
+          cli_output.puts '  # Permanent (add to ~/.bashrc):'
+          cli_output.puts "  echo 'source <(legion completion bash)' >> ~/.bashrc"
           out.spacer
-          puts '  # Or copy to completions directory:'
-          puts '  legion completion bash > /etc/bash_completion.d/legion'
+          cli_output.puts '  # Or copy to completions directory:'
+          cli_output.puts '  legion completion bash > /etc/bash_completion.d/legion'
         end
 
         def print_zsh_instructions(out)
           out.header('Zsh')
-          puts '  # One-time (current session):'
-          puts '  source <(legion completion zsh)'
+          cli_output.puts '  # One-time (current session):'
+          cli_output.puts '  source <(legion completion zsh)'
           out.spacer
-          puts '  # Permanent — add to a directory in your $fpath:'
-          puts '  legion completion zsh > "${fpath[1]}/_legion"'
+          cli_output.puts '  # Permanent — add to a directory in your $fpath:'
+          cli_output.puts '  legion completion zsh > "${fpath[1]}/_legion"'
           out.spacer
-          puts '  # Or with oh-my-zsh:'
-          puts '  legion completion zsh > ~/.oh-my-zsh/completions/_legion'
-          puts '  exec zsh'
+          cli_output.puts '  # Or with oh-my-zsh:'
+          cli_output.puts '  legion completion zsh > ~/.oh-my-zsh/completions/_legion'
+          cli_output.puts '  exec zsh'
         end
       end
     end

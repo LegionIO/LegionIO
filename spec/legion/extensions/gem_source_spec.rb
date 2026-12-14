@@ -45,18 +45,17 @@ RSpec.describe Legion::Extensions::GemSource do
   end
 
   describe '.source_args_for_cli' do
-    it 'returns empty string when only default source is configured' do
+    it 'returns empty args when only default source is configured' do
       allow(Legion::Settings).to receive(:dig).with(:extensions, :sources).and_return(nil)
-      expect(described_class.source_args_for_cli).to eq('')
+      expect(described_class.source_args_for_cli).to eq([])
     end
 
     it 'returns --source flags with --clear-sources for custom sources' do
       sources = [{ url: 'https://rubygems.org' }, { url: 'https://private.gems.io' }]
       allow(Legion::Settings).to receive(:dig).with(:extensions, :sources).and_return(sources)
       result = described_class.source_args_for_cli
-      expect(result).to include('--source https://rubygems.org')
-      expect(result).to include('--source https://private.gems.io')
-      expect(result).to include('--clear-sources')
+      expect(result).to eq(['--source', 'https://rubygems.org',
+                            '--source', 'https://private.gems.io', '--clear-sources'])
     end
   end
 
@@ -83,7 +82,7 @@ RSpec.describe Legion::Extensions::GemSource do
     it 'builds correct command with default sources' do
       allow(Legion::Settings).to receive(:dig).with(:extensions, :sources).and_return(nil)
       sources = described_class.source_args_for_cli
-      cmd = "/usr/bin/gem install lex-test --no-document #{sources}".strip.squeeze(' ')
+      cmd = ['/usr/bin/gem', 'install', 'lex-test', '--no-document', *sources]
       expect(cmd).to include('lex-test')
       expect(cmd).to include('--no-document')
       expect(cmd).not_to include('--clear-sources')
@@ -93,16 +92,16 @@ RSpec.describe Legion::Extensions::GemSource do
       sources = [{ url: 'https://rubygems.org' }, { url: 'https://private.gems.io' }]
       allow(Legion::Settings).to receive(:dig).with(:extensions, :sources).and_return(sources)
       args = described_class.source_args_for_cli
-      cmd = "/usr/bin/gem install lex-test --no-document #{args}".strip
-      expect(cmd).to include('--source https://private.gems.io')
+      cmd = ['/usr/bin/gem', 'install', 'lex-test', '--no-document', *args]
+      expect(cmd).to include('--source', 'https://private.gems.io')
       expect(cmd).to include('--clear-sources')
     end
 
     it 'includes version when specified' do
       allow(Legion::Settings).to receive(:dig).with(:extensions, :sources).and_return(nil)
       args = described_class.source_args_for_cli
-      cmd = "/usr/bin/gem install lex-test -v 1.2.0 --no-document #{args}".strip.squeeze(' ')
-      expect(cmd).to include('-v 1.2.0')
+      cmd = ['/usr/bin/gem', 'install', 'lex-test', '-v', '1.2.0', '--no-document', *args]
+      expect(cmd).to include('-v', '1.2.0')
     end
   end
 

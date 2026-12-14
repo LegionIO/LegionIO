@@ -23,7 +23,7 @@ module Legion
         @extension_tiers = {}
 
         class << self
-          attr_accessor :mode
+          attr_accessor :mode, :input, :error_output
 
           def auto_allow?
             %i[headless auto_approve].include?(mode)
@@ -37,8 +37,8 @@ module Legion
             return false if read_only?
             return true if auto_allow?
 
-            $stderr.print "\e[33m#{description}\e[0m\n  Allow? [y/n] "
-            response = $stdin.gets&.strip&.downcase
+            (error_output || $stderr).print "\e[33m#{description}\e[0m\n  Allow? [y/n] "
+            response = (input || $stdin).gets&.strip&.downcase
             %w[y yes].include?(response)
           end
 

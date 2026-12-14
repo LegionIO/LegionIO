@@ -722,8 +722,7 @@ RSpec.describe Legion::CLI::Knowledge do
         # Stub resolve_transcript_path to return our temp file
         allow_any_instance_of(Legion::CLI::CaptureCommand)
           .to receive(:resolve_transcript_path).and_return(jsonl_path)
-        allow_any_instance_of(Legion::CLI::CaptureCommand)
-          .to receive(:`).with(anything).and_return('legion')
+        allow(Open3).to receive(:capture3).and_return(['legion', '', instance_double(::Process::Status)])
       end
 
       after { FileUtils.rm_rf(tmpdir) }

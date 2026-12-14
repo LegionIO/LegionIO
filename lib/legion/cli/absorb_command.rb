@@ -1,10 +1,12 @@
 # frozen_string_literal: true
 
+require 'legion/cli/command'
+
 require_relative 'api_client'
 
 module Legion
   module CLI
-    class AbsorbCommand < Thor
+    class AbsorbCommand < Legion::CLI::Command
       def self.exit_on_failure?
         true
       end
@@ -22,9 +24,9 @@ module Legion
           out.json(result)
         elsif result[:success]
           out.success("Dispatched: #{input_url}")
-          puts "  absorber: #{result[:absorber]}"
-          puts "  job_id:   #{result[:job_id]}"
-          puts '  Processing in background. Check daemon logs for progress.'
+          cli_output.puts "  absorber: #{result[:absorber]}"
+          cli_output.puts "  job_id:   #{result[:job_id]}"
+          cli_output.puts '  Processing in background. Check daemon logs for progress.'
         else
           out.warn("Failed: #{result[:error]}")
         end
@@ -65,10 +67,6 @@ module Legion
 
       no_commands do
         include ApiClient
-
-        def formatter
-          @formatter ||= Output::Formatter.new(json: options[:json], color: !options[:no_color])
-        end
 
         def fetch_absorbers
           api_get('/api/absorbers')

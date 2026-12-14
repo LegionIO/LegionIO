@@ -1,11 +1,11 @@
 # frozen_string_literal: true
 
-require 'thor'
+require 'legion/cli/command'
 require 'base64'
 
 module Legion
   module CLI
-    class Image < Thor
+    class Image < Legion::CLI::Command
       def self.exit_on_failure?
         true
       end
@@ -81,13 +81,6 @@ module Legion
       end
 
       no_commands do
-        def formatter
-          @formatter ||= Output::Formatter.new(
-            json:  options[:json],
-            color: !options[:no_color]
-          )
-        end
-
         def setup_connection(out)
           Connection.config_dir = options[:config_dir] if options[:config_dir]
           Connection.log_level  = options[:verbose] ? 'debug' : 'error'
@@ -165,7 +158,7 @@ module Legion
           else
             out.header('Analysis')
             out.spacer
-            puts content
+            cli_output.puts content
             return if usage.nil? || usage.empty?
 
             out.spacer

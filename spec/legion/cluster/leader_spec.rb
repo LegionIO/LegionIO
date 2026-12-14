@@ -59,6 +59,14 @@ RSpec.describe Legion::Cluster::Leader do
       allow(Legion::Cluster::Lock).to receive(:release)
     end
 
+    it 'does not replace an active heartbeat thread when started twice' do
+      first_thread = leader.start
+
+      expect(leader.start).to equal(first_thread)
+    ensure
+      leader.stop
+    end
+
     it 'starts a heartbeat thread' do
       leader.start
       expect(leader.instance_variable_get(:@heartbeat_thread)).not_to be_nil

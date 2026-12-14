@@ -1,11 +1,11 @@
 # frozen_string_literal: true
 
-require 'thor'
+require 'legion/cli/command'
 
 module Legion
   module CLI
     module Groups
-      class Admin < Thor
+      class Admin < Legion::CLI::Command
         namespace 'admin'
 
         def self.exit_on_failure?

@@ -1,11 +1,11 @@
 # frozen_string_literal: true
 
-require 'thor'
+require 'legion/cli/command'
 require 'legion/cli/output'
 
 module Legion
   module CLI
-    class Swarm < Thor
+    class Swarm < Legion::CLI::Command
       def self.exit_on_failure?
         true
       end
@@ -24,10 +24,10 @@ module Legion
         workflow = load_workflow(name)
 
         out.header("Swarm: #{workflow['name'] || name}")
-        puts out.dim("  Goal: #{workflow['goal']}")
-        puts out.dim("  Agents: #{workflow['agents']&.length || 0}")
-        puts out.dim("  Pipeline: #{workflow['pipeline']&.join(' -> ')}")
-        puts
+        cli_output.puts out.dim("  Goal: #{workflow['goal']}")
+        cli_output.puts out.dim("  Agents: #{workflow['agents']&.length || 0}")
+        cli_output.puts out.dim("  Pipeline: #{workflow['pipeline']&.join(' -> ')}")
+        cli_output.puts
 
         run_workflow(workflow, out)
       end
@@ -53,7 +53,7 @@ module Legion
           name = File.basename(f, '.json')
           workflow = parse_workflow_file(f)
           goal = workflow&.dig('goal') || '(no goal)'
-          puts "  #{name}  — #{goal}"
+          cli_output.puts "  #{name}  — #{goal}"
         end
       end
 
@@ -66,27 +66,20 @@ module Legion
           out.json(workflow)
         else
           out.header("Workflow: #{workflow['name'] || name}")
-          puts "  Goal: #{workflow['goal']}"
-          puts
+          cli_output.puts "  Goal: #{workflow['goal']}"
+          cli_output.puts
           (workflow['agents'] || []).each do |agent|
-            puts "  #{out.colorize(agent['role'], :accent)}"
-            puts "    #{agent['description']}"
-            puts "    Tools: #{agent['tools']&.join(', ') || 'all'}"
-            puts "    Model: #{agent['model'] || 'default'}"
-            puts
+            cli_output.puts "  #{out.colorize(agent['role'], :accent)}"
+            cli_output.puts "    #{agent['description']}"
+            cli_output.puts "    Tools: #{agent['tools']&.join(', ') || 'all'}"
+            cli_output.puts "    Model: #{agent['model'] || 'default'}"
+            cli_output.puts
           end
-          puts "  Pipeline: #{workflow['pipeline']&.join(' -> ')}"
+          cli_output.puts "  Pipeline: #{workflow['pipeline']&.join(' -> ')}"
         end
       end
 
       no_commands do
-        def formatter
-          @formatter ||= Output::Formatter.new(
-            json:  options[:json],
-            color: !options[:no_color]
-          )
-        end
-
         def load_workflow(name)
           path = File.join(Dir.pwd, WORKFLOW_DIR, "#{name}.json")
           raise CLI::Error, "Workflow not found: #{path}. Create it in #{WORKFLOW_DIR}/#{name}.json" unless File.exist?(path)
@@ -117,7 +110,7 @@ module Legion
 
             step = idx + 1
             out.header("Step #{step}/#{pipeline.length}: #{role}")
-            puts out.dim("  #{agent_def['description']}")
+            cli_output.puts out.dim("  #{agent_def['description']}")
 
             task = <<~TASK
               You are a #{role} agent. Your task:
@@ -142,9 +135,9 @@ module Legion
             end
           end
 
-          puts
+          cli_output.puts
           out.header('Swarm Complete')
-          puts previous_output
+          cli_output.puts previous_output
         end
       end
     end

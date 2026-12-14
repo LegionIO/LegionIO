@@ -3,12 +3,9 @@
 require 'spec_helper'
 require 'legion/cli/completion_command'
 require 'legion/cli/output'
+require 'stringio'
 
 RSpec.describe Legion::CLI::Completion do
-  it 'is a Thor subclass' do
-    expect(described_class.ancestors).to include(Thor)
-  end
-
   it 'responds to bash' do
     expect(described_class.instance_methods).to include(:bash)
   end
@@ -34,8 +31,7 @@ RSpec.describe Legion::CLI::Completion do
   describe '#bash' do
     it 'outputs the bash completion script' do
       output = StringIO.new
-      instance = described_class.new
-      allow(instance).to receive(:puts) { |text| output.puts(text) }
+      instance = described_class.new([], {}, output: output)
       instance.bash
       expect(output.string).to include('_legion_complete')
       expect(output.string).to include('complete -F _legion_complete legion')
@@ -45,8 +41,7 @@ RSpec.describe Legion::CLI::Completion do
   describe '#zsh' do
     it 'outputs the zsh completion script' do
       output = StringIO.new
-      instance = described_class.new
-      allow(instance).to receive(:puts) { |text| output.puts(text) }
+      instance = described_class.new([], {}, output: output)
       instance.zsh
       expect(output.string).to include('#compdef legion')
       expect(output.string).to include('_legion_commands')

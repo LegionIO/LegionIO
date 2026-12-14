@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'shellwords'
 require 'legion/logging'
 require 'legion/json'
 require 'legion/extensions/core'
@@ -688,7 +689,7 @@ module Legion
           ext_name = actor_hash[:extension_name]
           size = resolve_subscription_worker_count(actor_hash)
 
-          unless resolve_remote_invocable(ext_name, actor_hash)
+          unless resolve_remote_invocable(**actor_hash)
             @local_tasks.push(actor_hash)
             next
           end
@@ -741,33 +742,6 @@ module Legion
         1
       end
 
-      def resolve_remote_invocable(extension_name, opts = {})
-        ext_settings = extension_settings_for_actor(extension_name, opts[:settings_path])
-        runner_name = opts[:actor_name]&.to_sym
-
-        # 1. Per-runner settings override
-        runner_setting = ext_settings&.dig(:runners, runner_name, :remote_invocable)
-        return runner_setting unless runner_setting.nil?
-
-        # 2. Extension settings override
-        ext_setting = ext_settings&.dig(:remote_invocable)
-        return ext_setting unless ext_setting.nil?
-
-        # 3. Runner class method (only if defined directly on the runner, not inherited)
-        runner_class = opts[:runner_class]
-        if runner_class.respond_to?(:remote_invocable?)
-          owner = runner_class.method(:remote_invocable?).owner
-          return runner_class.remote_invocable? if owner == runner_class.singleton_class || !owner.singleton_class?
-        end
-
-        # 4. Extension module method
-        extension = opts[:extension]
-        return extension.remote_invocable? if extension.respond_to?(:remote_invocable?)
-
-        # 5. Default
-        true
-      end
-
       def dispatch_local_actors(actors)
         require 'legion/dispatch'
 
@@ -794,6 +768,33 @@ module Legion
       end
 
       public
+
+      def resolve_remote_invocable(extension_name:, **opts)
+        ext_settings = extension_settings_for_actor(extension_name, opts[:settings_path])
+        runner_name = opts[:actor_name]&.to_sym
+
+        # 1. Per-runner settings override
+        runner_setting = ext_settings&.dig(:runners, runner_name, :remote_invocable)
+        return runner_setting unless runner_setting.nil?
+
+        # 2. Extension settings override
+        ext_setting = ext_settings&.dig(:remote_invocable)
+        return ext_setting unless ext_setting.nil?
+
+        # 3. Runner class method (only if defined directly on the runner, not inherited)
+        runner_class = opts[:runner_class]
+        if runner_class.respond_to?(:remote_invocable?)
+          owner = runner_class.method(:remote_invocable?).owner
+          return runner_class.remote_invocable? if owner == runner_class.singleton_class || !owner.singleton_class?
+        end
+
+        # 4. Extension module method
+        extension = opts[:extension]
+        return extension.remote_invocable? if extension.respond_to?(:remote_invocable?)
+
+        # 5. Default
+        true
+      end
 
       def runner_manifests(names: nil)
         REGISTRATION_MUTEX.synchronize do
@@ -1207,7 +1208,14 @@ module Legion
             mod.define_method(method_name) do |**kwargs|
               require 'open3'
               input = defined?(Legion::JSON) ? Legion::JSON.dump(kwargs) : ::JSON.dump(kwargs)
-              stdout, stderr, status = Open3.capture3(command, stdin_data: input)
+              args = Shellwords.split(command)
+              # Configured commands with shell operators intentionally retain shell semantics;
+              # ordinary executable-plus-args commands use argv to prevent interpolation.
+              if command.match?(/[|;&<>`$()]/)
+                stdout, stderr, status = Open3.capture3('/bin/sh', '-c', command, stdin_data: input)
+              else
+                stdout, stderr, status = Open3.capture3(*args, stdin_data: input)
+              end
               { success: status.success?, stdout: stdout, stderr: stderr, exit_code: status.exitstatus }
             end
           when 'http'

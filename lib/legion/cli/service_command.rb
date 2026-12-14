@@ -2,12 +2,12 @@
 
 require 'open3'
 require 'rbconfig'
-require 'thor'
+require 'legion/cli/command'
 require 'legion/cli/output'
 
 module Legion
   module CLI
-    class ServiceCommand < Thor
+    class ServiceCommand < Legion::CLI::Command
       namespace 'service'
 
       def self.exit_on_failure?
@@ -116,7 +116,7 @@ module Legion
         runs = output[/runs = (\d+)/, 1]
 
         if options[:json]
-          puts Legion::JSON.dump({ state: state, pid: pid&.to_i, runs: runs&.to_i })
+          cli_output.puts Legion::JSON.dump({ state: state, pid: pid&.to_i, runs: runs&.to_i })
         else
           out.info("State: #{state}")
           out.info("PID: #{pid}") if pid

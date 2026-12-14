@@ -60,11 +60,11 @@ module Legion
             label = PROBE_LABELS.fetch(probe, probe.to_s).ljust(36)
             case status
             when :pass
-              puts "  #{label}#{formatter.colorize('pass', :green)}"
+              formatter.output.puts "  #{label}#{formatter.colorize('pass', :green)}"
             when :fail
-              puts "  #{label}#{formatter.colorize('FAIL', :red)}"
+              formatter.output.puts "  #{label}#{formatter.colorize('FAIL', :red)}"
             when :skip
-              puts "  #{label}#{formatter.colorize('skip', :yellow)}"
+              formatter.output.puts "  #{label}#{formatter.colorize('skip', :yellow)}"
             end
           end
 
@@ -348,7 +348,7 @@ module Legion
           when 'skip'
             line = "  #{label} #{formatter.colorize('skip', :yellow)}  #{result[:error]}"
           end
-          puts line
+          formatter.output.puts line
         end
 
         def print_summary(formatter, results, level, options)

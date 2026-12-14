@@ -49,6 +49,9 @@ module Legion
                 component_name: snake_name,
                 method_name:    method_name.to_s,
                 runner_class:   klass,
+                runner_module:  klass,
+                extension:      lex_class,
+                settings_path:  respond_to?(:settings_path) ? settings_path : nil,
                 definition:     klass.respond_to?(:definition_for) ? klass.definition_for(method_name) : nil
               )
             end

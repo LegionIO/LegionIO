@@ -129,6 +129,26 @@ curl http://localhost:4567/api/v1/tasks   # REST API (OpenAPI 3.1 spec in legion
 Every CLI command supports `--json`. MCP tools are discovered at runtime from
 installed extensions, so the tool list reflects what your deployment can actually do.
 
+Embedded Ruby callers can supply independent streams without replacing process globals:
+
+```ruby
+require 'legion/cli'
+require 'stringio'
+
+output = StringIO.new
+Legion::CLI::Main.start(
+  %w[version --json], input: StringIO.new, output: output, error_output: StringIO.new
+)
+```
+
+Stream configuration follows nested commands; omitting it preserves normal terminal behavior.
+Configured loggers, protocol servers, and external programs retain their own IO.
+
+Extension HTTP invocation uses subscription admission's policy precedence: per-runner
+settings, extension settings, an explicit runner declaration, an extension declaration,
+then default allow. A function's `remote_invocable: false` remains an unconditional
+deny. `mcp_exposed` controls MCP discovery, not REST access.
+
 ## Verify the claims yourself
 
 Every number above is reproducible from public source. A few one-liners:

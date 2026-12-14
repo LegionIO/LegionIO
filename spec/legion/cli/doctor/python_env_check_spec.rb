@@ -70,7 +70,6 @@ RSpec.describe Legion::CLI::Doctor::PythonEnvCheck do
 
         mock_status = instance_double(::Process::Status, success?: true)
         allow(Open3).to receive(:capture2e).and_return([::JSON.generate(pip_json), mock_status])
-        allow(check).to receive(:`).with(/".*python3" --version/).and_return('Python 3.12.0')
       end
 
       it 'returns a pass result' do

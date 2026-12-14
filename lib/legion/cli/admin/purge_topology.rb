@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/cli/command'
+
 require 'json'
 require 'net/http'
 require 'erb'
@@ -7,7 +9,7 @@ require 'erb'
 module Legion
   module CLI
     module Admin
-      class PurgeTopology < Thor
+      class PurgeTopology < Legion::CLI::Command
         namespace 'admin:purge_topology'
 
         def self.exit_on_failure?
@@ -55,13 +57,6 @@ module Legion
         end
 
         no_commands do
-          def formatter
-            @formatter ||= Output::Formatter.new(
-              json:  options[:json],
-              color: !options[:no_color]
-            )
-          end
-
           private
 
           def vhost_encoded

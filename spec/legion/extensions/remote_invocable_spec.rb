@@ -10,19 +10,19 @@ RSpec.describe Legion::Extensions do
 
     context 'level 5: default' do
       it 'returns true when nothing is configured' do
-        expect(described_class.send(:resolve_remote_invocable, :test_ext)).to be true
+        expect(described_class.resolve_remote_invocable(extension_name: :test_ext)).to be true
       end
     end
 
     context 'level 4: extension module method' do
       it 'returns false when extension declares remote_invocable? false' do
         ext = Module.new { def self.remote_invocable? = false }
-        expect(described_class.send(:resolve_remote_invocable, :test_ext, extension: ext)).to be false
+        expect(described_class.resolve_remote_invocable(extension_name: :test_ext, extension: ext)).to be false
       end
 
       it 'returns true when extension declares remote_invocable? true' do
         ext = Module.new { def self.remote_invocable? = true }
-        expect(described_class.send(:resolve_remote_invocable, :test_ext, extension: ext)).to be true
+        expect(described_class.resolve_remote_invocable(extension_name: :test_ext, extension: ext)).to be true
       end
     end
 
@@ -30,7 +30,7 @@ RSpec.describe Legion::Extensions do
       it 'returns false when runner class declares remote_invocable? false' do
         runner = Module.new { def self.remote_invocable? = false }
         ext = Module.new { def self.remote_invocable? = true }
-        expect(described_class.send(:resolve_remote_invocable, :test_ext, runner_class: runner, extension: ext)).to be false
+        expect(described_class.resolve_remote_invocable(extension_name: :test_ext, runner_class: runner, extension: ext)).to be false
       end
 
       it 'does not use remote_invocable? inherited from a superclass singleton chain' do
@@ -38,7 +38,7 @@ RSpec.describe Legion::Extensions do
         child = Class.new(parent)
         # child inherits remote_invocable? from parent but does not define it directly
         ext = Module.new { def self.remote_invocable? = true }
-        expect(described_class.send(:resolve_remote_invocable, :test_ext, runner_class: child, extension: ext)).to be true
+        expect(described_class.resolve_remote_invocable(extension_name: :test_ext, runner_class: child, extension: ext)).to be true
       end
 
       it 'honors remote_invocable? defined via extend' do
@@ -46,13 +46,13 @@ RSpec.describe Legion::Extensions do
         runner = Module.new { extend mod }
         # runner has remote_invocable? via extend — should be used at level 3
         ext = Module.new { def self.remote_invocable? = true }
-        expect(described_class.send(:resolve_remote_invocable, :test_ext, runner_class: runner, extension: ext)).to be false
+        expect(described_class.resolve_remote_invocable(extension_name: :test_ext, runner_class: runner, extension: ext)).to be false
       end
 
       it 'runner class method overrides extension module method' do
         runner = Module.new { def self.remote_invocable? = false }
         ext = Module.new { def self.remote_invocable? = true }
-        result = described_class.send(:resolve_remote_invocable, :test_ext, runner_class: runner, extension: ext)
+        result = described_class.resolve_remote_invocable(extension_name: :test_ext, runner_class: runner, extension: ext)
         expect(result).to be false
       end
     end
@@ -63,12 +63,12 @@ RSpec.describe Legion::Extensions do
       end
 
       it 'returns false from settings' do
-        expect(described_class.send(:resolve_remote_invocable, :test_ext)).to be false
+        expect(described_class.resolve_remote_invocable(extension_name: :test_ext)).to be false
       end
 
       it 'extension settings override extension module method' do
         ext = Module.new { def self.remote_invocable? = true }
-        expect(described_class.send(:resolve_remote_invocable, :test_ext, extension: ext)).to be false
+        expect(described_class.resolve_remote_invocable(extension_name: :test_ext, extension: ext)).to be false
       end
     end
 
@@ -80,17 +80,17 @@ RSpec.describe Legion::Extensions do
       end
 
       it 'returns false for the specific runner configured' do
-        expect(described_class.send(:resolve_remote_invocable, :test_ext, actor_name: :my_runner)).to be false
+        expect(described_class.resolve_remote_invocable(extension_name: :test_ext, actor_name: :my_runner)).to be false
       end
 
       it 'falls through to lower levels for unconfigured runners' do
         # No extension-level setting, no runner class, no extension module — falls to default true
-        expect(described_class.send(:resolve_remote_invocable, :test_ext, actor_name: :other_runner)).to be true
+        expect(described_class.resolve_remote_invocable(extension_name: :test_ext, actor_name: :other_runner)).to be true
       end
 
       it 'per-runner settings override extension module method' do
         ext = Module.new { def self.remote_invocable? = true }
-        expect(described_class.send(:resolve_remote_invocable, :test_ext, actor_name: :my_runner, extension: ext)).to be false
+        expect(described_class.resolve_remote_invocable(extension_name: :test_ext, actor_name: :my_runner, extension: ext)).to be false
       end
     end
   end

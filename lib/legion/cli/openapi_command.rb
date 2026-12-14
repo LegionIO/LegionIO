@@ -1,8 +1,10 @@
 # frozen_string_literal: true
 
+require 'legion/cli/command'
+
 module Legion
   module CLI
-    class Openapi < Thor
+    class Openapi < Legion::CLI::Command
       def self.exit_on_failure?
         true
       end
@@ -28,7 +30,7 @@ module Legion
           File.write(options[:output], spec)
           say "OpenAPI spec written to #{options[:output]}"
         else
-          puts spec
+          cli_output.puts spec
         end
       end
 
@@ -46,7 +48,7 @@ module Legion
         Legion::API::OpenAPI.spec[:paths].each do |path, methods|
           methods.each do |method, details|
             summary = details.is_a?(Hash) ? (details[:summary] || '') : ''
-            puts "#{method.to_s.upcase.ljust(7)} #{path}  # #{summary}"
+            cli_output.puts "#{method.to_s.upcase.ljust(7)} #{path}  # #{summary}"
           end
         end
       end

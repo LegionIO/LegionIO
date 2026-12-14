@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'rbconfig'
 require 'legion/cli'
 require 'legion/cli/bootstrap_command'
 require 'legion/cli/config_import'
@@ -57,6 +58,16 @@ RSpec.describe Legion::CLI::Bootstrap do
 
     it 'declares --json class option' do
       expect(described_class.class_options).to have_key(:json)
+    end
+  end
+
+  describe '#shell_capture' do
+    it 'passes metacharacters as literal argv without shell expansion' do
+      argument = 'literal; touch /tmp/legion-shell-capture-marker'
+      output, success = cli.send(:shell_capture, RbConfig.ruby, '-e', 'print ARGV.first', argument)
+
+      expect(success).to be true
+      expect(output).to eq(argument)
     end
   end
 
@@ -148,7 +159,7 @@ RSpec.describe Legion::CLI::Bootstrap do
     describe '#check_brew' do
       context 'when brew is available' do
         before do
-          allow(cli).to receive(:shell_capture).with('brew --version').and_return(['Homebrew 4.0.0', true])
+          allow(cli).to receive(:shell_capture).with('brew', '--version').and_return(['Homebrew 4.0.0', true])
         end
 
         it 'returns status :ok' do
@@ -164,7 +175,7 @@ RSpec.describe Legion::CLI::Bootstrap do
 
       context 'when brew is not available' do
         before do
-          allow(cli).to receive(:shell_capture).with('brew --version').and_return(['', false])
+          allow(cli).to receive(:shell_capture).with('brew', '--version').and_return(['', false])
         end
 
         it 'returns status :warn' do
@@ -180,7 +191,7 @@ RSpec.describe Legion::CLI::Bootstrap do
 
       context 'when shell_capture raises an exception' do
         before do
-          allow(cli).to receive(:shell_capture).with('brew --version').and_raise(Errno::ENOENT, 'brew not found')
+          allow(cli).to receive(:shell_capture).with('brew', '--version').and_raise(Errno::ENOENT, 'brew not found')
         end
 
         it 'returns status :warn and captures the error' do
@@ -194,7 +205,7 @@ RSpec.describe Legion::CLI::Bootstrap do
     describe '#check_legionio_binary' do
       context 'when legionio works' do
         before do
-          allow(cli).to receive(:shell_capture).with('legionio version').and_return(['legionio 1.6.4', true])
+          allow(cli).to receive(:shell_capture).with('legionio', 'version').and_return(['legionio 1.6.4', true])
         end
 
         it 'returns status :ok' do
@@ -205,7 +216,7 @@ RSpec.describe Legion::CLI::Bootstrap do
 
       context 'when legionio binary fails' do
         before do
-          allow(cli).to receive(:shell_capture).with('legionio version').and_return(['', false])
+          allow(cli).to receive(:shell_capture).with('legionio', 'version').and_return(['', false])
         end
 
         it 'returns status :warn' do
@@ -221,7 +232,7 @@ RSpec.describe Legion::CLI::Bootstrap do
 
       context 'when shell_capture raises an exception' do
         before do
-          allow(cli).to receive(:shell_capture).with('legionio version').and_raise(Errno::ENOENT, 'not found')
+          allow(cli).to receive(:shell_capture).with('legionio', 'version').and_raise(Errno::ENOENT, 'not found')
         end
 
         it 'returns status :warn' do
@@ -397,7 +408,7 @@ RSpec.describe Legion::CLI::Bootstrap do
     context 'when gem installs successfully' do
       before do
         allow(cli).to receive(:shell_capture)
-          .with('/usr/bin/gem install lex-foo --no-document --source https://rubygems.org/')
+          .with('/usr/bin/gem', 'install', 'lex-foo', '--no-document', '--source', 'https://rubygems.org/')
           .and_return(['Successfully installed lex-foo-0.1.0', true])
       end
 
@@ -410,7 +421,7 @@ RSpec.describe Legion::CLI::Bootstrap do
     context 'when gem install fails' do
       before do
         allow(cli).to receive(:shell_capture)
-          .with('/usr/bin/gem install lex-foo --no-document --source https://rubygems.org/')
+          .with('/usr/bin/gem', 'install', 'lex-foo', '--no-document', '--source', 'https://rubygems.org/')
           .and_return(["ERROR: Could not find gem 'lex-foo'", false])
       end
 
@@ -707,7 +718,7 @@ RSpec.describe Legion::CLI::Bootstrap do
       before do
         allow(cli).to receive(:kickstart_launchd_service).with('homebrew.mxcl.redis', out).and_return(true)
         allow(cli).to receive(:shell_capture)
-          .with('brew services start redis').and_return(['Successfully started redis', true])
+          .with('brew', 'services', 'start', 'redis').and_return(['Successfully started redis', true])
       end
 
       it 'returns true' do
@@ -719,7 +730,7 @@ RSpec.describe Legion::CLI::Bootstrap do
     context 'when brew services start fails' do
       before do
         allow(cli).to receive(:shell_capture)
-          .with('brew services start redis').and_return(['Error: redis not installed', false])
+          .with('brew', 'services', 'start', 'redis').and_return(['Error: redis not installed', false])
       end
 
       it 'returns false' do
@@ -731,7 +742,7 @@ RSpec.describe Legion::CLI::Bootstrap do
     context 'when shell_capture raises an exception' do
       before do
         allow(cli).to receive(:shell_capture)
-          .with('brew services start redis').and_raise(Errno::ENOENT, 'brew not found')
+          .with('brew', 'services', 'start', 'redis').and_raise(Errno::ENOENT, 'brew not found')
       end
 
       it 'returns false without raising' do

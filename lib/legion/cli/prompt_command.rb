@@ -1,10 +1,10 @@
 # frozen_string_literal: true
 
-require 'thor'
+require 'legion/cli/command'
 
 module Legion
   module CLI
-    class Prompt < Thor
+    class Prompt < Legion::CLI::Command
       def self.exit_on_failure?
         true
       end
@@ -62,7 +62,7 @@ module Legion
               out.detail(result[:model_params])
             end
             out.spacer
-            puts result[:template]
+            cli_output.puts result[:template]
           end
         end
       end
@@ -133,9 +133,9 @@ module Legion
                        template_v1: r1[:template], template_v2: r2[:template] })
           else
             require 'diff/lcs' if defined?(Diff::LCS)
-            puts "--- v#{ver1}"
-            puts "+++ v#{ver2}"
-            puts diff_lines(r1[:template].to_s, r2[:template].to_s)
+            cli_output.puts "--- v#{ver1}"
+            cli_output.puts "+++ v#{ver2}"
+            cli_output.puts diff_lines(r1[:template].to_s, r2[:template].to_s)
           end
         end
       end
@@ -171,13 +171,6 @@ module Legion
       end
 
       no_commands do
-        def formatter
-          @formatter ||= Output::Formatter.new(
-            json:  options[:json],
-            color: !options[:no_color]
-          )
-        end
-
         def with_prompt_client
           Connection.config_dir = options[:config_dir] if options[:config_dir]
           Connection.log_level  = options[:verbose] ? 'debug' : 'error'
@@ -253,10 +246,10 @@ module Legion
             out.header("Prompt: #{name} (v#{prompt[:version]})")
             out.spacer
             out.header('Rendered Template')
-            puts rendered
+            cli_output.puts rendered
             out.spacer
             out.header('LLM Response')
-            puts response[:content]
+            cli_output.puts response[:content]
             display_usage(response[:usage], out)
           end
         end
@@ -288,16 +281,16 @@ module Legion
                        usage_a: response_a[:usage], usage_b: response_b[:usage] })
           else
             out.header("Version A (v#{prompt_a[:version]})")
-            puts response_a[:content]
+            cli_output.puts response_a[:content]
             out.spacer
             out.header("Version B (v#{prompt_b[:version]})")
-            puts response_b[:content]
+            cli_output.puts response_b[:content]
             content_a = response_a[:content].to_s
             content_b = response_b[:content].to_s
             if content_a != content_b
               out.spacer
               out.header('Diff (A vs B)')
-              puts diff_lines(content_a, content_b)
+              cli_output.puts diff_lines(content_a, content_b)
             end
           end
         end

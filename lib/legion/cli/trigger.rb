@@ -1,8 +1,10 @@
 # frozen_string_literal: true
 
+require 'legion/cli/command'
+
 module Legion
   class Cli
-    class Trigger < Thor
+    class Trigger < Legion::CLI::Command
       desc 'queue', 'used to send a job directly to a worker via Legion::Transport'
       option :extension, type: :string, required: false, desc: 'extension short name'
       option :runner, type: :string, required: false, desc: 'runner short name'

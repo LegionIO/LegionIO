@@ -1,9 +1,11 @@
 # frozen_string_literal: true
 
+require 'legion/cli/command'
+
 module Legion
   class Cli
     module Lex
-      class Actor < Thor
+      class Actor < Legion::CLI::Command
         include Thor::Actions
 
         def self.source_root

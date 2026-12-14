@@ -1,10 +1,10 @@
 # frozen_string_literal: true
 
-require 'thor'
+require 'legion/cli/command'
 
 module Legion
   module CLI
-    class GraphCommand < Thor
+    class GraphCommand < Legion::CLI::Command
       namespace 'graph'
 
       desc 'show', 'Display task relationship graph'

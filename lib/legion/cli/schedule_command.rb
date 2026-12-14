@@ -1,10 +1,12 @@
 # frozen_string_literal: true
 
+require 'legion/cli/command'
+
 require_relative 'api_client'
 
 module Legion
   module CLI
-    class Schedule < Thor
+    class Schedule < Legion::CLI::Command
       def self.exit_on_failure?
         true
       end
@@ -32,7 +34,7 @@ module Legion
              out.status(s[:active] ? 'active' : 'inactive'), s[:description] || '-']
           end
           out.table(%w[ID Function Schedule Status Description], rows)
-          puts "  #{rows.size} schedule(s)"
+          cli_output.puts "  #{rows.size} schedule(s)"
         end
       end
       default_task :list
@@ -83,8 +85,8 @@ module Legion
         out = formatter
 
         unless options[:yes]
-          print "Delete schedule ##{id}? [y/N] "
-          return unless $stdin.gets&.strip&.downcase == 'y'
+          cli_output.print "Delete schedule ##{id}? [y/N] "
+          return unless cli_input.gets&.strip&.downcase == 'y'
         end
 
         result = api_delete("/api/schedules/#{id}")
@@ -107,7 +109,7 @@ module Legion
         else
           out.header("Logs for Schedule ##{id}")
           if Array(log_entries).empty?
-            puts '  No logs found.'
+            cli_output.puts '  No logs found.'
           else
             rows = Array(log_entries).map do |l|
               [l[:id], l[:status] || '-', l[:started_at]&.to_s || '-', l[:message] || '-']
@@ -119,13 +121,6 @@ module Legion
 
       no_commands do
         include ApiClient
-
-        def formatter
-          @formatter ||= Output::Formatter.new(
-            json:  options[:json],
-            color: !options[:no_color]
-          )
-        end
       end
     end
   end

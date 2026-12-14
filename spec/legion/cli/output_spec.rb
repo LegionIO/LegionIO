@@ -144,6 +144,35 @@ RSpec.describe Legion::CLI::Output::Formatter do
     end
   end
 
+  describe 'injected output' do
+    it 'keeps independent text and JSON formatters on their own streams' do
+      text_stream = StringIO.new
+      json_stream = StringIO.new
+      text_formatter = described_class.new(color: false, output: text_stream)
+      json_formatter = described_class.new(json: true, output: json_stream)
+
+      expect do
+        text_formatter.table(%w[name status], [%w[worker ready]])
+        json_formatter.error('request failed')
+        text_formatter.success('complete')
+      end.not_to output.to_stdout
+
+      expect(text_stream.string).to include('NAME', 'worker', 'ready', 'complete')
+      expect(text_stream.string).not_to include('request failed')
+      expect(::JSON.parse(json_stream.string)).to eq('error' => true, 'message' => 'request failed')
+    end
+
+    it 'uses the injected stream rather than the process terminal for color support' do
+      allow($stdout).to receive(:tty?).and_return(true)
+      stream = StringIO.new
+      formatter = described_class.new(color: true, output: stream)
+
+      formatter.header('Status')
+
+      expect(stream.string).to eq("Status\n")
+    end
+  end
+
   describe '#colorize' do
     context 'with color disabled' do
       let(:formatter) { described_class.new(json: false, color: false) }

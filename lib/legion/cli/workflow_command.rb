@@ -1,10 +1,10 @@
 # frozen_string_literal: true
 
-require 'thor'
+require 'legion/cli/command'
 
 module Legion
   module CLI
-    class Workflow < Thor
+    class Workflow < Legion::CLI::Command
       def self.exit_on_failure?
         true
       end
@@ -73,8 +73,8 @@ module Legion
 
           unless options[:confirm]
             out.warn("This will delete workflow '#{name}' and all its relationships")
-            print '  Continue? [y/N] '
-            response = $stdin.gets&.chomp
+            cli_output.print '  Continue? [y/N] '
+            response = cli_input.gets&.chomp
             unless response&.downcase == 'y'
               out.warn('Aborted')
               return
@@ -104,7 +104,7 @@ module Legion
             if options[:json]
               out.json(result)
             else
-              puts "Workflow: #{result[:name]} (chain_id=#{result[:chain_id]})"
+              cli_output.puts "Workflow: #{result[:name]} (chain_id=#{result[:chain_id]})"
               rows = result[:relationships].map do |r|
                 [r[:id].to_s, r[:name].to_s, r[:trigger].to_s, r[:action].to_s,
                  r[:conditions] ? 'yes' : 'no', r[:active] ? 'active' : 'inactive']
@@ -119,10 +119,6 @@ module Legion
       end
 
       no_commands do
-        def formatter
-          @formatter ||= Output::Formatter.new(json: options[:json], color: !options[:no_color])
-        end
-
         def with_data
           Connection.config_dir = options[:config_dir] if options[:config_dir]
           Connection.log_level = 'error'

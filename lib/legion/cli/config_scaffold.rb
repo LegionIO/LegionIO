@@ -58,16 +58,16 @@ module Legion
         else
           if created.any?
             formatter.success("Created #{created.size} config file(s) in #{dir}/")
-            created.each { |f| puts "    #{f}" }
+            created.each { |f| formatter.output.puts "    #{f}" }
           end
           if skipped.any?
             formatter.warn("Skipped #{skipped.size} existing file(s) (use --force to overwrite)")
-            skipped.each { |f| puts "    #{f}" }
+            skipped.each { |f| formatter.output.puts "    #{f}" }
           end
           if detected.any? && created.any?
             formatter.spacer
-            puts '  Auto-detected:'
-            detected.each { |d| puts "    #{d[:label]}" }
+            formatter.output.puts '  Auto-detected:'
+            detected.each { |d| formatter.output.puts "    #{d[:label]}" }
           end
           formatter.spacer
           formatter.success('Edit these files then run: legion config validate') if created.any?

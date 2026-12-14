@@ -1,10 +1,10 @@
 # frozen_string_literal: true
 
-require 'thor'
+require 'legion/cli/command'
 
 module Legion
   module CLI
-    class Init < Thor
+    class Init < Legion::CLI::Command
       def self.exit_on_failure?
         true
       end

@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require 'thor'
+require 'legion/cli/command'
 require 'legion/version'
 require 'legion/cli/error'
 require 'legion/cli/error_handler'
@@ -86,7 +86,7 @@ module Legion
       autoload :Dev,      'legion/cli/groups/dev_group'
     end
 
-    class Main < Thor
+    class Main < Legion::CLI::Command
       def self.exit_on_failure?
         true
       end
@@ -95,14 +95,14 @@ module Legion
         super(normalize_help_args(given_args), config)
       rescue Legion::CLI::Error => e
         Legion::Logging.error("CLI::Main.start CLI error: #{e.message}") if defined?(Legion::Logging)
-        formatter = Output::Formatter.new(json: given_args.include?('--json'), color: !given_args.include?('--no-color'))
+        formatter = Output::Formatter.new(json: given_args.include?('--json'), color: !given_args.include?('--no-color'), output: config[:output])
         ErrorHandler.format_error(e, formatter)
         ErrorForwarder.forward_error(e, command: given_args.join(' '))
         exit(1)
       rescue StandardError => e
         Legion::Logging.error("CLI::Main.start unexpected error: #{e.message}") if defined?(Legion::Logging)
         wrapped = ErrorHandler.wrap(e)
-        formatter = Output::Formatter.new(json: given_args.include?('--json'), color: !given_args.include?('--no-color'))
+        formatter = Output::Formatter.new(json: given_args.include?('--json'), color: !given_args.include?('--no-color'), output: config[:output])
         ErrorHandler.format_error(wrapped, formatter)
         ErrorForwarder.forward_error(e, command: given_args.join(' '))
         exit(1)
@@ -151,17 +151,17 @@ module Legion
           installed = installed_components
           out.header('Components')
           installed.each do |name, ver|
-            puts "  #{out.colorize(name.to_s.ljust(20), :label)} #{ver}"
+            cli_output.puts "  #{out.colorize(name.to_s.ljust(20), :label)} #{ver}"
           end
 
           out.spacer
-          puts "  #{out.colorize("#{lexs.size} extension(s)", :accent)} installed"
+          cli_output.puts "  #{out.colorize("#{lexs.size} extension(s)", :accent)} installed"
 
           if options[:full] && lexs.any?
             out.spacer
             out.header('Extensions')
             lex_versions(lexs).each do |name, ver|
-              puts "  #{out.colorize(name.ljust(20), :label)} #{ver}"
+              cli_output.puts "  #{out.colorize(name.ljust(20), :label)} #{ver}"
             end
           end
         end
@@ -335,7 +335,7 @@ module Legion
       desc 'ask TEXT', 'Quick AI prompt (shortcut for chat prompt)'
       map %w[-p --prompt] => :ask
       def ask(*text)
-        Legion::CLI::Chat.start(['prompt', text.join(' ')] + ARGV.select { |a| a.start_with?('--') })
+        Legion::CLI::Chat.start(['prompt', text.join(' ')] + ARGV.select { |a| a.start_with?('--') }, _shared_configuration)
       end
 
       desc 'do TEXT', 'Route a natural language intent to the right extension'
@@ -396,13 +396,6 @@ module Legion
       end
 
       no_commands do
-        def formatter
-          @formatter ||= Output::Formatter.new(
-            json:  options[:json],
-            color: !options[:no_color]
-          )
-        end
-
         def setup_connection
           Connection.config_dir = options[:config_dir] if options[:config_dir]
           Connection.log_level = options[:verbose] ? 'debug' : 'error'

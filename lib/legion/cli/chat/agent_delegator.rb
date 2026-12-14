@@ -30,7 +30,7 @@ module Legion
           end
         end
 
-        def dispatch(agent_name:, task:, session:, out:, chat_log: nil)
+        def dispatch(agent_name:, task:, session:, out:, stream: $stdout, chat_log: nil) # rubocop:disable Metrics/ParameterLists
           require 'legion/cli/chat/agent_registry'
           agent = AgentRegistry.find(agent_name)
           unless agent
@@ -47,12 +47,12 @@ module Legion
             task:        prompt,
             model:       agent[:model],
             on_complete: lambda { |_id, res|
-              output = res[:output] || res[:error] || 'No output'
+              result_output = res[:output] || res[:error] || 'No output'
               session.chat.add_message(
                 role:    :user,
-                content: "@#{agent_name} result:\n\n#{output}"
+                content: "@#{agent_name} result:\n\n#{result_output}"
               )
-              puts out.dim("\n  [@#{agent_name}] Complete. Results added to context.")
+              stream.puts out.dim("\n  [@#{agent_name}] Complete. Results added to context.")
             }
           )
 

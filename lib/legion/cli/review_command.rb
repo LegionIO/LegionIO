@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require 'thor'
+require 'legion/cli/command'
 require 'legion/cli/output'
 require 'legion/cli/connection'
 require 'legion/cli/error'
@@ -8,7 +8,7 @@ require 'open3'
 
 module Legion
   module CLI
-    class Review < Thor
+    class Review < Legion::CLI::Command
       def self.exit_on_failure?
         true
       end
@@ -59,13 +59,6 @@ module Legion
       default_task :diff
 
       no_commands do # rubocop:disable Metrics/BlockLength
-        def formatter
-          @formatter ||= Output::Formatter.new(
-            json:  options[:json],
-            color: !options[:no_color]
-          )
-        end
-
         def setup_connection
           Connection.config_dir = options[:config_dir] if options[:config_dir]
           Connection.log_level = options[:verbose] ? 'debug' : 'error'
@@ -220,7 +213,7 @@ module Legion
         end
 
         def display_review(out, review)
-          puts
+          cli_output.puts
 
           severity_colors = {
             'critical'   => :red,
@@ -232,32 +225,33 @@ module Legion
           review[:findings].each do |finding|
             color = severity_colors[finding[:severity]] || :white
             label = finding[:severity].upcase.ljust(10)
-            puts "  #{out.colorize(label, color)} #{finding[:detail]}"
+            cli_output.puts "  #{out.colorize(label, color)} #{finding[:detail]}"
           end
 
-          puts out.colorize('  No issues found.', :green) if review[:findings].empty?
+          cli_output.puts out.colorize('  No issues found.', :green) if review[:findings].empty?
 
-          puts
+          cli_output.puts
           counts = review[:findings].group_by { |f| f[:severity] }.transform_values(&:count)
           parts = %w[critical warning suggestion note].filter_map do |sev|
             "#{counts[sev]} #{sev}" if counts[sev]
           end
-          puts "  #{parts.any? ? parts.join(', ') : 'Clean'}"
-          puts "  #{out.dim(review[:summary])}"
-          puts
+          cli_output.puts "  #{parts.any? ? parts.join(', ') : 'Clean'}"
+          cli_output.puts "  #{out.dim(review[:summary])}"
+          cli_output.puts
         end
 
         def apply_fixes(out, fixes)
           out.header("#{fixes.length} fix(es) available")
 
           fixes.each do |fix|
-            puts out.dim("  #{fix[:target]}")
+            cli_output.puts out.dim("  #{fix[:target]}")
           end
-          puts
+          cli_output.puts
 
           unless options[:yes]
-            $stderr.print "#{out.colorize('Apply fixes?', :yellow)} [Y/n] "
-            response = $stdin.gets&.strip&.downcase
+            cli_error_output.print "#{out.colorize('Apply fixes?', :yellow)} [Y/n] "
+            cli_error_output.flush
+            response = cli_input.gets&.strip&.downcase
             return out.warn('Fixes skipped.') if %w[n no].include?(response)
           end
 

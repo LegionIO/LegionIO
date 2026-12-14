@@ -98,17 +98,17 @@ module Legion
                                                 })
           end
 
+          unless remote_invocation_allowed?(entry: entry)
+            context.halt 403, Legion::JSON.dump({
+                                                  task_id:         nil,
+                                                  conversation_id: nil,
+                                                  status:          'failed',
+                                                  error:           { code: 403, message: 'Method not remotely invocable' }
+                                                })
+          end
+
           # Remote dispatch: when the runner class is not loaded locally, forward via AMQP
           unless extension_loaded_locally?(entry)
-            if definition_blocks_remote?(entry)
-              context.halt 403, Legion::JSON.dump({
-                                                    task_id:         nil,
-                                                    conversation_id: nil,
-                                                    status:          'failed',
-                                                    error:           { code: 403, message: 'Method not remotely invocable' }
-                                                  })
-            end
-
             exchange_name = entry[:amqp_prefix].to_s.then { |p| p.empty? ? "lex.#{entry[:lex_name]}" : p }
             routing_key   = "#{exchange_name}.#{entry[:component_type]}.#{entry[:component_name]}.#{entry[:method_name]}"
 
@@ -206,13 +206,14 @@ module Legion
           false
         end
 
-        # Returns true when the definition-level flag explicitly disables remote dispatch.
-        # Extension-level gate (entry[:lex_name] module) takes precedence over definition flag.
-        def self.definition_blocks_remote?(entry)
-          defn = entry[:definition]
-          return false if defn.nil?
+        # HTTP invocation is remote even when its runner executes in this process.
+        def self.remote_invocation_allowed?(entry:)
+          return false if entry.dig(:definition, :remote_invocable) == false
 
-          defn[:remote_invocable] == false
+          Legion::Extensions.resolve_remote_invocable(
+            extension_name: entry[:lex_name], actor_name: entry[:component_name],
+            runner_class: entry[:runner_module], extension: entry[:extension], settings_path: entry[:settings_path]
+          )
         end
 
         # Publish an async AMQP message for remote dispatch (fire-and-forget).
@@ -307,7 +308,7 @@ module Legion
 
         class << self
           private :register_discovery, :register_dispatch, :dispatch_request, :parse_header_integer,
-                  :build_envelope, :extension_loaded_locally?, :definition_blocks_remote?, :dispatch_async_amqp,
+                  :build_envelope, :extension_loaded_locally?, :remote_invocation_allowed?, :dispatch_async_amqp,
                   :hook_base_subclass?, :dispatch_hook, :result_http_status
         end
       end

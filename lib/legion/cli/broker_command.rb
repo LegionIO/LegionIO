@@ -1,12 +1,14 @@
 # frozen_string_literal: true
 
+require 'legion/cli/command'
+
 require 'net/http'
 require 'erb'
 require 'json'
 
 module Legion
   module CLI
-    class Broker < Thor
+    class Broker < Legion::CLI::Command
       namespace 'broker'
 
       def self.exit_on_failure?
@@ -110,13 +112,6 @@ module Legion
       end
 
       no_commands do
-        def formatter
-          @formatter ||= Output::Formatter.new(
-            json:  options[:json],
-            color: !options[:no_color]
-          )
-        end
-
         private
 
         def vhost_encoded

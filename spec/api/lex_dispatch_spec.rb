@@ -107,6 +107,39 @@ RSpec.describe 'LexDispatch v3.0 Routes' do
       expect(Legion::JSON.load(last_response.body)[:status]).to eq('task.failed')
     end
 
+    context 'when the definition disables remote invocation' do
+      before do
+        mock_router.register_extension_route(
+          lex_name: 'my_ext', amqp_prefix: 'lex.my.ext',
+          component_type: 'runners', component_name: 'fetcher',
+          method_name: 'fetch', runner_class: 'Lex::MyExt::Runners::Fetcher',
+          definition: { remote_invocable: false }
+        )
+      end
+
+      it 'rejects HTTP execution of a locally loaded runner' do
+        expect(Legion::Ingress).not_to receive(:run)
+
+        post '/api/extensions/my_ext/runners/fetcher/fetch',
+             Legion::JSON.dump({}), 'CONTENT_TYPE' => 'application/json'
+
+        expect(last_response.status).to eq(403)
+        expect(Legion::JSON.load(last_response.body)[:error][:code]).to eq(403)
+      end
+
+      it 'rejects HTTP forwarding to an unloaded runner' do
+        hide_const('Lex::MyExt::Runners::Fetcher')
+        expect(Legion::API::SyncDispatch).not_to receive(:dispatch)
+        expect(Legion::Transport).not_to receive(:channel)
+
+        post '/api/extensions/my_ext/runners/fetcher/fetch', Legion::JSON.dump({}),
+             'CONTENT_TYPE' => 'application/json', 'HTTP_X_LEGION_SYNC' => 'true'
+
+        expect(last_response.status).to eq(403)
+        expect(Legion::JSON.load(last_response.body)[:error][:code]).to eq(403)
+      end
+    end
+
     context 'when the runner is available only remotely' do
       before { hide_const('Lex::MyExt::Runners::Fetcher') }
 

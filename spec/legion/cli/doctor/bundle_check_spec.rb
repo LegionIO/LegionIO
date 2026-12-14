@@ -16,7 +16,7 @@ RSpec.describe Legion::CLI::Doctor::BundleCheck do
   describe '#run' do
     context 'when bundle check succeeds' do
       before do
-        allow(Open3).to receive(:capture3).with('bundle check').and_return(
+        allow(Open3).to receive(:capture3).with('bundle', 'check').and_return(
           ['The Gemfile dependencies are satisfied', '', double(success?: true)]
         )
         allow(check).to receive(:find_gemfile).and_return('/path/to/Gemfile')
@@ -30,7 +30,7 @@ RSpec.describe Legion::CLI::Doctor::BundleCheck do
 
     context 'when gems are missing' do
       before do
-        allow(Open3).to receive(:capture3).with('bundle check').and_return(
+        allow(Open3).to receive(:capture3).with('bundle', 'check').and_return(
           ['', 'The following gems are missing', double(success?: false)]
         )
         allow(check).to receive(:find_gemfile).and_return('/path/to/Gemfile')

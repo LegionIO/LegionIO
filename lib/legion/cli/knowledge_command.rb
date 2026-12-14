@@ -1,11 +1,12 @@
 # frozen_string_literal: true
 
-require 'shellwords'
+require 'open3'
 require_relative 'api_client'
+require 'legion/cli/command'
 
 module Legion
   module CLI
-    class MonitorCommand < Thor
+    class MonitorCommand < Legion::CLI::Command
       def self.exit_on_failure?
         true
       end
@@ -44,8 +45,8 @@ module Legion
           monitors.each do |m|
             label = m[:label] ? " [#{m[:label]}]" : ''
             exts  = m[:extensions]&.join(', ')
-            puts "  #{m[:path]}#{label}"
-            puts "    Extensions: #{exts}" if exts && !exts.empty?
+            cli_output.puts "  #{m[:path]}#{label}"
+            cli_output.puts "    Extensions: #{exts}" if exts && !exts.empty?
           end
         end
       end
@@ -83,14 +84,10 @@ module Legion
 
       no_commands do
         include ApiClient
-
-        def formatter
-          @formatter ||= Output::Formatter.new(json: options[:json], color: !options[:no_color])
-        end
       end
     end
 
-    class CaptureCommand < Thor
+    class CaptureCommand < Legion::CLI::Command
       def self.exit_on_failure?
         true
       end
@@ -183,7 +180,7 @@ module Legion
           return
         end
 
-        repo      = `git -C #{Shellwords.escape(cwd)} rev-parse --show-toplevel 2>/dev/null`.strip.split('/').last
+        repo = Open3.capture3('git', 'rev-parse', '--show-toplevel', chdir: cwd)[0].strip.split('/').last
         base_tags = ['claude-code', 'transcript', "session:#{session_id}", ::Time.now.strftime('%Y-%m-%d')]
         base_tags << "repo:#{repo}" unless repo.to_s.empty?
 
@@ -209,10 +206,6 @@ module Legion
 
       no_commands do
         include ApiClient
-
-        def formatter
-          @formatter ||= Output::Formatter.new(json: options[:json], color: !options[:no_color])
-        end
 
         def transcript_hook_payload
           return {} if $stdin.respond_to?(:tty?) && $stdin.tty?
@@ -294,7 +287,7 @@ module Legion
       end
     end
 
-    class Knowledge < Thor
+    class Knowledge < Legion::CLI::Command
       def self.exit_on_failure?
         true
       end
@@ -316,7 +309,7 @@ module Legion
           out.header('Knowledge Query')
           if result[:answer]
             out.spacer
-            puts result[:answer]
+            cli_output.puts result[:answer]
             out.spacer
           end
           print_sources(result[:sources] || [], out, verbose: options[:verbose])
@@ -450,10 +443,6 @@ module Legion
       no_commands do
         include ApiClient
 
-        def formatter
-          @formatter ||= Output::Formatter.new(json: options[:json], color: !options[:no_color])
-        end
-
         def print_sources(sources, out, verbose:)
           return out.warn('No sources found') if sources.empty?
 
@@ -461,8 +450,8 @@ module Legion
           sources.each_with_index do |s, i|
             score   = format('%.2f', s[:score].to_f)
             heading = s[:heading].to_s.empty? ? '' : " \u00a7 #{s[:heading]}"
-            puts "  #{i + 1}. #{s[:source_file]}#{heading}   score: #{score}"
-            puts "     #{truncate(s[:content].to_s, 100)}" if verbose
+            cli_output.puts "  #{i + 1}. #{s[:source_file]}#{heading}   score: #{score}"
+            cli_output.puts "     #{truncate(s[:content].to_s, 100)}" if verbose
           end
         end
 
@@ -472,7 +461,7 @@ module Legion
             out.warn('  (none)')
           else
             chunks.each do |c|
-              puts "  id=#{c[:id]}  confidence=#{c[:confidence]}  #{c[:source_file]}"
+              cli_output.puts "  id=#{c[:id]}  confidence=#{c[:confidence]}  #{c[:source_file]}"
             end
           end
           out.spacer
