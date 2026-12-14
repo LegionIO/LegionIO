@@ -14,8 +14,8 @@ RSpec.describe Legion::Service, 'component lifecycle ownership' do
   end
 
   around do |example|
-    original_loader = Legion::Settings.loader
-    original_readiness = Legion::Readiness.status.to_h
+    original_state = nil
+    original_state = { loader: Legion::Settings.loader, readiness: Legion::Readiness.status.to_h }
     Legion::Settings.loader = Legion::Settings::Loader.new
     Legion::Settings.loader.settings[:llm] = { connected: true, api: {} }
     Legion::Settings.loader.settings[:extensions] = { shutdown_timeout: 2 }
@@ -24,13 +24,15 @@ RSpec.describe Legion::Service, 'component lifecycle ownership' do
     Legion::Readiness::COMPONENTS.each { |component| Legion::Readiness.mark_ready(component) }
     example.run
   ensure
-    Legion::Settings.loader = original_loader
-    Legion::Readiness.reset
-    original_readiness.each do |component, status|
-      case status
-      when true then Legion::Readiness.mark_ready(component)
-      when :skipped then Legion::Readiness.mark_skipped(component)
-      else Legion::Readiness.mark_not_ready(component)
+    if original_state
+      Legion::Settings.loader = original_state[:loader]
+      Legion::Readiness.reset
+      original_state[:readiness].each do |component, status|
+        case status
+        when true then Legion::Readiness.mark_ready(component)
+        when :skipped then Legion::Readiness.mark_skipped(component)
+        else Legion::Readiness.mark_not_ready(component)
+        end
       end
     end
   end
