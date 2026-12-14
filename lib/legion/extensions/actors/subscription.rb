@@ -3,7 +3,9 @@
 require_relative 'base'
 require_relative 'dsl'
 require_relative 'retry_policy'
+require_relative 'subscription_retries'
 require 'date'
+require 'digest'
 require 'securerandom'
 
 module Legion
@@ -15,6 +17,7 @@ module Legion
         extend Legion::Extensions::Actors::Dsl
         include Concurrent::Async
         include Legion::Extensions::Actors::Base
+        include Legion::Extensions::Actors::SubscriptionRetries
         include Legion::Extensions::Helpers::Transport
 
         define_dsl_accessor :consumers, default: 1
@@ -56,8 +59,10 @@ module Legion
         end
 
         def cancel(**)
+          tasks = nil
           @actor_lifecycle_mutex.synchronize do
             @actor_stopping = true
+            tasks = (@subscription_retries || {}).keys
             return true if @cancel_thread&.alive?
             return true if @cancel_thread && @cancel_error.nil? && @consumer_cancelled
 
@@ -65,6 +70,7 @@ module Legion
             @consumer_cancelled = false
             @cancel_thread = Thread.new { cancel_consumer_and_stop_pools }
           end
+          tasks.each(&:cancel)
           true
         end
 
@@ -74,6 +80,7 @@ module Legion
 
           raise @cancel_error if @cancel_error
           return false unless @consumer_cancelled
+          return false unless await_subscription_retries(deadline: deadline)
 
           pools = [@delivery_pool, @dedicated_channel&.work_pool].compact.uniq
           pools.each do |pool|
@@ -90,6 +97,7 @@ module Legion
 
           @actor_lifecycle_mutex.synchronize do
             @dedicated_channel.close if @dedicated_channel&.open?
+            @retry_publish_channel.close if @retry_publish_channel&.open?
           end
           true
         end
@@ -391,20 +399,53 @@ module Legion
           retry_count = RetryPolicy.extract_retry_count(headers)
           threshold = RetryPolicy.retry_threshold
 
-          if RetryPolicy.should_retry?(retry_count: retry_count, threshold: threshold)
-            base_delay = Legion::Settings.dig(:fleet, :transport, :retry_base_delay_seconds) || 1
-            max_delay = Legion::Settings.dig(:fleet, :transport, :retry_max_delay_seconds) || 30
-            delay = [base_delay * (2**retry_count), max_delay].min
-            log.info "[Subscription] retrying message in #{delay}s (attempt #{retry_count + 1}/#{threshold}) for #{lex_name}"
-            sleep(delay)
-            if republish_with_retry_count(delivery_info, metadata, payload, retry_count + 1)
-              @queue.acknowledge(delivery_info.delivery_tag)
-            else
-              @queue.reject(delivery_info.delivery_tag, requeue: false)
-            end
-          else
+          unless RetryPolicy.should_retry?(retry_count: retry_count, threshold: threshold)
             log.warn "[Subscription] dead-lettering message after #{retry_count} retries for #{lex_name}"
             @queue.reject(delivery_info.delivery_tag, requeue: false)
+            return
+          end
+
+          base_delay = Legion::Settings.dig(:fleet, :transport, :retry_base_delay_seconds) || 1
+          max_delay = Legion::Settings.dig(:fleet, :transport, :retry_max_delay_seconds) || 30
+          delay = [base_delay * (2**retry_count), max_delay].min
+          log.info "[Subscription] retrying message in #{delay}s (attempt #{retry_count + 1}/#{threshold}) for #{lex_name}"
+
+          retry_queue = @queue
+          retry_channel = delivery_info.channel if delivery_info.respond_to?(:channel)
+          retry_channel ||= retry_queue.channel
+          retry_tag = delivery_info.delivery_tag
+
+          if bunny_retry_channel?(retry_channel)
+            handoff = begin
+              with_retry_publisher do
+                republish_to_retry_queue(
+                  metadata, payload, retry_count + 1, delay: delay, queue: retry_queue
+                )
+              end
+            rescue StandardError => e
+              log.warn "[Subscription] retry handoff ambiguous, retaining delivery: #{e.message}"
+              :ambiguous
+            end
+            if handoff == :published
+              settle_retry_delivery(
+                queue: retry_queue, channel: retry_channel, delivery_tag: retry_tag, published: true
+              )
+            elsif handoff == :rejected
+              requeue_retry_delivery(
+                queue: retry_queue, channel: retry_channel, delivery_tag: retry_tag
+              )
+            end
+            return
+          end
+
+          schedule_subscription_retry(delay: delay) do
+            next unless retry_channel.open? && retry_queue.channel.equal?(retry_channel)
+
+            published = republish_with_retry_count(
+              metadata: metadata, payload: payload, retry_count: retry_count + 1,
+              queue: retry_queue, channel: retry_channel
+            )
+            settle_retry_delivery(queue: retry_queue, channel: retry_channel, delivery_tag: retry_tag, published: published)
           end
         end
 
@@ -423,20 +464,116 @@ module Legion
           new_channel.register_queue(queue_instance) if new_channel.respond_to?(:register_queue)
         end
 
-        def republish_with_retry_count(_delivery_info, metadata, payload, new_count)
+        def bunny_retry_channel?(channel)
+          defined?(Bunny::Channel) && channel.is_a?(Bunny::Channel)
+        end
+
+        def with_retry_publisher
+          @retry_publisher_mutex ||= Mutex.new
+          @retry_publisher_mutex.synchronize do
+            if @retry_publish_channel.nil? ||
+               (@retry_publish_channel.respond_to?(:open?) && !@retry_publish_channel.open?)
+              @retry_publish_channel = create_retry_publisher_channel
+            end
+            yield @retry_publish_channel
+          end
+        end
+
+        def create_retry_publisher_channel
+          session = Legion::Transport::Connection.session
+          raise IOError, 'transport session unavailable' unless session&.open?
+
+          session.create_channel(nil, 1, false, 10)
+        end
+
+        def republish_to_retry_queue(metadata, payload, new_count, delay:, queue:)
+          channel = @retry_publish_channel
+          delay_ms = [(delay.to_f * 1000).ceil, 1].max
+          source_id = Digest::SHA256.hexdigest(queue.name.to_s)[0, 32]
+          retry_name = "legion.retry.#{source_id}.#{new_count}.#{delay_ms}"
+          # Quorum at-least-once DLX retains the handoff after the source ack.
+          retry_queue = channel.queue(
+            retry_name,
+            durable:     true,
+            auto_delete: false,
+            arguments:   {
+              'x-queue-type':              'quorum',
+              'x-message-ttl':             delay_ms,
+              'x-dead-letter-strategy':    'at-least-once',
+              'x-dead-letter-exchange':    '',
+              'x-dead-letter-routing-key': queue.name,
+              'x-overflow':                'reject-publish'
+            }
+          )
           headers = (metadata&.headers || {}).dup
           headers[RetryPolicy::RETRY_COUNT_HEADER] = new_count
-
-          exchange = @queue.channel.default_exchange
-          exchange.publish(
-            payload,
-            routing_key:      @queue.name,
-            headers:          headers,
-            content_type:     metadata&.content_type,
-            content_encoding: metadata&.content_encoding,
-            persistent:       true
+          result = Legion::Transport::Publisher.publish(
+            exchange:          channel.default_exchange,
+            payload:           payload,
+            envelope:          {
+              routing_key:      retry_queue.name,
+              headers:          headers,
+              content_type:     metadata&.content_type,
+              content_encoding: metadata&.content_encoding,
+              persistent:       true
+            },
+            publisher_confirm: true,
+            mandatory:         true
           )
-          true
+          status = retry_publish_result_status(result)
+          log.warn "[Subscription] retry publish returned #{result[:status]}" unless status == :published
+          status
+        rescue StandardError => e
+          status = retry_handoff_ambiguous?(error: e, channel: channel) ? :ambiguous : :rejected
+          action = status == :ambiguous ? 'retaining original delivery' : 'requeueing original delivery'
+          log.warn "[Subscription] republish failed (#{status}), #{action}: #{e.message}"
+          status
+        end
+
+        def retry_publish_result_status(result)
+          status = result[:status]&.to_sym
+          return :published if result[:accepted] == true && status == :accepted
+          return :rejected if %i[nacked unroutable].include?(status)
+          return :ambiguous if status == :confirm_timeout
+
+          :ambiguous
+        end
+
+        def retry_handoff_ambiguous?(error:, channel:)
+          return true if error.is_a?(IOError)
+          return true if defined?(Timeout::Error) && error.is_a?(Timeout::Error)
+
+          connector = Legion::Transport::CONNECTOR
+          names = %i[
+            ChannelAlreadyClosed ConnectionAlreadyClosed ConnectionClosedError NetworkFailure
+            TCPConnectionFailed ConnectionError ForcedConnectionCloseError
+          ]
+          return true if names.any? do |name|
+            connector.const_defined?(name, false) && error.is_a?(connector.const_get(name, false))
+          end
+
+          connection = channel.connection if channel.respond_to?(:connection)
+          connection.respond_to?(:recovering_from_network_failure?) &&
+            connection.recovering_from_network_failure?
+        end
+
+        def republish_with_retry_count(metadata:, payload:, retry_count:, queue:, channel:)
+          headers = (metadata&.headers || {}).dup
+          headers[RetryPolicy::RETRY_COUNT_HEADER] = retry_count
+
+          result = Legion::Transport::Publisher.publish(
+            exchange:  channel.default_exchange,
+            payload:   payload,
+            envelope:  {
+              routing_key:      queue.name,
+              headers:          headers,
+              content_type:     metadata&.content_type,
+              content_encoding: metadata&.content_encoding,
+              persistent:       true
+            },
+            mandatory: true
+          )
+          result[:accepted] == true && result[:status] == :accepted
         rescue StandardError => e
           log.warn "[Subscription] republish failed, dead-lettering: #{e.message}"
           false

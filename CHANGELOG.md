@@ -27,6 +27,9 @@
 - Apply configured model pricing to chat cost tracking and budget enforcement instead of load-order-dependent hardcoded rates.
 - Use authenticated, verified process identity for Teams secret lookup rather than a deleted token cache.
 - Keep digital-worker consent in its existing registry policy instead of invoking a nonexistent cross-domain consent API.
+- Move subscription retry backoff off delivery workers: confirmed durable Bunny handoffs and lifecycle-owned local scheduling preserve retry headers, terminal handling, and captured-channel settlement.
+- Retain failed registration batches and serialize publisher ownership with concurrent loads; suppress unchanged manifests within a lifecycle.
+- Export actual task outcomes and synchronized safety totals without duplicate lifecycle listeners, and clear expired or restarted safety gauges.
 
 ### Added
 - Publish function-level tool trigger provenance in generated tool classes, registry metadata, and API catalog responses, with legacy trigger words derived from the scoped sources.
@@ -38,6 +41,7 @@
 ### Dependencies
 - Require `legion-crypt >= 1.6.2` and `legion-settings >= 1.4.7` for the canonical certificate settings and trigger normalization contracts.
 - Require `legion-llm >= 0.16.41` for the current inventory, metering, conversation, and daemon-client contracts.
+- Require `legion-transport >= 1.4.32` for settings-owned publisher confirms and mandatory retry handoff outcomes.
 - Use the immutable merged Settings companion source for CI and security checks during coordinated dependency validation.
 
 ## [1.9.52] - 2026-08-07

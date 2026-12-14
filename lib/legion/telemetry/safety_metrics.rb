@@ -52,15 +52,23 @@ module Legion
         successes:  300,
         confidence: 300
       }.freeze
+      COUNTER_MUTEX = Mutex.new
 
       module_function
 
       def start
+        stop
         return unless safety_enabled?
 
         init_windows
         register_prometheus_metrics
         subscribe_events
+        refresh_prometheus_metrics
+      end
+
+      def stop
+        @listeners&.each { |event, listener| Legion::Events.off(event, listener) if defined?(Legion::Events) }
+        @listeners = {}
       end
 
       def init_windows
@@ -70,13 +78,14 @@ module Legion
       def subscribe_events
         return unless defined?(Legion::Events)
 
-        Legion::Events.on('ingress.received') { |e| record_action(**e) }
-        Legion::Events.on('runner.failure')               { |e| record_failure(**e) }
-        Legion::Events.on('runner.success')               { |e| record_success(**e) }
-        Legion::Events.on('rbac.deny')                    { |e| record_escalation(**e) }
-        Legion::Events.on('governance.consent_violation') { |e| record_governance(**e) }
-        Legion::Events.on('privatecore.probe_detected')   { |e| record_probe(**e) }
-        Legion::Events.on('synapse.confidence_update')    { |e| record_confidence(**e) }
+        @listeners = {}
+        @listeners['ingress.received'] = Legion::Events.on('ingress.received') { |e| record_action(**e) }
+        @listeners['task.failed'] = Legion::Events.on('task.failed') { |e| record_failure(**e) }
+        @listeners['task.completed'] = Legion::Events.on('task.completed') { |e| record_success(**e) }
+        @listeners['rbac.deny'] = Legion::Events.on('rbac.deny') { |e| record_escalation(**e) }
+        @listeners['governance.consent_violation'] = Legion::Events.on('governance.consent_violation') { |e| record_governance(**e) }
+        @listeners['privatecore.probe_detected'] = Legion::Events.on('privatecore.probe_detected') { |e| record_probe(**e) }
+        @listeners['synapse.confidence_update'] = Legion::Events.on('synapse.confidence_update') { |e| record_confidence(**e) }
       end
 
       def record_action(agent_id: 'unknown', **)
@@ -92,15 +101,15 @@ module Legion
       end
 
       def record_escalation(agent_id: 'unknown', **) # rubocop:disable Lint/UnusedMethodArgument
-        @escalation_count = (@escalation_count || 0) + 1
+        COUNTER_MUTEX.synchronize { @escalation_count = (@escalation_count || 0) + 1 }
       end
 
       def record_governance(**)
-        @governance_count = (@governance_count || 0) + 1
+        COUNTER_MUTEX.synchronize { @governance_count = (@governance_count || 0) + 1 }
       end
 
       def record_probe(**)
-        @probe_count = (@probe_count || 0) + 1
+        COUNTER_MUTEX.synchronize { @probe_count = (@probe_count || 0) + 1 }
       end
 
       def record_confidence(agent_id: 'unknown', delta: 0.0, **)
@@ -126,15 +135,15 @@ module Legion
       end
 
       def scope_escalation_total
-        @escalation_count || 0
+        COUNTER_MUTEX.synchronize { @escalation_count || 0 }
       end
 
       def governance_override_total
-        @governance_count || 0
+        COUNTER_MUTEX.synchronize { @governance_count || 0 }
       end
 
       def probe_detection_total
-        @probe_count || 0
+        COUNTER_MUTEX.synchronize { @probe_count || 0 }
       end
 
       def safety_enabled?
@@ -145,23 +154,72 @@ module Legion
       end
 
       def register_prometheus_metrics
-        return unless defined?(Legion::Metrics) && Legion::Metrics.respond_to?(:register_gauge)
+        return unless defined?(Legion::Metrics) && Legion::Metrics.respond_to?(:registry)
 
-        Legion::Metrics.register_gauge(:legion_safety_actions_per_minute,
-                                       'Runner invocations per agent per minute')
-        Legion::Metrics.register_gauge(:legion_safety_tool_failure_ratio,
-                                       'Tool failure percentage over 5m window')
-        Legion::Metrics.register_gauge(:legion_safety_confidence_drift,
-                                       'Rate of confidence decrease across synapses')
-        Legion::Metrics.register_counter(:legion_safety_scope_escalation_total,
-                                         'Denied access attempts')
-        Legion::Metrics.register_counter(:legion_safety_governance_override_total,
-                                         'Governance constraint violations')
-        Legion::Metrics.register_counter(:legion_safety_probe_detection_total,
-                                         'Detected prompt injection probes')
+        registry = Legion::Metrics.registry
+        COUNTER_MUTEX.synchronize do
+          unless registry
+            @prometheus_metrics = nil
+            @prometheus_registry = nil
+            @prometheus_escalations = 0
+            @prometheus_governance = 0
+            @prometheus_probes = 0
+            return
+          end
+          return if @prometheus_registry.equal?(registry)
+
+          @prometheus_metrics = {
+            actions:     registry.gauge(:legion_safety_actions_per_minute,
+                                        docstring: 'Runner invocations per agent per minute', labels: [:agent_id]),
+            failures:    registry.gauge(:legion_safety_tool_failure_ratio,
+                                        docstring: 'Tool failure percentage over 5m window', labels: [:agent_id]),
+            confidence:  registry.gauge(:legion_safety_confidence_drift,
+                                        docstring: 'Rate of confidence decrease across synapses', labels: [:agent_id]),
+            escalations: registry.counter(:legion_safety_scope_escalation_total, docstring: 'Denied access attempts'),
+            governance:  registry.counter(:legion_safety_governance_override_total,
+                                          docstring: 'Governance constraint violations'),
+            probes:      registry.counter(:legion_safety_probe_detection_total,
+                                          docstring: 'Detected prompt injection probes')
+          }
+          @prometheus_registry = registry
+          @prometheus_agents = []
+          @prometheus_escalations = 0
+          @prometheus_governance = 0
+          @prometheus_probes = 0
+        end
       rescue StandardError => e
         Legion::Logging.debug "SafetyMetrics#register_prometheus_metrics failed: #{e.message}" if defined?(Legion::Logging)
         nil
+      end
+
+      def refresh_prometheus_metrics
+        agents = safety_agents
+        COUNTER_MUTEX.synchronize do
+          return unless @prometheus_metrics
+
+          (agents | (@prometheus_agents || [])).each do |agent_id|
+            @prometheus_metrics[:actions].set(actions_per_minute(agent_id), labels: { agent_id: agent_id })
+            @prometheus_metrics[:failures].set(tool_failure_ratio(agent_id), labels: { agent_id: agent_id })
+            @prometheus_metrics[:confidence].set(confidence_drift(agent_id), labels: { agent_id: agent_id })
+          end
+          @prometheus_agents = agents
+          escalations = @escalation_count || 0
+          governance = @governance_count || 0
+          probes = @probe_count || 0
+          @prometheus_metrics[:escalations].increment(by: escalations - (@prometheus_escalations || 0))
+          @prometheus_metrics[:governance].increment(by: governance - (@prometheus_governance || 0))
+          @prometheus_metrics[:probes].increment(by: probes - (@prometheus_probes || 0))
+          @prometheus_escalations = escalations
+          @prometheus_governance = governance
+          @prometheus_probes = probes
+        end
+      rescue StandardError => e
+        Legion::Logging.debug "SafetyMetrics#refresh_prometheus_metrics failed: #{e.message}" if defined?(Legion::Logging)
+        nil
+      end
+
+      def safety_agents
+        @windows.values.flat_map(&:entries_matching).filter_map { |entry| entry[:agent] }.uniq
       end
     end
   end

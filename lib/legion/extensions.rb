@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/logging'
+require 'legion/json'
 require 'legion/extensions/core'
 require 'legion/extensions/catalog'
 require 'legion/extensions/handle_registry'
@@ -11,6 +12,7 @@ require 'legion/dispatch'
 module Legion
   module Extensions
     SUBMODULE_SKIP = %i[VERSION Actor Actors Runners Helpers Transport Data].freeze
+    REGISTRATION_MUTEX = Mutex.new
 
     class << self
       include Legion::Logging::Helper
@@ -30,7 +32,11 @@ module Legion
         @running_instances = Concurrent::Array.new
         @loaded_extensions = []
         reset_runtime_handles!
-        @pending_registrations = Concurrent::Array.new
+        REGISTRATION_MUTEX.synchronize do
+          @registration_state = {
+            pending: {}, published: {}, manifests: {}, generations: Hash.new(0), retry_requested: false, deferred: true
+          }
+        end
 
         find_extensions
 
@@ -95,24 +101,8 @@ module Legion
       end
 
       def flush_pending_registrations!
-        return if @pending_registrations.nil? || @pending_registrations.empty?
-
-        registrations = @pending_registrations
-        @pending_registrations = nil
-
-        # Collect all runner hashes into a single batch payload
-        batch = registrations.map(&:opts).compact
-        count = batch.size
-        return if count.zero?
-
-        Legion::Transport::Messages::LexRegister.new(
-          function: 'save',
-          opts:     batch
-        ).publish
-
-        Legion::Logging.info "[Extensions] flushed #{count} pending registrations (batched)"
-      rescue StandardError => e
-        Legion::Logging.warn "[Extensions] batch flush failed: #{e.message}"
+        REGISTRATION_MUTEX.synchronize { registration_state[:deferred] = false }
+        publish_pending_registrations
       end
 
       def require_identity_extensions
@@ -307,13 +297,7 @@ module Legion
         extension.log.info "Loaded v#{extension::VERSION}"
         Legion::Events.emit('extension.loaded', name: ext_name, version: entry[:gem_name])
 
-        require 'legion/transport/messages/lex_register'
-        registration = Legion::Transport::Messages::LexRegister.new(function: 'save', opts: extension.runners)
-        if @pending_registrations
-          @pending_registrations << registration
-        else
-          registration.publish
-        end
+        queue_extension_registration(gem_name: entry[:gem_name], runners: extension.runners)
 
         begin
           if defined?(Legion::Data) && defined?(Legion::Data::Model::DigitalWorker)
@@ -497,6 +481,86 @@ module Legion
       end
 
       private
+
+      def registration_state
+        @registration_state ||= {
+          pending: {}, published: {}, manifests: {}, generations: Hash.new(0), retry_requested: false, deferred: false
+        }
+      end
+
+      def queue_extension_registration(gem_name:, runners:)
+        return if runners.nil? || runners.empty?
+
+        # Compare the actual JSON values, not Ruby module identities or Hash insertion order.
+        payload = Legion::JSON.load(Legion::JSON.dump(runners))
+        return if payload.nil? || payload.empty?
+
+        deferred = REGISTRATION_MUTEX.synchronize do
+          state = registration_state
+          state[:manifests][gem_name] = payload
+          state[:pending][gem_name] = { generation: state[:generations][gem_name], payload: payload }
+          state[:retry_requested] = true if @registration_publisher
+          state[:deferred]
+        end
+        publish_pending_registrations unless deferred
+      end
+
+      def publish_pending_registrations
+        owner = Object.new
+        registrations = nil
+        REGISTRATION_MUTEX.synchronize do
+          return if @registration_publisher
+
+          @registration_publisher = owner
+          registration_state[:retry_requested] = false
+        end
+
+        loop do
+          state, registrations = REGISTRATION_MUTEX.synchronize do
+            current = registration_state
+            current[:pending].delete_if { |name, registration| current[:published][name] == registration }
+            if current[:deferred] || current[:pending].empty?
+              @registration_publisher = nil
+              return
+            end
+
+            pending = current[:pending]
+            current[:pending] = {}
+            [current, pending]
+          end
+
+          publish_registration_batch(registrations: registrations)
+          REGISTRATION_MUTEX.synchronize { state[:published].merge!(registrations) }
+          registrations = nil
+        end
+      rescue StandardError => e
+        REGISTRATION_MUTEX.synchronize do
+          current = registration_state
+          registrations&.each { |name, registration| current[:pending][name] ||= registration }
+        end
+        handle_exception(e, level: :warn, operation: :extension_registration_publish)
+        false
+      ensure
+        retry_after_failure = REGISTRATION_MUTEX.synchronize do
+          next false unless @registration_publisher.equal?(owner)
+
+          @registration_publisher = nil
+          registration_state[:retry_requested] && !registration_state[:deferred] &&
+            !registration_state[:pending].empty?
+        end
+        publish_pending_registrations if retry_after_failure
+      end
+
+      def publish_registration_batch(registrations:)
+        require 'legion/transport/messages/lex_register'
+
+        payloads = registrations.values.map { |registration| registration[:payload] }
+        result = Legion::Transport::Messages::LexRegister.new(function: 'save', opts: payloads)
+                                                         .publish(return_result: true, spool: false)
+        raise "Registration publication was not accepted: #{result}" unless result.is_a?(Hash) && result[:accepted] == true && result[:status] == :accepted
+
+        Legion::Logging.info "[Extensions] flushed #{payloads.size} pending registrations (batched)"
+      end
 
       def shutdown_actor(instance:, operation:, **)
         instance.public_send(operation, **) != false
@@ -730,6 +794,14 @@ module Legion
       end
 
       public
+
+      def runner_manifests(names: nil)
+        REGISTRATION_MUTEX.synchronize do
+          manifests = registration_state[:manifests]
+          selected = names ? manifests.slice(*names) : manifests
+          selected.each_with_object({}) { |(name, runners), result| result[name] = runners }
+        end
+      end
 
       def loaded_extension_modules
         handles = extension_handles
@@ -980,6 +1052,12 @@ module Legion
         update_extension_handle(gem_name, reload_state: :updating)
         unregister_capabilities(gem_name)
         reset_runner_cache
+        REGISTRATION_MUTEX.synchronize do
+          state = registration_state
+          state[:generations][gem_name] += 1
+          state[:published].delete(gem_name)
+          state[:pending].delete(gem_name)
+        end
 
         entry = @extensions&.find { |candidate| candidate[:gem_name] == gem_name }
         raise "#{gem_name} failed to reload" if entry && !load_extension(entry)
