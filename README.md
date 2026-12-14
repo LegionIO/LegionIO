@@ -344,6 +344,16 @@ features no longer exist. Digital-worker consent remains governed by the worker
 registry; worker identities are not passed to the unrelated cognitive consent
 domain API.
 
+## Extension secret identity
+
+Implicit per-user secret operations resolve the current
+`Legion::Crypt.kerberos_principal`, then the process canonical name when its trust
+is `verified` or `authenticated`. Resolution occurs at access time, so existing
+accessors follow identity rebinding and reset without a separate startup hook.
+Without a trusted principal, the existing `USER` environment fallback applies.
+Explicit `user:` and `shared: true` namespaces are unchanged; Vault still enforces
+access to the selected path.
+
 ## Shared PostgreSQL and client-node recovery
 
 This is the operator runbook for [#239](https://github.com/LegionIO/LegionIO/issues/239),

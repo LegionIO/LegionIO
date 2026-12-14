@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative '../../identity/process'
+
 module Legion
   module Extensions
     module Helpers
@@ -64,7 +66,7 @@ module Legion
         def resolve_user(explicit_user)
           return explicit_user if explicit_user
 
-          Secret.resolved_identity || ENV.fetch('USER', 'default')
+          Legion::Extensions::Helpers::Secret.resolve_identity! || ENV.fetch('USER', 'default')
         end
 
         def crypt_available?

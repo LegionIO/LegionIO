@@ -81,6 +81,10 @@ RSpec.describe Legion::Extensions::Helpers::SecretAccessor do
   before do
     Legion::Extensions::Helpers::Secret.reset_identity!
     allow(ENV).to receive(:fetch).with('USER', 'default').and_return('testuser')
+    stub_const('Legion::Identity::Process', Module.new do
+      def self.trust = nil
+      def self.canonical_name = 'anonymous'
+    end)
   end
 
   describe '#[]' do

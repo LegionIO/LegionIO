@@ -8,6 +8,7 @@ require 'legion/identity/broker'
 require 'legion/identity/lease'
 require 'legion/identity/lease_renewer'
 require 'legion/identity/request'
+require 'legion/extensions/helpers/secret'
 
 RSpec.describe 'Identity Integration' do
   before do
@@ -83,6 +84,72 @@ RSpec.describe 'Identity Integration' do
       expect(Legion::Identity::Process.persistent?).to be false
       expect(Legion::Identity::Process.canonical_name).to eq('testuser')
       expect(Legion::Identity::Process.kind).to eq(:human)
+    end
+  end
+
+  describe 'secret access follows the current trusted process identity' do
+    let(:accessor) { Legion::Extensions::Helpers::SecretAccessor.new(lex_name: 'microsoft_teams') }
+    let(:stored_secrets) do
+      {
+        'users/verified-user/microsoft_teams/token' => { access_token: 'verified-secret' },
+        'users/next-user/microsoft_teams/token'     => { access_token: 'next-secret' },
+        'users/claimed-user/microsoft_teams/token'  => { access_token: 'untrusted-secret' },
+        'users/kerberos-user/microsoft_teams/token' => { access_token: 'kerberos-secret' },
+        'users/env-user/microsoft_teams/token'      => { access_token: 'environment-secret' }
+      }
+    end
+
+    before do
+      Legion::Extensions::Helpers::Secret.reset_identity!
+      allow(ENV).to receive(:fetch).and_call_original
+      allow(ENV).to receive(:fetch).with('USER', 'default').and_return('env-user')
+      allow(ENV).to receive(:fetch).with('USER', 'anonymous').and_return('env-user')
+      stub_const('Legion::Crypt', Module.new)
+      allow(Legion::Crypt).to receive_messages(kerberos_principal: nil, vault_connected?: true)
+      allow(Legion::Crypt).to receive(:get) { |path| stored_secrets[path] }
+    end
+
+    after { Legion::Extensions::Helpers::Secret.reset_identity! }
+
+    %i[verified authenticated].each do |trust|
+      it "reads the #{trust} identity namespace without an explicit secret-resolution call" do
+        Legion::Identity::Process.bind!(nil, { canonical_name: 'verified-user', trust: trust })
+
+        expect(accessor[:token]).to eq(access_token: 'verified-secret')
+      end
+    end
+
+    it 'uses the newly bound identity with the same accessor' do
+      Legion::Identity::Process.bind!(nil, { canonical_name: 'verified-user', trust: :authenticated })
+      expect(accessor[:token]).to eq(access_token: 'verified-secret')
+
+      Legion::Identity::Process.bind!(nil, { canonical_name: 'next-user', trust: :verified })
+      expect(accessor[:token]).to eq(access_token: 'next-secret')
+    end
+
+    %i[bind_fallback! reset!].each do |transition|
+      it "stops using the prior trusted namespace after #{transition}" do
+        Legion::Identity::Process.bind!(nil, { canonical_name: 'verified-user', trust: :authenticated })
+        expect(accessor[:token]).to eq(access_token: 'verified-secret')
+
+        Legion::Identity::Process.public_send(transition)
+        expect(accessor[:token]).to eq(access_token: 'environment-secret')
+      end
+    end
+
+    it 'does not route a secret read to an unverified claimed identity' do
+      Legion::Identity::Process.bind!(nil, { canonical_name: 'claimed-user', trust: :unverified })
+
+      expect(accessor[:token]).to eq(access_token: 'environment-secret')
+    end
+
+    it 'prefers the active Kerberos principal and refreshes when that principal disappears' do
+      Legion::Identity::Process.bind!(nil, { canonical_name: 'verified-user', trust: :authenticated })
+      allow(Legion::Crypt).to receive(:kerberos_principal).and_return('kerberos-user')
+      expect(accessor[:token]).to eq(access_token: 'kerberos-secret')
+
+      allow(Legion::Crypt).to receive(:kerberos_principal).and_return(nil)
+      expect(accessor[:token]).to eq(access_token: 'verified-secret')
     end
   end
 

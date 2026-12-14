@@ -26,7 +26,7 @@
 - Report each provider instance's actual availability and model inventory from one snapshot, including partially unavailable providers.
 - Apply configured model pricing to chat cost tracking and budget enforcement, accumulating every completed tool-turn round under its actual routed model instead of charging only the final response.
 - Preserve shared chat Session support for absent or nil accounting metadata, while charging available tokens against the selected model when routing is unavailable.
-- Use authenticated, verified process identity for Teams secret lookup rather than a deleted token cache.
+- Resolve the current authenticated or verified process identity during implicit secret access rather than relying on an unpopulated identity cache; preserve Kerberos precedence and explicit/shared namespaces.
 - Keep digital-worker consent in its existing registry policy instead of invoking a nonexistent cross-domain consent API.
 - Move subscription retry backoff off delivery workers; recover prefetch after ambiguous confirmed handoffs, coordinate local retry settlement with cancellation, dead-letter refused retry-queue declarations, and expire versioned quorum retry queues after an idle lease longer than their delay.
 - Retain failed registration batches and serialize publisher ownership with concurrent loads; suppress unchanged manifests within a lifecycle.
