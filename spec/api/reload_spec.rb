@@ -2,6 +2,8 @@
 
 require 'api/api_spec_helper'
 require 'legion/api/default_settings'
+require 'legion/events'
+require 'legion/telemetry/safety_metrics'
 require 'timeout'
 
 RSpec.describe 'POST /api/reload' do
@@ -53,11 +55,17 @@ RSpec.describe 'POST /api/reload' do
     allow(Legion::Readiness).to receive(:mark_ready)
     allow(Legion::Readiness).to receive(:mark_not_ready)
     allow(Legion::Extensions).to receive(:shutdown).and_return(false)
+    Legion::Telemetry::SafetyMetrics.instance_variable_set(:@escalation_count, 0)
+    allow(Legion::Settings).to receive(:dig).and_call_original
+    allow(Legion::Settings).to receive(:dig).with(:telemetry, :safety, :enabled).and_return(true)
+    Legion::Telemetry::SafetyMetrics.start
+    allow(Legion::Events).to receive(:emit).and_call_original
     service.setup_api
     @initial_api_thread = Timeout.timeout(2) { api_runs.pop }
   end
 
   after do
+    Legion::Telemetry::SafetyMetrics.stop
     @response_body.close if @response_body.respond_to?(:close)
     @reload_thread&.join(2)
     service.shutdown_api
@@ -65,29 +73,37 @@ RSpec.describe 'POST /api/reload' do
 
   it 'rejects anonymous reloads even when the global authentication middleware is disabled' do
     status, _, @response_body = api_app.call(Rack::MockRequest.env_for('/api/reload', method: 'POST'))
-
     expect(status).to eq(401)
+    expect(Legion::Telemetry::SafetyMetrics.scope_escalation_total).to eq(0)
+    expect(Legion::Events).not_to have_received(:emit).with('rbac.denied', any_args)
     expect(@initial_api_thread.alive?).to be true
     expect(api_runs).to be_empty
   end
 
-  it 'rejects an authenticated worker without an administrator role' do
-    status, _, @response_body = app.call(Rack::MockRequest.env_for('/api/reload', method: 'POST',
-                                                                               'HTTP_X_API_KEY' => 'reload-worker-key'))
+  it 'rejects an authenticated worker without an administrator role and records one denial' do
+    expect do
+      status, _, @response_body = app.call(Rack::MockRequest.env_for('/api/reload', method: 'POST',
+                                                                       'HTTP_X_API_KEY' => 'reload-worker-key'))
+      expect(status).to eq(403)
+    end.to change(Legion::Telemetry::SafetyMetrics, :scope_escalation_total).by(1)
 
-    expect(status).to eq(403)
+    expect(Legion::Events).to have_received(:emit).with(
+      'rbac.denied', source: 'api.reload', reason: 'administrator_role_required'
+    ).once
     expect(@initial_api_thread.alive?).to be true
     expect(api_runs).to be_empty
   end
 
   it 'sends the administrator acknowledgement before reloading and preserves the process on an incomplete drain' do
     status, _, @response_body = app.call(Rack::MockRequest.env_for('/api/reload', method: 'POST',
-                                                                               'HTTP_X_API_KEY' => 'reload-admin-key'))
+                                                                       'HTTP_X_API_KEY' => 'reload-admin-key'))
     response_text = +''
     @response_body.each { |chunk| response_text << chunk }
 
     expect(status).to eq(202)
     expect(Legion::JSON.load(response_text)[:data][:status]).to eq('reload_requested')
+    expect(Legion::Telemetry::SafetyMetrics.scope_escalation_total).to eq(0)
+    expect(Legion::Events).not_to have_received(:emit).with('rbac.denied', any_args)
     expect(@initial_api_thread.alive?).to be true
     expect(api_runs).to be_empty
 

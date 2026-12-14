@@ -81,6 +81,7 @@ module Legion
 
             unless worker.lifecycle_state == 'active'
               Legion::Logging.warn "API POST /api/auth/worker-token returned 403: worker #{worker.worker_id} is in #{worker.lifecycle_state} state"
+              Legion::Events.emit('rbac.denied', source: 'api.auth.worker_token', reason: 'worker_not_active')
               halt 403, json_error('worker_not_active',
                                    "worker is in #{worker.lifecycle_state} state", status_code: 403)
             end

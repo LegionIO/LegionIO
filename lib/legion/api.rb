@@ -124,6 +124,7 @@ module Legion
     post '/api/reload' do
       halt 401, json_error('unauthorized', 'authentication is required', status_code: 401) unless authenticated?
       unless Array(current_claims[:roles]).any? { |role| role.to_s == 'admin' }
+        Legion::Events.emit('rbac.denied', source: 'api.reload', reason: 'administrator_role_required')
         halt 403, json_error('forbidden', 'administrator role is required', status_code: 403)
       end
 

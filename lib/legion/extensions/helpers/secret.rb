@@ -104,16 +104,14 @@ module Legion
             @resolved_identity = nil
             @identity_source = nil
 
-            if defined?(Legion::Crypt) && Legion::Crypt.respond_to?(:kerberos_principal) &&
-               Legion::Crypt.kerberos_principal
-              @resolved_identity = Legion::Crypt.kerberos_principal
-              @identity_source = :kerberos
-            elsif identity_process_principal
-              @resolved_identity = identity_process_principal
-              @identity_source = :identity_process
-            end
-
-            @resolved_identity
+            kerberos_principal = (Legion::Crypt.kerberos_principal if defined?(Legion::Crypt) && Legion::Crypt.respond_to?(:kerberos_principal))
+            process_principal = kerberos_principal ? nil : identity_process_principal
+            @identity_source = if kerberos_principal
+                                 :kerberos
+                               elsif process_principal
+                                 :identity_process
+                               end
+            @resolved_identity = kerberos_principal || process_principal
           end
 
           def reset_identity!

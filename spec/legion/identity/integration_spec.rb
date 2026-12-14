@@ -145,11 +145,12 @@ RSpec.describe 'Identity Integration' do
 
     it 'prefers the active Kerberos principal and refreshes when that principal disappears' do
       Legion::Identity::Process.bind!(nil, { canonical_name: 'verified-user', trust: :authenticated })
-      allow(Legion::Crypt).to receive(:kerberos_principal).and_return('kerberos-user')
+      allow(Legion::Crypt).to receive(:kerberos_principal).and_return('kerberos-user', nil)
       expect(accessor[:token]).to eq(access_token: 'kerberos-secret')
+      expect(Legion::Crypt).to have_received(:kerberos_principal).once
 
-      allow(Legion::Crypt).to receive(:kerberos_principal).and_return(nil)
       expect(accessor[:token]).to eq(access_token: 'verified-secret')
+      expect(Legion::Crypt).to have_received(:kerberos_principal).twice
     end
   end
 

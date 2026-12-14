@@ -82,7 +82,7 @@ module Legion
         @listeners['ingress.received'] = Legion::Events.on('ingress.received') { |e| record_action(**e) }
         @listeners['task.failed'] = Legion::Events.on('task.failed') { |e| record_failure(**e) }
         @listeners['task.completed'] = Legion::Events.on('task.completed') { |e| record_success(**e) }
-        @listeners['rbac.deny'] = Legion::Events.on('rbac.deny') { |e| record_escalation(**e) }
+        @listeners['rbac.denied'] = Legion::Events.on('rbac.denied') { |e| record_escalation(**e) }
         @listeners['governance.consent_violation'] = Legion::Events.on('governance.consent_violation') { |e| record_governance(**e) }
         @listeners['privatecore.probe_detected'] = Legion::Events.on('privatecore.probe_detected') { |e| record_probe(**e) }
         @listeners['synapse.confidence_update'] = Legion::Events.on('synapse.confidence_update') { |e| record_confidence(**e) }

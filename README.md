@@ -325,6 +325,21 @@ YAML functions with `type: script` are trusted shell source executed with
 `/bin/sh -c`, including glob expansion and multiline commands. Invocation kwargs
 arrive as JSON on stdin and are never interpolated into the authored command.
 
+## Monitoring event contracts
+
+Runner outcomes use `task.completed` and `task.failed`; authorization denials use
+the established `rbac.denied` event. Authenticated non-admin reload requests and
+inactive-worker requests emit identity-free denial payloads at the decision point.
+Authentication failures remain distinct and do not increment the denial metric.
+
+Default alerts and chat notifications consume the event Hash delivered by
+`Legion::Events`. An `alert.fired` event retains its own event name and identifies
+the triggering event separately as `trigger_event`.
+
+The local `metering.recorded` consumer still requires its external writer
+integration. The LLM transport message `llm.metering.event` is not a local
+`Legion::Events` publication; this change does not create a second metering writer.
+
 ## LLM capability consumers
 
 CLI and API consumers require `legion-llm >= 0.16.41`. Provider health reads
@@ -353,6 +368,8 @@ accessors follow identity rebinding and reset without a separate startup hook.
 Without a trusted principal, the existing `USER` environment fallback applies.
 Explicit `user:` and `shared: true` namespaces are unchanged; Vault still enforces
 access to the selected path.
+Changing the resolved principal selects a different namespace; existing secrets
+are not automatically copied between identities.
 
 ## Shared PostgreSQL and client-node recovery
 

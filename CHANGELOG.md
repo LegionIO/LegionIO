@@ -27,10 +27,12 @@
 - Apply configured model pricing to chat cost tracking and budget enforcement, accumulating every completed tool-turn round under its actual routed model instead of charging only the final response.
 - Preserve shared chat Session support for absent or nil accounting metadata, while charging available tokens against the selected model when routing is unavailable.
 - Resolve the current authenticated or verified process identity during implicit secret access rather than relying on an unpopulated identity cache; preserve Kerberos precedence and explicit/shared namespaces.
+- Snapshot each secret-identity principal lookup once so a changing Vault principal cannot select a different namespace between the condition and assignment.
 - Keep digital-worker consent in its existing registry policy instead of invoking a nonexistent cross-domain consent API.
 - Move subscription retry backoff off delivery workers; recover prefetch after ambiguous confirmed handoffs, coordinate local retry settlement with cancellation, dead-letter refused retry-queue declarations, and expire versioned quorum retry queues after an idle lease longer than their delay.
 - Retain failed registration batches and serialize publisher ownership with concurrent loads; suppress unchanged manifests within a lifecycle.
-- Export actual task outcomes and synchronized safety totals without duplicate lifecycle listeners, and clear expired or restarted safety gauges.
+- Export actual task outcomes and synchronized safety totals without duplicate lifecycle listeners; consume canonical `rbac.denied` events from real authorization decisions and clear expired or restarted safety gauges.
+- Deliver canonical task failures and default threshold alerts to chat notifications using the actual event Hash contract; preserve `alert.fired` as the envelope name and its cause as `trigger_event`.
 - Drain MCP prewarm and audit workers before shared dependencies close, restart enabled audit archival once per reload, and retain leader heartbeat ownership until stopped workers exit or release late-acquired locks.
 - Preserve literal subprocess arguments for package management, Python discovery, Git directories, and editors; execute authored YAML scripts through `/bin/sh` for complete glob and multiline semantics while keeping invocation values on stdin.
 - Send service and lease-renewal diagnostics through structured logging instead of direct process-stream fallbacks.
