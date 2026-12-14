@@ -25,13 +25,14 @@
 - Use the current conversation, inventory, metering, compression, scheduling, shadow-evaluation, and transport APIs in CLI and API consumers.
 - Report each provider instance's actual availability and model inventory from one snapshot, including partially unavailable providers.
 - Apply configured model pricing to chat cost tracking and budget enforcement, accumulating every completed tool-turn round under its actual routed model instead of charging only the final response.
+- Preserve shared chat Session support for absent or nil accounting metadata, while charging available tokens against the selected model when routing is unavailable.
 - Use authenticated, verified process identity for Teams secret lookup rather than a deleted token cache.
 - Keep digital-worker consent in its existing registry policy instead of invoking a nonexistent cross-domain consent API.
 - Move subscription retry backoff off delivery workers; recover prefetch after ambiguous confirmed handoffs, coordinate local retry settlement with cancellation, dead-letter refused retry-queue declarations, and expire versioned quorum retry queues after an idle lease longer than their delay.
 - Retain failed registration batches and serialize publisher ownership with concurrent loads; suppress unchanged manifests within a lifecycle.
 - Export actual task outcomes and synchronized safety totals without duplicate lifecycle listeners, and clear expired or restarted safety gauges.
 - Drain MCP prewarm and audit workers before shared dependencies close, restart enabled audit archival once per reload, and retain leader heartbeat ownership until stopped workers exit or release late-acquired locks.
-- Preserve literal subprocess arguments for package management, Python discovery, Git directories, and editors while retaining explicitly requested shell commands.
+- Preserve literal subprocess arguments for package management, Python discovery, Git directories, and editors; execute authored YAML scripts through `/bin/sh` for complete glob and multiline semantics while keeping invocation values on stdin.
 - Send service and lease-renewal diagnostics through structured logging instead of direct process-stream fallbacks.
 - Read knowledge session notes and transcript hook payloads from the injected CLI input stream without replacing process stdin; accept delayed/chunked producers and stop waiting after one second without new bytes.
 - Preserve an interrupt during chat or plan formatter initialization instead of masking it with a secondary error from an uninitialized output formatter.

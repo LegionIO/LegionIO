@@ -321,6 +321,10 @@ failures, `403` for blocked work, `500` for execution exceptions, and `504` for
 timeouts. Explicit numeric execution error statuses are preserved. Queued AMQP
 dispatch still returns `202`; acceptance is not proof that the runner completed.
 
+YAML functions with `type: script` are trusted shell source executed with
+`/bin/sh -c`, including glob expansion and multiline commands. Invocation kwargs
+arrive as JSON on stdin and are never interpolated into the authored command.
+
 ## LLM capability consumers
 
 CLI and API consumers require `legion-llm >= 0.16.41`. Provider health reads
@@ -331,6 +335,9 @@ invent circuit-breaker state. Chat costs and budget enforcement use configured
 charges every daemon round in a completed tool turn against its actual routed
 model, including rounds that only requested tools. Totals are derived from
 per-model usage; the accumulated cost is checked before allowing the next turn.
+Shared sessions also accept content-only responses. Missing accounting metadata
+contributes no measured usage; available tokens without routing metadata are
+priced against the selected chat model.
 
 Arbitrage and escalation status tools have been removed because their backing
 features no longer exist. Digital-worker consent remains governed by the worker

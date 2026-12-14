@@ -1,6 +1,5 @@
 # frozen_string_literal: true
 
-require 'shellwords'
 require 'legion/logging'
 require 'legion/json'
 require 'legion/extensions/core'
@@ -1208,17 +1207,10 @@ module Legion
             mod.define_method(method_name) do |**kwargs|
               require 'open3'
               input = defined?(Legion::JSON) ? Legion::JSON.dump(kwargs) : ::JSON.dump(kwargs)
-              args = Shellwords.split(command)
               # Authored shell syntax retains shell expansion; invocation values
               # remain JSON on stdin and are never interpolated into this command.
-              if command.match?(/[|;&<>`$()~*=]/)
-                stdout, stderr, status = Open3.capture3('/bin/sh', '-c', command, stdin_data: input)
-              else
-                stdout, stderr, status = Open3.capture3(*args, stdin_data: input)
-              end
+              stdout, stderr, status = Open3.capture3('/bin/sh', '-c', command, stdin_data: input)
               { success: status.success?, stdout: stdout, stderr: stderr, exit_code: status.exitstatus }
-            rescue Errno::ENOENT => e
-              { success: false, stdout: '', stderr: e.message, exit_code: 127 }
             end
           when 'http'
             url = func[:url]

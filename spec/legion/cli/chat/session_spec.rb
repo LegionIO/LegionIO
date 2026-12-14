@@ -186,6 +186,44 @@ RSpec.describe Legion::CLI::Chat::Session do
     end
   end
 
+  describe 'optional accounting metadata' do
+    it 'returns content-only replies without inventing token usage' do
+      reply = Struct.new(:content).new('answer without metadata')
+      allow(session.chat).to receive(:ask).and_return(reply)
+
+      expect(session.send_message('first').content).to eq('answer without metadata')
+      expect(session.stats[:messages_received]).to eq(1)
+      expect(session.estimated_cost).to eq(0)
+    end
+
+    it 'accepts replies whose optional token metadata is nil' do
+      reply = ChatResponse.new(content: 'answer with unknown usage', tokens: nil, routing: nil)
+      allow(session.chat).to receive(:ask).and_return(reply)
+
+      expect(session.send_message('first').content).to eq('answer with unknown usage')
+      expect(session.stats[:messages_received]).to eq(1)
+      expect(session.estimated_cost).to eq(0)
+    end
+
+    %i[absent nil].each do |routing_state|
+      it "charges available tokens against the selected model when routing is #{routing_state}" do
+        tokens = { input_tokens: 10, output_tokens: 5 }
+        reply = if routing_state == :absent
+                  Struct.new(:content, :tokens).new('answer', tokens)
+                else
+                  ChatResponse.new(content: 'answer', tokens: tokens, routing: nil)
+                end
+        allow(session.chat).to receive(:ask).and_return(reply)
+
+        expect(session.send_message('first').content).to eq('answer')
+        expect(session.model_usage).to eq(
+          'test-model' => { input_tokens: 10, output_tokens: 5, requests: 1 }
+        )
+        expect(session.estimated_cost).to be_within(0.000000001).of(0.00011)
+      end
+    end
+  end
+
   describe 'event emitter' do
     it 'allows subscribing to events and emits them' do
       received = []
