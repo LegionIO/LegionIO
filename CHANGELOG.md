@@ -24,7 +24,7 @@
 - Return truthful catalog invocation statuses for completed, failed, blocked, exceptional, and timed-out work, including explicit numeric error statuses.
 - Use the current conversation, inventory, metering, compression, scheduling, shadow-evaluation, and transport APIs in CLI and API consumers.
 - Report each provider instance's actual availability and model inventory from one snapshot, including partially unavailable providers.
-- Apply configured model pricing to chat cost tracking and budget enforcement, including actual routed-model token usage returned by the daemon adapter.
+- Apply configured model pricing to chat cost tracking and budget enforcement, accumulating every completed tool-turn round under its actual routed model instead of charging only the final response.
 - Use authenticated, verified process identity for Teams secret lookup rather than a deleted token cache.
 - Keep digital-worker consent in its existing registry policy instead of invoking a nonexistent cross-domain consent API.
 - Move subscription retry backoff off delivery workers; recover prefetch after ambiguous confirmed handoffs, coordinate local retry settlement with cancellation, dead-letter refused retry-queue declarations, and expire versioned quorum retry queues after an idle lease longer than their delay.

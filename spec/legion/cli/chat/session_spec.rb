@@ -145,6 +145,45 @@ RSpec.describe Legion::CLI::Chat::Session do
       )
       expect(Legion::LLM::Call::DaemonClient).to have_received(:inference).once
     end
+
+    it 'charges every tool round at its routed model rate before checking the next-turn budget' do
+      tool = Class.new do
+        def self.tool_name = 'budget_probe'
+        def self.description = 'Returns a local result'
+        def self.parameters = {}
+        def self.call(**) = 'tool finished'
+      end
+      daemon_chat.with_tools(tool)
+      allow(Legion::Settings).to receive(:[]).with(:llm).and_return(
+        pricing: {
+          'test-model'  => { input: 4, output: 14 },
+          'cheap-model' => { input: 1, output: 2 }
+        }
+      )
+      allow(Legion::LLM::Call::DaemonClient).to receive(:inference).and_return(
+        {
+          status: :ok,
+          data:   { content: nil, model: 'test-model', input_tokens: 10, output_tokens: 5,
+                  tool_calls: [{ id: 'budget-call', name: 'budget_probe', arguments: {} }] }
+        },
+        {
+          status: :ok,
+          data:   { content: 'tool answer', model: 'cheap-model', input_tokens: 1, output_tokens: 1 }
+        }
+      )
+
+      response = budget_session.send_message('first')
+
+      expect(response.content).to eq('tool answer')
+      expect(budget_session.stats).to include(input_tokens: 11, output_tokens: 6)
+      expect(budget_session.model_usage).to eq(
+        'test-model'  => { input_tokens: 10, output_tokens: 5, requests: 1 },
+        'cheap-model' => { input_tokens: 1, output_tokens: 1, requests: 1 }
+      )
+      expect(budget_session.estimated_cost).to be_within(0.000000001).of(0.000113)
+      expect { budget_session.send_message('second') }.to raise_error(described_class::BudgetExceeded)
+      expect(Legion::LLM::Call::DaemonClient).to have_received(:inference).twice
+    end
   end
 
   describe 'event emitter' do

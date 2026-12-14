@@ -328,8 +328,9 @@ instance availability and models from one inventory snapshot; it does not
 invent circuit-breaker state. Chat costs and budget enforcement use configured
 `llm.pricing` rates per million tokens, with the metering owner's
 `llm.metering.unknown_model_price` policy for unlisted models. Daemon-backed chat
-charges returned token usage against the actual routed model and checks the
-accumulated cost before allowing the next turn.
+charges every daemon round in a completed tool turn against its actual routed
+model, including rounds that only requested tools. Totals are derived from
+per-model usage; the accumulated cost is checked before allowing the next turn.
 
 Arbitrage and escalation status tools have been removed because their backing
 features no longer exist. Digital-worker consent remains governed by the worker

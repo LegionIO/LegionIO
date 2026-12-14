@@ -70,11 +70,13 @@ module Legion
             @stats[:output_tokens] = (@stats[:output_tokens] || 0) + out_tok
 
             routing = response.routing
-            resp_model = routing[:model] || model_id
-            entry = @model_usage[resp_model.to_s]
-            entry[:input_tokens]  += in_tok
-            entry[:output_tokens] += out_tok
-            entry[:requests]      += 1
+            per_model = tokens[:by_model] || { routing[:model] || model_id => tokens }
+            per_model.each do |model, usage|
+              entry = @model_usage[model.to_s]
+              entry[:input_tokens]  += usage[:input_tokens].to_i
+              entry[:output_tokens] += usage[:output_tokens].to_i
+              entry[:requests]      += usage.fetch(:requests, 1)
+            end
 
             @cache_hits_tokens += tokens[:cache_read_input_tokens].to_i
           end
