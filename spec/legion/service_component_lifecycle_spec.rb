@@ -2,8 +2,9 @@
 
 require 'spec_helper'
 require 'timeout'
+require 'legion/audit/archiver_actor'
 
-RSpec.describe Legion::Service, 'LLM lifecycle ownership' do
+RSpec.describe Legion::Service, 'component lifecycle ownership' do
   let(:service) do
     described_class.allocate.tap do |instance|
       instance.instance_variable_set(:@lifecycle_mutex, Mutex.new)
@@ -152,6 +153,38 @@ RSpec.describe Legion::Service, 'LLM lifecycle ownership' do
   ensure
     release&.set
     worker&.join(2)
+  end
+
+  it 'keeps one archiver after each successful reload and none when reloaded settings disable archival' do
+    started = Queue.new
+    reloads = 0
+    Legion::Settings.loader.settings[:audit] = { retention: { enabled: true } }
+    allow(service).to receive(:setup_audit_archiver).and_call_original
+    allow_any_instance_of(Legion::Audit::ArchiverActor).to receive(:run_archival) { started << Thread.current }
+    allow(Legion::Settings).to receive(:load) do |**|
+      reloads += 1
+      Legion::Settings[:audit][:retention][:enabled] = reloads < 3
+    end
+
+    expect(service.reload).to be true
+    first = Timeout.timeout(2) { started.pop }
+    expect(service.instance_variable_get(:@audit_archiver_thread)).to equal(first)
+    expect(first).to be_alive
+
+    expect(service.reload).to be true
+    second = Timeout.timeout(2) { started.pop }
+    expect(service.instance_variable_get(:@audit_archiver_thread)).to equal(second)
+    expect(second).not_to equal(first)
+    expect(first).not_to be_alive
+    expect([first, second].count(&:alive?)).to eq(1)
+
+    expect(service.reload).to be true
+    expect(Legion::Audit::ArchiverActor.enabled?).to be false
+    expect(second).not_to be_alive
+    expect(service.instance_variable_get(:@audit_archiver_thread)).to be_nil
+    expect(started).to be_empty
+  ensure
+    service.shutdown_audit_archiver(deadline: ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) + 2)
   end
 
   [IOError, LoadError].each do |error_class|

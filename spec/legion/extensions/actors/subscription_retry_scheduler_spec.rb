@@ -108,6 +108,7 @@ RSpec.describe Legion::Extensions::Actors::Subscription, 'scheduled retries' do
     allow(channel).to receive(:acknowledge)
     allow(channel).to receive(:reject)
     allow(Legion::Transport::Publisher).to receive(:publish).and_return(status: :accepted, accepted: true)
+    allow(Concurrent::ScheduledTask).to receive(:new).and_call_original
   end
 
   after do
@@ -117,7 +118,7 @@ RSpec.describe Legion::Extensions::Actors::Subscription, 'scheduled retries' do
 
   it 'reserves a retry before the callback returns and settles after publication' do
     scheduled = nil
-    allow(Concurrent::ScheduledTask).to receive(:new) do |delay, &block|
+    allow(Concurrent::ScheduledTask).to receive(:new).with(a_kind_of(Numeric)) do |delay, &block|
       scheduled = SubscriptionRetrySchedulerTask.new(delay, &block)
     end
 
@@ -253,7 +254,7 @@ RSpec.describe Legion::Extensions::Actors::Subscription, 'scheduled retries' do
     scheduled = nil
     callback = nil
     runner = double('runner')
-    allow(Concurrent::ScheduledTask).to receive(:new) do |delay, &block|
+    allow(Concurrent::ScheduledTask).to receive(:new).with(a_kind_of(Numeric)) do |delay, &block|
       scheduled = SubscriptionRetrySchedulerTask.new(delay, &block)
     end
     allow(runner).to receive(:insert).and_raise(StandardError, 'runner failed')
@@ -282,7 +283,7 @@ RSpec.describe Legion::Extensions::Actors::Subscription, 'scheduled retries' do
 
   it 'dead-letters after a failed scheduled publication' do
     scheduled = nil
-    allow(Concurrent::ScheduledTask).to receive(:new) do |delay, &block|
+    allow(Concurrent::ScheduledTask).to receive(:new).with(a_kind_of(Numeric)) do |delay, &block|
       scheduled = SubscriptionRetrySchedulerTask.new(delay, &block)
     end
     allow(Legion::Transport::Publisher).to receive(:publish).and_return(status: :failed, accepted: false)
@@ -311,7 +312,7 @@ RSpec.describe Legion::Extensions::Actors::Subscription, 'scheduled retries' do
 
   it 'leaves a pending delivery unsettled when stopping cancels the timer' do
     scheduled = nil
-    allow(Concurrent::ScheduledTask).to receive(:new) do |delay, &block|
+    allow(Concurrent::ScheduledTask).to receive(:new).with(a_kind_of(Numeric)) do |delay, &block|
       scheduled = SubscriptionRetrySchedulerTask.new(delay, &block)
     end
 
@@ -329,7 +330,7 @@ RSpec.describe Legion::Extensions::Actors::Subscription, 'scheduled retries' do
     scheduled = nil
     entered = Concurrent::Event.new
     release = Concurrent::Event.new
-    allow(Concurrent::ScheduledTask).to receive(:new) do |delay, &block|
+    allow(Concurrent::ScheduledTask).to receive(:new).with(a_kind_of(Numeric)) do |delay, &block|
       scheduled = SubscriptionRetrySchedulerTask.new(delay, &block)
     end
     allow(Legion::Transport::Publisher).to receive(:publish) do
@@ -393,7 +394,7 @@ RSpec.describe Legion::Extensions::Actors::Subscription, 'scheduled retries' do
       allow(channel).to receive(:acknowledge).and_call_original
       allow(channel).to receive(:reject).and_call_original
       allow(Legion::Transport::Publisher).to receive(:publish).and_call_original
-      allow(Concurrent::ScheduledTask).to receive(:new) do |delay, &block|
+      allow(Concurrent::ScheduledTask).to receive(:new).with(a_kind_of(Numeric)) do |delay, &block|
         SubscriptionRetrySchedulerTask.new(delay, &block).tap { |task| scheduled_tasks << task }
       end
     end
