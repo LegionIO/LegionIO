@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'open3'
+require 'legion/logging'
 require_relative 'api_client'
 require 'legion/cli/command'
 
@@ -88,6 +89,8 @@ module Legion
     end
 
     class CaptureCommand < Legion::CLI::Command
+      include Legion::Logging::Helper
+
       def self.exit_on_failure?
         true
       end
@@ -124,10 +127,7 @@ module Legion
 
       desc 'session', 'Capture a session note from stdin'
       def session
-        stream = cli_input
-        input = stream.respond_to?(:tty?) && stream.tty? ? nil : stream.gets(nil)
-        input = input.to_s.strip
-
+        input = capture_input.strip
         if input.empty?
           formatter.warn('No session input provided (pipe text to stdin)')
           return
@@ -181,7 +181,7 @@ module Legion
           return
         end
 
-        repo = Open3.capture3('git', 'rev-parse', '--show-toplevel', chdir: cwd)[0].strip.split('/').last
+        repo = transcript_repo_name(cwd: cwd)
         base_tags = ['claude-code', 'transcript', "session:#{session_id}", ::Time.now.strftime('%Y-%m-%d')]
         base_tags << "repo:#{repo}" unless repo.to_s.empty?
 
@@ -208,10 +208,32 @@ module Legion
       no_commands do
         include ApiClient
 
-        def transcript_hook_payload
-          return {} if cli_input.respond_to?(:tty?) && cli_input.tty?
+        def transcript_repo_name(cwd:)
+          Open3.capture3('git', 'rev-parse', '--show-toplevel', chdir: cwd)[0].strip.split('/').last
+        rescue SystemCallError => e
+          handle_exception(e, level: :warn, operation: :transcript_repo_name, cwd: cwd)
+          nil
+        end
 
-          input = cli_input.read
+        def capture_input
+          stream = cli_input
+          return '' if stream.respond_to?(:tty?) && stream.tty?
+          return stream.read unless stream.is_a?(IO)
+
+          input = +''
+          # Wait for delayed producers, but finish after one second without new bytes.
+          while (chunk = stream.read_nonblock(16_384, exception: false))
+            if chunk == :wait_readable
+              break unless stream.wait_readable(1)
+            else
+              input << chunk
+            end
+          end
+          input.force_encoding(stream.external_encoding || Encoding.default_external)
+        end
+
+        def transcript_hook_payload
+          input = capture_input
           return {} if input.strip.empty?
 
           payload = ::JSON.parse(input, symbolize_names: true)
@@ -226,7 +248,9 @@ module Legion
           Legion::Logging.warn("CaptureCommand transcript hook JSON invalid: #{e.message}")
           {}
         end
+      end
 
+      no_commands do
         def resolve_transcript_path(session_id, cwd)
           project_dir = cwd.gsub(/[^a-zA-Z0-9-]/, '-')
           ::File.expand_path("~/.claude/projects/#{project_dir}/#{session_id}.jsonl")

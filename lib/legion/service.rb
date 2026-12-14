@@ -43,6 +43,7 @@ module Legion
       api = role_opts[:api] if api.nil?
       llm = role_opts[:llm] if llm.nil?
       gaia = role_opts[:gaia] if gaia.nil?
+      @llm_enabled = llm
 
       setup_logging(log_level: bootstrap_log_level(log_level))
       log.debug('Starting Legion::Service')
@@ -119,7 +120,7 @@ module Legion
       if llm
         begin
           setup_llm
-          Legion::Readiness.mark_ready(:llm)
+          Legion::Readiness.mark_not_ready(:llm) unless Legion::Readiness.ready?(:llm)
         rescue LoadError => e
           handle_exception(e, level: :debug, operation: 'service.initialize.llm', availability: 'missing')
           log.info 'Legion::LLM gem is not installed'
@@ -198,8 +199,12 @@ module Legion
       setup_apm if @api_enabled
       setup_api if @api_enabled
       setup_network_watchdog
-      Legion::Settings[:client][:ready] = true
-      Legion::Events.emit('service.ready')
+      if Legion::Readiness.ready?
+        Legion::Settings[:client][:ready] = true
+        Legion::Events.emit('service.ready')
+      else
+        log.warn 'Legion service started without reporting ready: required component unavailable'
+      end
     end
 
     def setup_local_mode
@@ -262,6 +267,7 @@ module Legion
 
       require 'legion/cluster'
       return unless defined?(Legion::Cluster::Leader)
+      return if @cluster_leader
 
       @cluster_leader = Legion::Cluster::Leader.new
       @cluster_leader.start
@@ -281,6 +287,7 @@ module Legion
       else
         Legion::Settings.load(config_dirs: existing)
       end
+      Legion::Settings.merge_settings(:extensions, Legion::Process::DEFAULT_SETTINGS)
       Legion::Readiness.mark_ready(:settings)
       log.info('Legion::Settings Loaded')
       self.class.log_privacy_mode_status
@@ -478,18 +485,37 @@ module Legion
     end
 
     def setup_llm
+      if @llm_enabled == false || Legion::Settings[:llm]&.dig(:enabled) == false
+        Legion::Readiness.mark_skipped(:llm)
+        return true
+      end
+
       log.info 'Setting up Legion::LLM'
       require 'legion/llm'
       Legion::Settings.merge_settings('llm', Legion::LLM::Settings.default)
       Legion::Settings.loader.settings[:llm][:api][:use_namespaces] = true
       preload_llm_providers
+      @llm_shutdown_required = true
       Legion::LLM.start
+      unless Legion::Settings[:llm][:connected]
+        Legion::Readiness.mark_not_ready(:llm)
+        return false
+      end
+
+      Legion::Readiness.mark_ready(:llm)
       log.info 'Legion::LLM started'
-    rescue LoadError => e
-      handle_exception(e, level: :debug, operation: 'service.setup_llm', availability: 'missing')
-      log.info 'Legion::LLM gem is not installed, starting without LLM support'
-    rescue StandardError => e
-      handle_exception(e, level: :warn, operation: 'service.setup_llm')
+      true
+    rescue StandardError, LoadError => e
+      if e.is_a?(LoadError) && !@llm_shutdown_required
+        handle_exception(e, level: :debug, operation: 'service.setup_llm', availability: 'missing')
+        log.info 'Legion::LLM gem is not installed, starting without LLM support'
+        Legion::Readiness.mark_skipped(:llm)
+        true
+      else
+        handle_exception(e, level: :warn, operation: 'service.setup_llm')
+        Legion::Readiness.mark_not_ready(:llm)
+        false
+      end
     end
 
     def preload_llm_providers
@@ -855,11 +881,13 @@ module Legion
         shutdown_apm
 
         Legion::Readiness.mark_not_ready(:extensions)
-        timeout = Legion::Settings.dig(:extensions, :shutdown_timeout)
-        deadline = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) + timeout if timeout
+        timeout = Legion::Settings.dig(:extensions, :shutdown_timeout) || Legion::Process::DEFAULT_SETTINGS[:shutdown_timeout]
+        deadline = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) + timeout
         return false unless shutdown_mcp_prewarm(deadline: deadline)
         return false if shutdown_audit_archiver(deadline: deadline) == false
         return false unless Legion::Extensions.shutdown(deadline: deadline)
+        return false unless shutdown_llm(deadline: deadline)
+        return false unless shutdown_cluster_leader(deadline: deadline)
 
         Legion::Metrics.reset! if defined?(Legion::Metrics)
 
@@ -873,14 +901,7 @@ module Legion
           Legion::Readiness.mark_not_ready(:apollo)
         end
 
-        shutdown_cluster_leader
-
         Legion::Tools::Registry.clear if defined?(Legion::Tools::Registry)
-
-        if Legion::Settings[:llm]&.dig(:connected)
-          shutdown_component('LLM') { Legion::LLM.shutdown }
-          Legion::Readiness.mark_not_ready(:llm)
-        end
 
         if defined?(Legion::Rbac) && Legion::Settings[:rbac]&.dig(:connected)
           shutdown_component('Rbac') { Legion::Rbac.shutdown }
@@ -946,13 +967,14 @@ module Legion
       shutdown_apm
 
       Legion::Readiness.mark_not_ready(:extensions)
-      timeout = Legion::Settings.dig(:extensions, :shutdown_timeout)
-      deadline = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) + timeout if timeout
+      timeout = Legion::Settings.dig(:extensions, :shutdown_timeout) || Legion::Process::DEFAULT_SETTINGS[:shutdown_timeout]
+      deadline = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) + timeout
       return false unless shutdown_mcp_prewarm(deadline: deadline)
       return false if shutdown_audit_archiver(deadline: deadline) == false
       return false unless Legion::Extensions.shutdown(deadline: deadline)
+      return false unless shutdown_llm(deadline: deadline)
 
-      shutdown_cluster_leader
+      return false unless shutdown_cluster_leader(deadline: deadline)
 
       if defined?(Legion::Gaia) && Legion::Gaia.respond_to?(:started?) && Legion::Gaia.started?
         shutdown_component('Gaia') { Legion::Gaia.shutdown }
@@ -963,9 +985,6 @@ module Legion
         shutdown_component('Apollo') { Legion::Apollo.shutdown }
         Legion::Readiness.mark_not_ready(:apollo)
       end
-
-      shutdown_component('LLM') { Legion::LLM.shutdown } if Legion::Settings[:llm]&.dig(:connected)
-      Legion::Readiness.mark_not_ready(:llm)
 
       Legion::Tools::Registry.clear if defined?(Legion::Tools::Registry)
       Legion::Tools::EmbeddingCache.clear_memory if defined?(Legion::Tools::EmbeddingCache) && Legion::Tools::EmbeddingCache.respond_to?(:clear_memory)
@@ -988,6 +1007,7 @@ module Legion
 
       Legion::Settings.load(force: true, config_dirs: Legion::Settings::Loader.default_directories.select { |d| Dir.exist?(d) })
       Legion::Readiness.mark_ready(:settings)
+      Legion::Settings.merge_settings(:extensions, Legion::Process::DEFAULT_SETTINGS)
 
       Legion::Crypt.start if defined?(Legion::Crypt)
       Legion::Readiness.mark_ready(:crypt) if defined?(Legion::Crypt)
@@ -1021,11 +1041,7 @@ module Legion
 
       setup_identity_before_llm(extensions: true, transport: true)
 
-      if defined?(Legion::LLM)
-        setup_llm
-      else
-        Legion::Readiness.mark_skipped(:llm)
-      end
+      return false if setup_llm == false
 
       if defined?(Legion::Apollo)
         setup_apollo
@@ -1070,6 +1086,9 @@ module Legion
       end
       setup_network_watchdog
       setup_mcp_prewarm
+      setup_audit_archiver
+      return false unless Legion::Readiness.ready?
+
       Legion::Settings[:client][:ready] = true
       Legion::Events.emit('service.ready')
       log.info 'Legion has been reloaded'
@@ -1082,13 +1101,6 @@ module Legion
       if reload_started
         begin
           unless reload_complete || @shutdown
-            begin
-              shutdown_cluster_leader
-            rescue StandardError => e
-              handle_exception(e, level: :warn, operation: 'service.reload.cluster_shutdown')
-            ensure
-              @cluster_leader = nil
-            end
             setup_apm if @api_enabled
             setup_api if @api_enabled
             setup_network_watchdog unless @network_watchdog
@@ -1198,9 +1210,11 @@ module Legion
     def shutdown_component(name, timeout: 5, &)
       Timeout.timeout(timeout, &)
     rescue Timeout::Error
-      log.warn "#{name} shutdown timed out after #{timeout}s, forcing"
+      log.warn "#{name} shutdown timed out after #{timeout}s; drain incomplete"
+      false
     rescue StandardError => e
       handle_exception(e, level: :warn, operation: 'service.shutdown_component', component: name, timeout: timeout)
+      false
     end
 
     def setup_network_watchdog
@@ -1259,11 +1273,32 @@ module Legion
 
     private
 
-    def shutdown_cluster_leader
-      return unless @cluster_leader
+    def shutdown_llm(deadline:)
+      return true unless @llm_shutdown_required || Legion::Settings[:llm]&.dig(:connected)
 
-      @cluster_leader.stop
+      @llm_shutdown_required = true
+      Legion::Readiness.mark_not_ready(:llm)
+      @llm_shutdown_thread ||= Thread.new do
+        Legion::LLM.shutdown
+      rescue StandardError => e
+        handle_exception(e, level: :warn, operation: 'service.shutdown_llm')
+        false
+      end
+      remaining = [deadline - ::Process.clock_gettime(::Process::CLOCK_MONOTONIC), 0].max if deadline
+      return false unless @llm_shutdown_thread.join(remaining)
+
+      completed = @llm_shutdown_thread.value != false
+      @llm_shutdown_thread = nil
+      @llm_shutdown_required = !completed
+      completed
+    end
+
+    def shutdown_cluster_leader(deadline: nil)
+      return true unless @cluster_leader
+      return false if @cluster_leader.stop(deadline: deadline) == false
+
       @cluster_leader = nil
+      true
     end
 
     # Phase 5: fetch short-lived bootstrap RMQ credentials from Vault.

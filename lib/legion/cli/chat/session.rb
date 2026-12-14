@@ -62,14 +62,14 @@ module Legion
           response = @chat.ask(message, &wrapped_block)
           @stats[:messages_received] += 1
 
-          tokens = response.respond_to?(:tokens) && response.tokens.is_a?(Hash) ? response.tokens : {}
+          tokens = response.tokens
           in_tok = tokens[:input_tokens].to_i
           out_tok = tokens[:output_tokens].to_i
           unless tokens.empty?
             @stats[:input_tokens]  = (@stats[:input_tokens] || 0) + in_tok
             @stats[:output_tokens] = (@stats[:output_tokens] || 0) + out_tok
 
-            routing = response.respond_to?(:routing) && response.routing.is_a?(Hash) ? response.routing : {}
+            routing = response.routing
             resp_model = routing[:model] || model_id
             entry = @model_usage[resp_model.to_s]
             entry[:input_tokens]  += in_tok

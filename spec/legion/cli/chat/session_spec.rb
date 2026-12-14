@@ -33,6 +33,7 @@ module RubyLLM
   end
 end
 
+require 'legion/cli/chat/daemon_chat'
 require 'legion/cli/chat/session'
 
 RSpec.describe Legion::CLI::Chat::Session do
@@ -116,6 +117,33 @@ RSpec.describe Legion::CLI::Chat::Session do
       expect { budget_session.send_message('second') }.to raise_error(
         described_class::BudgetExceeded, /\$.*spent of \$.*limit/
       )
+    end
+  end
+
+  describe 'daemon adapter budgeting' do
+    let(:daemon_chat) { Legion::CLI::Chat::DaemonChat.new(model: 'auto') }
+    let(:budget_session) { described_class.new(chat: daemon_chat, budget_usd: 0.0001) }
+
+    before do
+      allow(Legion::LLM::Call::DaemonClient).to receive(:inference).and_return(
+        status: :ok,
+        data:   { content: 'daemon answer', input_tokens: 10, output_tokens: 5, model: 'test-model' }
+      )
+    end
+
+    it 'charges the routed model and blocks the next turn when the budget is exhausted' do
+      response = budget_session.send_message('first')
+
+      expect(response.content).to eq('daemon answer')
+      expect(budget_session.stats).to include(input_tokens: 10, output_tokens: 5)
+      expect(budget_session.model_usage).to eq(
+        'test-model' => { input_tokens: 10, output_tokens: 5, requests: 1 }
+      )
+      expect(budget_session.estimated_cost).to be_within(0.000000001).of(0.00011)
+      expect { budget_session.send_message('second') }.to raise_error(
+        described_class::BudgetExceeded, /Budget exceeded/
+      )
+      expect(Legion::LLM::Call::DaemonClient).to have_received(:inference).once
     end
   end
 

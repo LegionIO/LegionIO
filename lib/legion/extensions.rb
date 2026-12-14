@@ -1209,14 +1209,16 @@ module Legion
               require 'open3'
               input = defined?(Legion::JSON) ? Legion::JSON.dump(kwargs) : ::JSON.dump(kwargs)
               args = Shellwords.split(command)
-              # Configured commands with shell operators intentionally retain shell semantics;
-              # ordinary executable-plus-args commands use argv to prevent interpolation.
-              if command.match?(/[|;&<>`$()]/)
+              # Authored shell syntax retains shell expansion; invocation values
+              # remain JSON on stdin and are never interpolated into this command.
+              if command.match?(/[|;&<>`$()~*=]/)
                 stdout, stderr, status = Open3.capture3('/bin/sh', '-c', command, stdin_data: input)
               else
                 stdout, stderr, status = Open3.capture3(*args, stdin_data: input)
               end
               { success: status.success?, stdout: stdout, stderr: stderr, exit_code: status.exitstatus }
+            rescue Errno::ENOENT => e
+              { success: false, stdout: '', stderr: e.message, exit_code: 127 }
             end
           when 'http'
             url = func[:url]

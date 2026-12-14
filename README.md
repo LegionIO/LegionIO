@@ -230,13 +230,27 @@ and local dispatch jobs before closing shared dependencies. Subscription channel
 remain open until their buffered deliveries finish and delivery workers exit.
 Messages still ready at RabbitMQ remain queued for another consumer or restart.
 
-`extensions.shutdown_timeout` bounds each actor drain attempt; `nil` imposes no
-time limit. An expired deadline, failed cancellation, or in-progress broker
-recovery reports an incomplete drain and retains dependencies for a later
-attempt. It never force-closes resources still used by active work. The process
-retries incomplete shutdowns, so a stuck runner can still delay process exit.
-This ordering also applies to timer, poll, one-shot, and loop actors and does
-not change the transport's delivery guarantees.
+`extensions.shutdown_timeout` defaults to 15 seconds; missing or `nil` values
+use that default. Reload drains share a deadline. An expired actor/LLM drain or
+incomplete cancellation leaves the service unready and retains its dependencies
+for another attempt rather than force-closing active work.
+Partially started LLM workers also require cleanup before another startup attempt,
+even if startup failed before the connected flag became true.
+
+Terminal `SIGTERM`/`SIGINT` shutdown also has a process-wide grace deadline.
+An incomplete drain, expired grace period, or second termination signal causes
+an explicitly logged nonzero forced exit, bypassing potentially blocked exit
+hooks. Forced exit is not reported as graceful completion.
+
+RabbitMQ retry handoffs use confirmed durable quorum queues named
+`legion.retry.v2.<source-hash>.<attempt>.<delay-ms>`. Ambiguous confirmations leave
+the original unacknowledged, then requeue it after backoff to release prefetch
+capacity; duplicate delivery remains possible. Refused retry-queue declarations
+dead-letter the original instead of creating an unchanged redelivery loop.
+Retry queues expire after an idle lease of `4 * delay-ms + 60000`; declarations
+renew the lease, and broker cleanup is asynchronous. Grant configure permissions
+for `legion.retry.v2.*` alongside source queue access. Pre-v2 retry queues (names
+without `.v2.`) require operator cleanup after their delayed messages have drained.
 
 Reloads and shutdowns have one lifecycle owner. An incomplete reload restores
 the API control plane while keeping the service unready; it does not pretend
@@ -244,9 +258,10 @@ that cancelled actors are healthy. Intentional API teardown does not request
 process exit. `SIGHUP` requests a process reload. HTTP `POST /api/reload` requires
 authenticated `admin` claims, returns `202`, and begins reload after its response
 completes. Anonymous callers remain denied even when global API authentication
-is disabled. Successful reload restarts Apollo and certificate rotation along
-with their dependencies. Certificate rotation reads `crypt.mtls.enabled`, not
-the legacy `security.mtls.enabled` flag.
+is disabled. Successful reload restores LLM readiness and restarts Apollo,
+audit archival, and certificate rotation with their dependencies. Disabled
+audit archival stays disabled. Certificate rotation reads `crypt.mtls.enabled`,
+not the legacy `security.mtls.enabled` flag.
 
 Daemon startup forks before loading settings and starting service workers.
 Startup keeps the caller's working directory; the daemon changes to `/` only
@@ -295,10 +310,11 @@ use an unconstrained property schema instead of a fabricated string type.
 
 ## Runner outcomes
 
-Extension runners return a Hash. Explicit failure outcomes fail the task;
-exceptions retain their original diagnostics, and nil or scalar returns are
-contract errors. Local execution follows the same outcome contract without
-creating task records or publishing subtasks.
+Framework execution results are Hash envelopes. Raw runner return values,
+including Arrays, scalars, and nil, are preserved under `result`. Explicit
+failure classifications and original exception diagnostics survive through
+ingress and HTTP dispatch. Local execution follows the same outcome contract
+without creating task records or publishing subtasks.
 
 Catalog invocation endpoints return `201` for completed work, `422` for explicit
 failures, `403` for blocked work, `500` for execution exceptions, and `504` for
@@ -311,7 +327,9 @@ CLI and API consumers require `legion-llm >= 0.16.41`. Provider health reads
 instance availability and models from one inventory snapshot; it does not
 invent circuit-breaker state. Chat costs and budget enforcement use configured
 `llm.pricing` rates per million tokens, with the metering owner's
-`llm.metering.unknown_model_price` policy for unlisted models.
+`llm.metering.unknown_model_price` policy for unlisted models. Daemon-backed chat
+charges returned token usage against the actual routed model and checks the
+accumulated cost before allowing the next turn.
 
 Arbitrage and escalation status tools have been removed because their backing
 features no longer exist. Digital-worker consent remains governed by the worker

@@ -59,8 +59,32 @@ RSpec.describe 'Tasks API' do
           nil
         end
 
+        def self.array_result(**)
+          %w[alice bob]
+        end
+
+        def self.scalar_result(**)
+          'operation complete'
+        end
+
         def self.failed_result(**)
           { success: false, error: { message: 'operation denied' } }
+        end
+
+        def self.blocked_result(**)
+          { success: false, status: 'task.blocked', error: { message: 'not allowed' } }
+        end
+
+        def self.exception_result(**)
+          { success: false, status: 'task.exception', error: { message: 'runner exception' } }
+        end
+
+        def self.timeout_result(**)
+          { success: false, status: 'timeout', error: { code: 504, message: 'deadline exceeded' } }
+        end
+
+        def self.numeric_failure(**)
+          { success: false, status: 503, error: { code: 503, message: 'backend unavailable' } }
         end
       end
     end
@@ -76,19 +100,21 @@ RSpec.describe 'Tasks API' do
 
     after { Legion::Ingress.reset_runner_cache! }
 
-    it 'rejects a nil local result through the actual ingress and runner without creating a task' do
-      post '/api/tasks', Legion::JSON.dump(
-        { runner_class: 'Legion::Extensions::LocalOutcome::Runners::Actions', function: 'nil_result',
-          generate_task: true, check_subtask: true }
-      ), 'CONTENT_TYPE' => 'application/json'
+    %i[nil_result array_result scalar_result].each do |function|
+      it "preserves the raw #{function} result through Ingress and Rack" do
+        post '/api/tasks', Legion::JSON.dump(
+          { runner_class: 'Legion::Extensions::LocalOutcome::Runners::Actions', function: function.to_s,
+            generate_task: true, check_subtask: true }
+        ), 'CONTENT_TYPE' => 'application/json'
 
-      expect(last_response.status).to eq(500)
-      expect(Legion::JSON.load(last_response.body)[:error]).to include(
-        code: 'execution_error', message: include('must return a Hash')
-      )
+        expect(last_response.status).to eq(201)
+        result = Legion::JSON.load(last_response.body)[:data]
+        expected = { nil_result: nil, array_result: %w[alice bob], scalar_result: 'operation complete' }.fetch(function)
+        expect(result).to include(success: true, status: 'task.completed', result: expected)
+      end
     end
 
-    it 'preserves an explicit local failure instead of wrapping it as successful' do
+    it 'preserves a failed result without wrapping it as successful' do
       post '/api/tasks', Legion::JSON.dump(
         { runner_class: 'Legion::Extensions::LocalOutcome::Runners::Actions', function: 'failed_result',
           generate_task: true, check_subtask: true }
@@ -98,6 +124,25 @@ RSpec.describe 'Tasks API' do
       result = Legion::JSON.load(last_response.body)[:data]
       expect(result).to include(success: false, status: 'task.failed')
       expect(result[:result][:error][:message]).to eq('operation denied')
+    end
+
+    {
+      blocked_result:   [403, 'task.blocked'],
+      exception_result: [500, 'task.exception'],
+      timeout_result:   [504, 'timeout'],
+      numeric_failure:  [503, 503]
+    }.each do |function, (http_status, status)|
+      it "preserves the #{function} outcome through Ingress and Rack" do
+        post '/api/tasks', Legion::JSON.dump(
+          { runner_class: 'Legion::Extensions::LocalOutcome::Runners::Actions', function: function.to_s,
+            generate_task: true, check_subtask: true }
+        ), 'CONTENT_TYPE' => 'application/json'
+
+        expect(last_response.status).to eq(http_status)
+        result = Legion::JSON.load(last_response.body)[:data]
+        expect(result).to include(success: false, status: status)
+        expect(result[:result][:error][:message]).to be_a(String)
+      end
     end
   end
 

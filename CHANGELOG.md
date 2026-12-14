@@ -7,8 +7,8 @@
 - Preserve subscription metadata on the local delivery path, and avoid retrying a completed invocation after a closed-channel acknowledgement failure.
 - Boot settings and service workers in the final daemon child, before changing its working directory.
 - Separate intentional API shutdown from process-exit signaling; serialize reload/shutdown ownership and restore the control plane after an incomplete reload without advertising readiness.
-- Honor the configured actor drain deadline without force-closing active work; log cancellation failures and continue draining other actors and local dispatch.
-- Shut down Apollo and LLM before reload reinitialization, and stop/restart certificate rotation against the canonical `crypt.mtls.enabled` setting.
+- Bound terminal shutdown with a 15-second default grace deadline and explicit nonzero forced exit on incomplete drain or a second termination signal; reload still retains dependencies while actor or LLM work remains active.
+- Honor incomplete LLM background drains and partial-startup cleanup independently of the connected flag, restore real LLM readiness after reload, and restart Apollo and certificate rotation against the canonical `crypt.mtls.enabled` setting.
 - Pass public-key encrypted subscription payloads through the keyword-only decryption API.
 - Mark required keyword arguments in synthesized tool schemas and leave unknown parameter types unconstrained rather than incorrectly declaring strings.
 - Keep shutdown incomplete while Bunny recovery can replay captured consumers; remove live and recorded registrations before declaring cancellation complete.
@@ -16,24 +16,24 @@
 - Map SAML groups through the existing RBAC claims mapper, including symbol-keyed settings and configured default roles.
 - Replace identity group-fetch polling with a shared in-flight result, preserving stale-cache access and propagating fetch failures.
 - Render CLI intent, help, and scalar results through text output rather than hash-detail formatting.
-- Consume Claude hook session, transcript, and working-directory inputs; honor the current session environment variable, encode project paths correctly, and report successful ingestion counts.
+- Consume Claude hook session, transcript, and working-directory inputs; honor the current session environment variable, encode project paths correctly, report successful ingestion counts, and continue without optional repo tags when Git or the working directory is unavailable.
 - Read Apollo team-memory response envelopes and load the namespaced LLM daemon client.
-- Propagate runner exceptions, explicit failure outcomes, and invalid non-Hash returns instead of fabricating successful completion.
+- Preserve raw runner return values inside Hash execution envelopes while propagating original exception details and explicit failed, blocked, exceptional, timed-out, and numeric HTTP error classifications.
 - Preserve original runner error details through ingress and API dispatch; local execution uses the same outcome contract without creating task records or publishing subtasks.
 - Convert function names to strings for Sequel task preflight lookups.
 - Return truthful catalog invocation statuses for completed, failed, blocked, exceptional, and timed-out work, including explicit numeric error statuses.
 - Use the current conversation, inventory, metering, compression, scheduling, shadow-evaluation, and transport APIs in CLI and API consumers.
 - Report each provider instance's actual availability and model inventory from one snapshot, including partially unavailable providers.
-- Apply configured model pricing to chat cost tracking and budget enforcement instead of load-order-dependent hardcoded rates.
+- Apply configured model pricing to chat cost tracking and budget enforcement, including actual routed-model token usage returned by the daemon adapter.
 - Use authenticated, verified process identity for Teams secret lookup rather than a deleted token cache.
 - Keep digital-worker consent in its existing registry policy instead of invoking a nonexistent cross-domain consent API.
-- Move subscription retry backoff off delivery workers: confirmed durable Bunny handoffs and lifecycle-owned local scheduling preserve retry headers, terminal handling, and captured-channel settlement.
+- Move subscription retry backoff off delivery workers; recover prefetch after ambiguous confirmed handoffs, coordinate local retry settlement with cancellation, dead-letter refused retry-queue declarations, and expire versioned quorum retry queues after an idle lease longer than their delay.
 - Retain failed registration batches and serialize publisher ownership with concurrent loads; suppress unchanged manifests within a lifecycle.
 - Export actual task outcomes and synchronized safety totals without duplicate lifecycle listeners, and clear expired or restarted safety gauges.
-- Drain MCP prewarm and audit workers before shared dependencies close; serialize cluster leader lifecycle and readiness updates without locking thread-confined request state.
+- Drain MCP prewarm and audit workers before shared dependencies close, restart enabled audit archival once per reload, and retain leader heartbeat ownership until stopped workers exit or release late-acquired locks.
 - Preserve literal subprocess arguments for package management, Python discovery, Git directories, and editors while retaining explicitly requested shell commands.
 - Send service and lease-renewal diagnostics through structured logging instead of direct process-stream fallbacks.
-- Read knowledge session notes and transcript hook payloads from the injected CLI input stream without replacing process stdin; wait for piped session text until EOF rather than racing its producer.
+- Read knowledge session notes and transcript hook payloads from the injected CLI input stream without replacing process stdin; accept delayed/chunked producers and stop waiting after one second without new bytes.
 - Preserve an interrupt during chat or plan formatter initialization instead of masking it with a secondary error from an uninitialized output formatter.
 - Enforce shared runner/extension remote-invocation policy and function-level prohibitions for HTTP requests, including locally loaded runners and cold-boot route backfills.
 - Keep standalone CLI startup logging on stderr and preserve inherited JSON output flags for connection commands.

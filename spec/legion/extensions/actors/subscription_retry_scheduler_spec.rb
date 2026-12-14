@@ -59,8 +59,13 @@ class SubscriptionRetryBrokerChannel < Bunny::Channel
     @queues = []
   end
 
-  def queue(name, options = {})
+  def queue_declare(name, options = {})
     @queues << [name, options]
+    Struct.new(:queue).new(name)
+  end
+
+  def queue(name, options = {})
+    queue_declare(name, options)
     Struct.new(:name).new(name)
   end
 
@@ -153,13 +158,14 @@ RSpec.describe Legion::Extensions::Actors::Subscription, 'scheduled retries' do
 
     expect(broker_channel.queues).to eq([
                                           [
-                                            'legion.retry.54294354f28e549801f6ce645d5da10d.1.1000',
+                                            'legion.retry.v2.54294354f28e549801f6ce645d5da10d.1.1000',
                                             {
                                               durable:     true,
                                               auto_delete: false,
                                               arguments:   {
                                                 'x-queue-type':              'quorum',
                                                 'x-message-ttl':             1000,
+                                                'x-expires':                 64_000,
                                                 'x-dead-letter-strategy':    'at-least-once',
                                                 'x-dead-letter-exchange':    '',
                                                 'x-dead-letter-routing-key': 'actors.retry',
@@ -172,7 +178,7 @@ RSpec.describe Legion::Extensions::Actors::Subscription, 'scheduled retries' do
       exchange:          broker_channel.default_exchange,
       payload:           'payload',
       envelope:          {
-        routing_key:      'legion.retry.54294354f28e549801f6ce645d5da10d.1.1000',
+        routing_key:      'legion.retry.v2.54294354f28e549801f6ce645d5da10d.1.1000',
         headers:          { 'x-retry-count' => 1 },
         content_type:     'application/json',
         content_encoding: nil,
@@ -197,6 +203,20 @@ RSpec.describe Legion::Extensions::Actors::Subscription, 'scheduled retries' do
     expect(broker_channel.acknowledged).to be_nil
   end
 
+  it 'dead-letters the original when retry queue declaration is refused' do
+    broker_channel = SubscriptionRetryBrokerChannel.new(exchange)
+    actor.instance_variable_set(:@queue, double('broker queue', channel: broker_channel, name: 'actors.retry'))
+    broker_delivery = double('broker delivery', delivery_tag: 7, channel: broker_channel)
+    allow(actor).to receive(:create_retry_publisher_channel).and_return(broker_channel)
+    refusal = Bunny::AccessRefused.new('retry queue refused', broker_channel, nil)
+    allow(broker_channel).to receive(:queue_declare).and_raise(refusal)
+
+    actor.send(:reject_or_retry, broker_delivery, metadata, 'payload')
+
+    expect(broker_channel.rejected).to eq([7, false])
+    expect(broker_channel.acknowledged).to be_nil
+  end
+
   it 'keeps the original Bunny delivery recoverable when publisher handoff is ambiguous' do
     broker_channel = SubscriptionRetryBrokerChannel.new(exchange)
     broker_queue = double('broker queue', channel: broker_channel, name: 'actors.retry')
@@ -204,7 +224,7 @@ RSpec.describe Legion::Extensions::Actors::Subscription, 'scheduled retries' do
     broker_delivery = double('broker delivery', delivery_tag: 7, channel: broker_channel)
     allow(actor).to receive(:create_retry_publisher_channel).and_return(broker_channel)
     allow(broker_queue).to receive(:acknowledge)
-    allow(broker_channel).to receive(:queue).and_raise(IOError, 'connection lost')
+    allow(broker_channel).to receive(:queue_declare).and_raise(IOError, 'connection lost')
 
     actor.send(:reject_or_retry, broker_delivery, metadata, 'payload')
 
@@ -434,6 +454,62 @@ RSpec.describe Legion::Extensions::Actors::Subscription, 'scheduled retries' do
       consumer&.cancel
       recovery_consumer&.cancel
       replacement&.close
+    end
+
+    it 'settles retry publication before local cancellation requeues ownership' do
+      second_channel = Legion::Transport::InProcess::Channel.new
+      second_queue = Legion::Transport::InProcess::Queue.new(second_channel, queue.name)
+      callback_entered = Concurrent::Event.new
+      callback_release = Concurrent::Event.new
+      publication_entered = Concurrent::Event.new
+      publication_release = Concurrent::Event.new
+      delivered = Queue.new
+      actor.send(:initialize_actor_lifecycle)
+      actor.instance_variable_set(:@queue, queue)
+
+      actor_consumer = queue.subscribe(manual_ack: true) do |info, properties, payload|
+        actor.send(:reject_or_retry, info, properties, payload)
+        callback_entered.set
+        callback_release.wait
+      end
+      actor.instance_variable_set(:@consumer, actor_consumer)
+      second_consumer = second_queue.subscribe(manual_ack: true) do |info, properties, payload|
+        delivered << [payload, properties.headers]
+        second_channel.acknowledge(info.delivery_tag)
+      end
+
+      allow(Legion::Transport::Publisher).to receive(:publish).and_wrap_original do |original, **options|
+        publication_entered.set
+        publication_release.wait
+        original.call(**options)
+      end
+      producer = Thread.new do
+        exchange.publish('payload', routing_key: queue.name, headers: { 'x-retry-count' => 0 })
+      end
+      expect(callback_entered.wait(2)).to be true
+      retry_worker = Thread.new { scheduled_tasks.fetch(0).run }
+      expect(publication_entered.wait(2)).to be true
+
+      actor.cancel
+      expect(actor.await_stopped(deadline: ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) + 0.05)).to be false
+
+      publication_release.set
+      expect(actor.await_stopped(deadline: ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) + 0.05)).to be false
+      callback_release.set
+      expect(actor.await_stopped(deadline: ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) + 2)).to be true
+      expect { producer.value }.not_to raise_error
+      expect { retry_worker.value }.not_to raise_error
+
+      expect(delivered.pop).to eq(['payload', { 'x-retry-count' => 1 }])
+      expect(Legion::Transport::Local.queue_depth(queue.name)).to eq(0)
+    ensure
+      publication_release&.set
+      callback_release&.set
+      retry_worker&.join(2)
+      producer&.join(2)
+      actor_consumer&.cancel
+      second_consumer&.cancel
+      second_channel&.close
     end
   end
 end

@@ -240,6 +240,41 @@ RSpec.describe Legion::Service do
     end
   end
 
+  describe '#setup_audit_archiver' do
+    it 'maintains one worker across repeated setup and leaves none disabled' do
+      archiver = Class.new do
+        class << self
+          attr_accessor :enabled
+
+          def enabled?
+            enabled != false
+          end
+        end
+
+        def run_archival; end
+      end
+      stub_const('Legion::Audit::ArchiverActor', archiver)
+      stub_const('Legion::Audit::ArchiverActor::INTERVAL_SECONDS', 0.01)
+
+      service.setup_audit_archiver
+      first = service.instance_variable_get(:@audit_archiver_thread)
+      expect(first).to be_alive
+
+      expect(service.shutdown_audit_archiver).to be true
+      service.setup_audit_archiver
+      second = service.instance_variable_get(:@audit_archiver_thread)
+      expect(second).to be_alive
+      expect(second).not_to equal(first)
+
+      expect(service.shutdown_audit_archiver).to be true
+      archiver.enabled = false
+      service.setup_audit_archiver
+      expect(service.instance_variable_get(:@audit_archiver_thread)).to be_nil
+    ensure
+      service.shutdown_audit_archiver
+    end
+  end
+
   describe '#setup_network_watchdog' do
     it 'does nothing when watchdog is not enabled' do
       allow(Legion::Settings).to receive(:dig).with(:network, :watchdog, :enabled).and_return(nil)

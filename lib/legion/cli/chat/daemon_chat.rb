@@ -20,7 +20,15 @@ module Legion
       class DaemonChat
         # Minimal response-like object returned from ask.
         # Responds to the same interface Session#send_message reads.
-        Response = Struct.new(:content, :input_tokens, :output_tokens, :model)
+        Response = Struct.new(:content, :input_tokens, :output_tokens, :model) do
+          def tokens
+            { input_tokens: input_tokens.to_i, output_tokens: output_tokens.to_i }
+          end
+
+          def routing
+            { model: model&.id }
+          end
+        end
 
         # Minimal model object responding to .id (used by Session#model_id).
         ModelInfo = Struct.new(:id) do

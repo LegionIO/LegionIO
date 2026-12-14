@@ -78,4 +78,36 @@ RSpec.describe 'Legion::Extensions YAML agent loading' do
       end
     end
   end
+  describe 'script runners' do
+    def script_runner(command)
+      definition = { runner: { functions: [{ name: :run, type: 'script', command: command }] } }
+      Legion::Extensions.send(:generate_yaml_runner, definition)
+    end
+
+    it 'keeps invocation values out of authored shell syntax' do
+      runner = Object.new.extend(script_runner('/bin/cat'))
+
+      result = runner.run(value: '$(touch /tmp/should-not-exist)')
+
+      expect(result[:success]).to be true
+      expect(result[:stdout]).to include('$(touch /tmp/should-not-exist)')
+    end
+
+    it 'preserves authored home expansion and assignments' do
+      runner = Object.new.extend(script_runner(%(FOO=expanded sh -c 'printf "%s:%s" "$FOO" ~')))
+
+      result = runner.run
+
+      expect(result[:success]).to be true
+      expect(result[:stdout]).to include("expanded:#{Dir.home}")
+    end
+
+    it 'returns exit 127 for a missing executable' do
+      runner = Object.new.extend(script_runner('legionio-command-that-does-not-exist'))
+
+      result = runner.run
+
+      expect(result).to include(success: false, exit_code: 127)
+    end
+  end
 end

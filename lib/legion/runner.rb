@@ -2,6 +2,7 @@
 
 require 'English'
 require 'legion/exception'
+require 'legion/runner/outcome'
 require_relative 'runner/log'
 require_relative 'runner/status'
 require_relative 'context'
@@ -10,7 +11,7 @@ require 'legion/transport/messages/check_subtask'
 
 module Legion
   module Runner
-    def self.run(runner_class:, function:, task_id: nil, args: nil, check_subtask: true, generate_task: true, parent_id: nil, master_id: nil, catch_exceptions: false, **opts) # rubocop:disable Layout/LineLength, Metrics/ParameterLists, Metrics/MethodLength, Metrics/PerceivedComplexity
+    def self.run(runner_class:, function:, task_id: nil, args: nil, check_subtask: true, generate_task: true, parent_id: nil, master_id: nil, catch_exceptions: false, **opts) # rubocop:disable Layout/LineLength, Metrics/ParameterLists
       started_at = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
       lex_tag = derive_lex_tag(runner_class)
       rlog = runner_logger(lex_tag)
@@ -45,13 +46,7 @@ module Legion
             runner_class.send(function, **args)
           end
         end
-        raise TypeError, "#{runner_class}##{function} must return a Hash; received #{result.class}" unless result.is_a?(Hash)
-
-        status = if result[:success] == false || %w[task.failed task.exception task.blocked].include?(result[:status])
-                   'task.failed'
-                 else
-                   'task.completed'
-                 end
+        status = Legion::Runner::Outcome.status(result: result)
       rescue Legion::Exception::HandledTask => e
         rlog.debug "[Runner] HandledTask raised in #{runner_class}##{function}: #{e.message}"
         result = { success: false, status: status, error: { class: e.class.name, message: e.message, backtrace: e.backtrace } }

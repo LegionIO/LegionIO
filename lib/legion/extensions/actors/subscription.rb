@@ -270,6 +270,9 @@ module Legion
         private
 
         def cancel_consumer_and_stop_pools
+          # Local cancellation requeues unacked tags. A running retry must finish
+          # publishing and settling before that ownership can be transferred.
+          await_subscription_retries(deadline: nil)
           @consumer_cancelled = cancel_consumer
         rescue StandardError => e
           handle_exception(e, level: :error, operation: :subscription_cancel)
@@ -423,17 +426,29 @@ module Legion
                 )
               end
             rescue StandardError => e
-              log.warn "[Subscription] retry handoff ambiguous, retaining delivery: #{e.message}"
+              handle_exception(e, level: :warn, operation: :subscription_retry_handoff)
               :ambiguous
             end
-            if handoff == :published
+            case handoff
+            when :published
               settle_retry_delivery(
                 queue: retry_queue, channel: retry_channel, delivery_tag: retry_tag, published: true
               )
-            elsif handoff == :rejected
+            when :rejected
               requeue_retry_delivery(
                 queue: retry_queue, channel: retry_channel, delivery_tag: retry_tag
               )
+            when :unavailable
+              settle_retry_delivery(
+                queue: retry_queue, channel: retry_channel, delivery_tag: retry_tag, published: false
+              )
+            else
+              # Confirmation ambiguity must never ack the original. Release its
+              # prefetch slot after backoff; an accepted-but-unconfirmed copy can
+              # also arrive, as required by at-least-once delivery.
+              schedule_subscription_retry(delay: delay) do
+                requeue_retry_delivery(queue: retry_queue, channel: retry_channel, delivery_tag: retry_tag)
+              end
             end
             return
           end
@@ -471,10 +486,7 @@ module Legion
         def with_retry_publisher
           @retry_publisher_mutex ||= Mutex.new
           @retry_publisher_mutex.synchronize do
-            if @retry_publish_channel.nil? ||
-               (@retry_publish_channel.respond_to?(:open?) && !@retry_publish_channel.open?)
-              @retry_publish_channel = create_retry_publisher_channel
-            end
+            @retry_publish_channel = create_retry_publisher_channel unless Legion::Transport::Publisher.channel_usable?(channel: @retry_publish_channel)
             yield @retry_publish_channel
           end
         end
@@ -487,31 +499,36 @@ module Legion
         end
 
         def republish_to_retry_queue(metadata, payload, new_count, delay:, queue:)
+          declared = false
           channel = @retry_publish_channel
           delay_ms = [(delay.to_f * 1000).ceil, 1].max
           source_id = Digest::SHA256.hexdigest(queue.name.to_s)[0, 32]
-          retry_name = "legion.retry.#{source_id}.#{new_count}.#{delay_ms}"
-          # Quorum at-least-once DLX retains the handoff after the source ack.
-          retry_queue = channel.queue(
+          retry_name = "legion.retry.v2.#{source_id}.#{new_count}.#{delay_ms}"
+          # Redeclare on every handoff: publishing does not renew RabbitMQ's
+          # unused-queue expiry, and Bunny's queue cache skips declarations.
+          # The idle lease must outlive the queued message's entire delay.
+          channel.queue_declare(
             retry_name,
             durable:     true,
             auto_delete: false,
             arguments:   {
               'x-queue-type':              'quorum',
               'x-message-ttl':             delay_ms,
+              'x-expires':                 (delay_ms * 4) + 60_000,
               'x-dead-letter-strategy':    'at-least-once',
               'x-dead-letter-exchange':    '',
               'x-dead-letter-routing-key': queue.name,
               'x-overflow':                'reject-publish'
             }
           )
+          declared = true
           headers = (metadata&.headers || {}).dup
           headers[RetryPolicy::RETRY_COUNT_HEADER] = new_count
           result = Legion::Transport::Publisher.publish(
             exchange:          channel.default_exchange,
             payload:           payload,
             envelope:          {
-              routing_key:      retry_queue.name,
+              routing_key:      retry_name,
               headers:          headers,
               content_type:     metadata&.content_type,
               content_encoding: metadata&.content_encoding,
@@ -523,10 +540,21 @@ module Legion
           status = retry_publish_result_status(result)
           log.warn "[Subscription] retry publish returned #{result[:status]}" unless status == :published
           status
+        rescue Bunny::ChannelLevelException => e
+          status = if declared
+                     retry_handoff_ambiguous?(error: e, channel: channel) ? :ambiguous : :rejected
+                   else
+                     :unavailable
+                   end
+          handle_exception(e, level: :warn, operation: :subscription_retry_publish, status: status)
+          status
         rescue StandardError => e
-          status = retry_handoff_ambiguous?(error: e, channel: channel) ? :ambiguous : :rejected
-          action = status == :ambiguous ? 'retaining original delivery' : 'requeueing original delivery'
-          log.warn "[Subscription] republish failed (#{status}), #{action}: #{e.message}"
+          status = if retry_handoff_ambiguous?(error: e, channel: channel)
+                     :ambiguous
+                   else
+                     :rejected
+                   end
+          handle_exception(e, level: :warn, operation: :subscription_retry_publish, status: status)
           status
         end
 
@@ -545,8 +573,8 @@ module Legion
 
           connector = Legion::Transport::CONNECTOR
           names = %i[
-            ChannelAlreadyClosed ConnectionAlreadyClosed ConnectionClosedError NetworkFailure
-            TCPConnectionFailed ConnectionError ForcedConnectionCloseError
+            ChannelAlreadyClosed ConnectionAlreadyClosed ChannelError ConnectionClosedError NetworkFailure
+            TCPConnectionFailed ConnectionError ForcedConnectionCloseError ForcedChannelCloseError
           ]
           return true if names.any? do |name|
             connector.const_defined?(name, false) && error.is_a?(connector.const_get(name, false))
