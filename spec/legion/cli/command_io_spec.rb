@@ -3,6 +3,8 @@
 require 'spec_helper'
 require 'legion/cli'
 require 'legion/cli/interactive'
+require 'legion/cli/chat_command'
+require 'legion/cli/plan_command'
 require 'legion/cli/chat/memory_store'
 require 'stringio'
 require 'tmpdir'
@@ -49,6 +51,18 @@ RSpec.describe Legion::CLI::Command do
 
     expect(stream.string).to be_empty
     expect(errors.string).to include('unknown-io-test-command')
+  end
+
+  [Legion::CLI::Chat, Legion::CLI::Plan].each do |command_class|
+    it "preserves an interrupt during #{command_class.name} formatter initialization" do
+      stream = StringIO.new
+      command = command_class.new([], {}, output: stream)
+      interruption = Interrupt.new('terminal interrupted')
+      allow(stream).to receive(:tty?).and_raise(interruption)
+
+      expect { command.interactive }.to raise_error(Interrupt) { |error| expect(error).to equal(interruption) }
+      expect(stream.string).to be_empty
+    end
   end
 
   it 'reads nested command confirmations without sharing process input or prompt output' do

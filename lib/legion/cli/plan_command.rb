@@ -21,25 +21,27 @@ module Legion
       desc 'interactive', 'Start plan mode (read-only exploration)'
       def interactive
         out = formatter
-        setup_connection
+        begin
+          setup_connection
 
-        chat_obj = create_plan_chat
-        system_prompt = build_plan_prompt
+          chat_obj = create_plan_chat
+          system_prompt = build_plan_prompt
 
-        require 'legion/cli/chat/session'
-        @session = Chat::Session.new(chat: chat_obj, system_prompt: system_prompt)
+          require 'legion/cli/chat/session'
+          @session = Chat::Session.new(chat: chat_obj, system_prompt: system_prompt)
 
-        out.header("Legion Plan Mode (#{@session.model_id})")
-        cli_output.puts out.dim('  Read-only exploration. No file writes or shell commands.')
-        cli_output.puts out.dim('  Type /save to save plan, /quit to exit')
-        cli_output.puts
+          out.header("Legion Plan Mode (#{@session.model_id})")
+          cli_output.puts out.dim('  Read-only exploration. No file writes or shell commands.')
+          cli_output.puts out.dim('  Type /save to save plan, /quit to exit')
+          cli_output.puts
 
-        plan_repl(out)
-      rescue Interrupt
-        cli_output.puts
-        cli_output.puts out.dim('Interrupted.')
-      ensure
-        Connection.shutdown
+          plan_repl(out)
+        rescue Interrupt
+          cli_output.puts
+          cli_output.puts out.dim('Interrupted.')
+        ensure
+          Connection.shutdown
+        end
       end
       default_task :interactive
 

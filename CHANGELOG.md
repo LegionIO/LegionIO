@@ -34,6 +34,7 @@
 - Preserve literal subprocess arguments for package management, Python discovery, Git directories, and editors while retaining explicitly requested shell commands.
 - Send service and lease-renewal diagnostics through structured logging instead of direct process-stream fallbacks.
 - Read knowledge session notes and transcript hook payloads from the injected CLI input stream without replacing process stdin; wait for piped session text until EOF rather than racing its producer.
+- Preserve an interrupt during chat or plan formatter initialization instead of masking it with a secondary error from an uninitialized output formatter.
 - Enforce shared runner/extension remote-invocation policy and function-level prohibitions for HTTP requests, including locally loaded runners and cold-boot route backfills.
 
 ### Added
