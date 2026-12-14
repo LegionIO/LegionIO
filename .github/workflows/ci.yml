@@ -11,13 +11,13 @@ jobs:
     uses: LegionIO/.github/.github/workflows/ci.yml@main
     with:
       needs-rabbitmq: true
-      companion-gems: '{"legion-settings":{"repository":"LegionIO/legion-settings","ref":"0ff785b4b291b91eb4b890c064af72bb73bfdeb5"}}'
+      companion-gems: '{"legion-settings":{"repository":"LegionIO/legion-settings","ref":"0ff785b4b291b91eb4b890c064af72bb73bfdeb5"},"lex-llm-openai":{"repository":"LegionIO/lex-llm-openai","ref":"943f1fd53ab114855a609e1ca6d24da8afbe82cd"}}'
 
   security:
     uses: LegionIO/.github/.github/workflows/security-scan.yml@main
     with:
       brakeman-enabled: false
-      companion-gems: '{"legion-settings":{"repository":"LegionIO/legion-settings","ref":"0ff785b4b291b91eb4b890c064af72bb73bfdeb5"}}'
+      companion-gems: '{"legion-settings":{"repository":"LegionIO/legion-settings","ref":"0ff785b4b291b91eb4b890c064af72bb73bfdeb5"},"lex-llm-openai":{"repository":"LegionIO/lex-llm-openai","ref":"943f1fd53ab114855a609e1ca6d24da8afbe82cd"}}'
 
   version-changelog:
     uses: LegionIO/.github/.github/workflows/version-changelog.yml@main

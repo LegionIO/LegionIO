@@ -25,6 +25,9 @@ module Legion
       desc 'chat [SUBCOMMAND]', 'Text-based AI conversation'
       subcommand 'chat', Legion::CLI::Chat
 
+      desc 'connect PROVIDER', 'Connect external accounts via OAuth2'
+      subcommand 'connect', Legion::CLI::ConnectCommand
+
       desc 'commit', 'Generate AI commit message from staged changes'
       subcommand 'commit', Legion::CLI::Commit
 

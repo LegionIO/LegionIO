@@ -11,6 +11,9 @@ ENV['RUBY_GC_MALLOC_LIMIT_MAX']          ||= '128000000'
 
 $LOAD_PATH.unshift(File.expand_path('../lib', __dir__))
 
+require 'legion/logging'
+Legion::Logging.log.reopen($stderr)
+
 # Bare `legion` (no args, interactive terminal) launches the TTY shell
 # Bare `legion` (piped stdin) goes to headless chat prompt
 # `legion <subcommand>` routes to the Interactive CLI (dev-workflow commands)

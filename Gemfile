@@ -43,9 +43,18 @@ if File.exist?(File.expand_path('../extensions-identity/lex-identity-system', __
   gem 'lex-identity-system', path: '../extensions-identity/lex-identity-system'
 end
 
-%w[anthropic azure-foundry bedrock gemini mlx ollama openai vertex vllm].each do |provider|
+%w[anthropic azure-foundry bedrock gemini mlx ollama vertex vllm].each do |provider|
   provider_path = "../extensions-ai/lex-llm-#{provider}"
   gem "lex-llm-#{provider}", path: provider_path if File.exist?(File.expand_path(provider_path, __dir__))
+end
+
+openai_path = %w[.ci-dependencies/lex-llm-openai ../extensions-ai/lex-llm-openai].find do |path|
+  File.directory?(File.expand_path(path, __dir__))
+end
+if openai_path
+  gem 'lex-llm-openai', path: openai_path
+else
+  gem 'lex-llm-openai', '>= 0.6.7', group: :test
 end
 
 group :test do

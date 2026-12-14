@@ -36,11 +36,13 @@
 - Read knowledge session notes and transcript hook payloads from the injected CLI input stream without replacing process stdin; wait for piped session text until EOF rather than racing its producer.
 - Preserve an interrupt during chat or plan formatter initialization instead of masking it with a secondary error from an uninitialized output formatter.
 - Enforce shared runner/extension remote-invocation policy and function-level prohibitions for HTTP requests, including locally loaded runners and cold-boot route backfills.
+- Keep standalone CLI startup logging on stderr and preserve inherited JSON output flags for connection commands.
 
 ### Added
 - Publish function-level tool trigger provenance in generated tool classes, registry metadata, and API catalog responses, with legacy trigger words derived from the scoped sources.
 - Permit authenticated administrators to request HTTP reloads, deferring teardown until the response completes; anonymous callers and non-administrators remain denied.
 - Accept request-local `input:`, `output:`, and `error_output:` streams when embedding CLI commands, including nested dispatch, prompts, formatters, and Thor diagnostics.
+- Add instance-scoped native ChatGPT browser/device login, cached credential status, and local disconnect through the OpenAI provider's Auth facade in both CLI entrypoints, with sanitized output and explicit failure exits.
 
 ### Removed
 - Remove obsolete arbitrage and escalation chat tools whose backing LLM features no longer exist.

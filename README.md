@@ -143,11 +143,37 @@ Legion::CLI::Main.start(
 
 Stream configuration follows nested commands; omitting it preserves normal terminal behavior.
 Configured loggers, protocol servers, and external programs retain their own IO.
+Standalone launchers send startup logging to stderr so JSON command output stays
+parseable; daemon startup can subsequently configure its normal logging destination.
 
 Extension HTTP invocation uses subscription admission's policy precedence: per-runner
 settings, extension settings, an explicit runner declaration, an extension declaration,
 then default allow. A function's `remote_invocable: false` remains an unconditional
 deny. `mcp_exposed` controls MCP discovery, not REST access.
+
+### Native ChatGPT connections
+
+Requires the native Auth facade from `lex-llm-openai >= 0.6.7`; that provider release
+must be published before this integration ships.
+
+```bash
+legion connect chatgpt --instance personal
+legion connect chatgpt --instance personal --device
+legion connect status --provider chatgpt --instance personal
+legion connect disconnect chatgpt --instance personal
+```
+
+The instance name is required. Login displays a browser authorization URL or device
+instructions; it does not launch a browser or import Codex/OMP credentials.
+Credentials belong to **the host and OS account running the command**. Run device
+login on the credential-owning headless host; a local login does not authenticate a
+remote daemon account.
+
+Status reports cached credentials only, without refreshing tokens or checking live
+model readiness. Missing credentials and required reauthentication return a nonzero
+exit status. Disconnect removes only the selected instance's local login and cancels
+pending local logins; it does not revoke external sessions. An already-missing login
+is reported as missing rather than a successful disconnect.
 
 ## Verify the claims yourself
 
