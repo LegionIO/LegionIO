@@ -5,6 +5,7 @@
 - Stop subscription intake and drain buffered delivery callbacks before closing actor channels. Delivery callbacks no longer cancel their own consumer.
 - Wait for active timer, poll, one-shot, loop, and local dispatch work before shutdown or reload closes shared dependencies; retain actor resources when a bounded drain is incomplete.
 - Preserve subscription metadata on the local delivery path, and avoid retrying a completed invocation after a closed-channel acknowledgement failure.
+- Defer subscription startup during RabbitMQ flow-control alarms and re-arm consumers after unblocking, retaining shutdown ownership and preventing cancelled actors from restarting.
 - Boot settings and service workers in the final daemon child, before changing its working directory.
 - Separate intentional API shutdown from process-exit signaling; serialize reload/shutdown ownership and restore the control plane after an incomplete reload without advertising readiness.
 - Bound terminal shutdown with a 15-second default grace deadline and explicit nonzero forced exit on incomplete drain or a second termination signal; reload still retains dependencies while actor or LLM work remains active.

@@ -242,6 +242,13 @@ An incomplete drain, expired grace period, or second termination signal causes
 an explicitly logged nonzero forced exit, bypassing potentially blocked exit
 hooks. Forced exit is not reported as graceful completion.
 
+Subscriptions defer initialization, preparation, and activation while their
+RabbitMQ session reports `connection.blocked`. Scheduled recovery checks the
+session's existing alarm state and registers consumers after unblocking; it does
+not replace transport callbacks. Deferred actors remain owned by shutdown, and
+cancelled actors cannot restart when the alarm clears. This actor recovery does
+not change transport-wide channel-open timeouts or DLX provisioning.
+
 RabbitMQ retry handoffs use confirmed durable quorum queues named
 `legion.retry.v2.<source-hash>.<attempt>.<delay-ms>`. Ambiguous confirmations leave
 the original unacknowledged, then requeue it after backoff to release prefetch

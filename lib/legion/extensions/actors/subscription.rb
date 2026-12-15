@@ -4,6 +4,7 @@ require_relative 'base'
 require_relative 'dsl'
 require_relative 'retry_policy'
 require_relative 'subscription_retries'
+require_relative 'subscription_recovery'
 require 'date'
 require 'digest'
 require 'securerandom'
@@ -18,6 +19,7 @@ module Legion
         include Concurrent::Async
         include Legion::Extensions::Actors::Base
         include Legion::Extensions::Actors::SubscriptionRetries
+        include Legion::Extensions::Actors::SubscriptionRecovery
         include Legion::Extensions::Helpers::Transport
 
         define_dsl_accessor :consumers, default: 1
@@ -27,6 +29,8 @@ module Legion
         define_dsl_accessor :prefetch, default: 2
         define_dsl_accessor :routing_key_hint, default: nil
 
+        QUEUE_CREATION_MUTEX = Mutex.new
+
         def self.pattern(routing_key = nil)
           return routing_key_hint unless routing_key
 
@@ -35,22 +39,40 @@ module Legion
 
         def initialize(**_options)
           super()
-          @queue = queue.new
-          @queue.channel.prefetch(prefetch) if defined? prefetch
+          initialize_subscription_queue
         rescue StandardError => e
           handle_exception(e, level: :fatal)
         end
 
         def create_queue
-          queues.const_set(actor_const, Class.new(Legion::Transport::Queue))
+          subscription_startup_checkpoint
+          queue_class = QUEUE_CREATION_MUTEX.synchronize do
+            if queues.const_defined?(actor_const, false)
+              queues.const_get(actor_const, false)
+            else
+              queues.const_set(actor_const, Class.new(Legion::Transport::Queue)).tap do |klass|
+                klass.instance_variable_set(:@legion_binding_pending, true)
+              end
+            end
+          end
+          return unless queue_class.instance_variable_get(:@legion_binding_pending)
+
           exchange_object = default_exchange.new
-          queue_object = Kernel.const_get(queue_string).new
+          subscription_startup_checkpoint
+          queue_object = queue_class.new
+          subscription_startup_checkpoint
 
           queue_object.bind(exchange_object, routing_key: "#{amqp_prefix}.runners.#{runner_name}.#")
+          queue_class.instance_variable_set(:@legion_binding_pending, false)
         end
 
         def queue
-          create_queue unless queues.const_defined?(actor_const, false)
+          if queues.const_defined?(actor_const, false)
+            queue_class = queues.const_get(actor_const, false)
+            return queue_class unless queue_class.instance_variable_get(:@legion_binding_pending)
+          end
+
+          create_queue
           queues.const_get(actor_const, false)
         end
 
@@ -106,47 +128,59 @@ module Legion
           initialize_actor_lifecycle
           return self if Legion::Transport::Connection.lite_mode?
 
-          @dedicated_channel = create_dedicated_channel
-          @delivery_pool = @dedicated_channel.work_pool
-          @queue = queue.new
-          reassign_queue_channel(@queue, @dedicated_channel)
-          @dedicated_channel.prefetch(prefetch) if defined? prefetch
-          consumer_tag = "#{Legion::Settings[:client][:name]}_#{lex_name}_#{runner_name}_#{SecureRandom.uuid}"
-          @consumer = Bunny::Consumer.new(@queue.channel, @queue, consumer_tag, false, false)
-          @consumer.on_delivery do |delivery_info, metadata, payload|
-            with_actor_execution(delivery: true) do
-              fn = nil
-              message = process_message(payload, metadata, delivery_info)
-              fn = find_function(message)
-              log.debug "[Subscription] message received: #{lex_name}/#{fn}" if defined?(log)
+          with_subscription_startup(stage: :prepare) do
+            next if @subscription_prepared
 
-              affinity_result = check_region_affinity(message)
-              if affinity_result == :reject
-                log.warn '[Subscription] nack: region affinity mismatch'
-                @queue.reject(delivery_info.delivery_tag) if manual_ack
-                next
-              end
-
-              record_cross_region_metric(message) if affinity_result == :remote
-
-              if use_runner?
-                dispatch_runner(message, runner_class, fn, check_subtask?, generate_task?)
-              else
-                runner_class.send(fn, **message)
-              end
-              @queue.acknowledge(delivery_info.delivery_tag) if manual_ack
-            rescue UnrecoverableMessageError => e
-              handle_exception(e, lex: lex_name, fn: fn, routing_key: delivery_info.routing_key)
-              log.warn "[Subscription] dead-lettering unrecoverable message for #{lex_name}/#{fn}: #{e.message}"
-              @queue.reject(delivery_info.delivery_tag, requeue: false) if manual_ack
-            rescue Legion::Transport::CONNECTOR::ChannelAlreadyClosed => e
-              handle_exception(e, level: :error, operation: :subscription_settlement)
-            rescue StandardError => e
-              handle_exception(e, lex: lex_name, fn: fn, routing_key: delivery_info.routing_key)
-              reject_or_retry(delivery_info, metadata, payload) if manual_ack
+            subscription_startup_checkpoint
+            if !@dedicated_channel || !@dedicated_channel.open?
+              previous_channel = @dedicated_channel
+              @dedicated_channel = create_dedicated_channel
+              previous_channel.close if previous_channel && previous_channel != @dedicated_channel && previous_channel.open?
             end
+            @delivery_pool = @dedicated_channel.work_pool
+            subscription_startup_checkpoint
+            @queue ||= queue.new
+            reassign_queue_channel(@queue, @dedicated_channel)
+            subscription_startup_checkpoint
+            @dedicated_channel.prefetch(prefetch) if defined? prefetch
+            consumer_tag = "#{Legion::Settings[:client][:name]}_#{lex_name}_#{runner_name}_#{SecureRandom.uuid}"
+            @consumer = Bunny::Consumer.new(@queue.channel, @queue, consumer_tag, false, false)
+            @consumer.on_delivery do |delivery_info, metadata, payload|
+              with_actor_execution(delivery: true) do
+                fn = nil
+                message = process_message(payload, metadata, delivery_info)
+                fn = find_function(message)
+                log.debug "[Subscription] message received: #{lex_name}/#{fn}" if defined?(log)
+
+                affinity_result = check_region_affinity(message)
+                if affinity_result == :reject
+                  log.warn '[Subscription] nack: region affinity mismatch'
+                  @queue.reject(delivery_info.delivery_tag) if manual_ack
+                  next
+                end
+
+                record_cross_region_metric(message) if affinity_result == :remote
+
+                if use_runner?
+                  dispatch_runner(message, runner_class, fn, check_subtask?, generate_task?)
+                else
+                  runner_class.send(fn, **message)
+                end
+                @queue.acknowledge(delivery_info.delivery_tag) if manual_ack
+              rescue UnrecoverableMessageError => e
+                handle_exception(e, lex: lex_name, fn: fn, routing_key: delivery_info.routing_key)
+                log.warn "[Subscription] dead-lettering unrecoverable message for #{lex_name}/#{fn}: #{e.message}"
+                @queue.reject(delivery_info.delivery_tag, requeue: false) if manual_ack
+              rescue Legion::Transport::CONNECTOR::ChannelAlreadyClosed => e
+                handle_exception(e, level: :error, operation: :subscription_settlement)
+              rescue StandardError => e
+                handle_exception(e, lex: lex_name, fn: fn, routing_key: delivery_info.routing_key)
+                reject_or_retry(delivery_info, metadata, payload) if manual_ack
+              end
+            end
+            @subscription_prepared = true
+            log.info "[Subscription] prepared: #{lex_name}/#{runner_name}"
           end
-          log.info "[Subscription] prepared: #{lex_name}/#{runner_name}"
         rescue StandardError => e
           handle_exception(e, level: :fatal)
         end
@@ -154,25 +188,46 @@ module Legion
         def activate
           return subscribe if Legion::Transport::Connection.lite_mode?
 
-          unless @consumer
-            log.warn "[Subscription] skipping activate for #{lex_name}/#{runner_name}: no consumer (prepare failed?)"
-            return
-          end
+          with_subscription_startup(stage: :activate) do
+            next if @subscription_activated
 
-          if @queue.channel.open?
-            @queue.subscribe_with(@consumer)
-          else
-            log.warn "[Subscription] channel closed before activate for #{lex_name}/#{runner_name}, re-preparing"
-            prepare
-            if @consumer && @queue.channel.open?
+            if !@consumer && @subscription_setup_deferred
+              prepare
+              throw :subscription_startup_deferred, :blocked if @subscription_setup_deferred
+            end
+
+            unless @consumer
+              log.warn "[Subscription] skipping activate for #{lex_name}/#{runner_name}: no consumer (prepare failed?)"
+              next
+            end
+
+            subscription_startup_checkpoint
+            if @subscription_activation_uncertain
+              raise IOError, 'previous subscription activation could not be cancelled' unless cancel_consumer
+
+              @subscription_activation_uncertain = false
+              subscription_startup_checkpoint
+            end
+            if @queue.channel.open?
               @queue.subscribe_with(@consumer)
             else
-              log.error "[Subscription] re-prepare failed for #{lex_name}/#{runner_name}, skipping activate"
-              return
+              log.warn "[Subscription] channel closed before activate for #{lex_name}/#{runner_name}, re-preparing"
+              @subscription_prepared = false
+              @consumer = nil
+              prepare
+              if @subscription_setup_deferred
+                throw :subscription_startup_deferred, :blocked
+              elsif @consumer && @queue.channel.open?
+                @queue.subscribe_with(@consumer)
+              else
+                log.error "[Subscription] re-prepare failed for #{lex_name}/#{runner_name}, skipping activate"
+                next
+              end
             end
-          end
 
-          log.info "[Subscription] activated: #{lex_name}/#{runner_name} (consumer registered)"
+            @subscription_activated = true
+            log.info "[Subscription] activated: #{lex_name}/#{runner_name} (consumer registered)"
+          end
         end
 
         def include_metadata_in_message?
@@ -273,7 +328,7 @@ module Legion
           # Local cancellation requeues unacked tags. A running retry must finish
           # publishing and settling before that ownership can be transferred.
           await_subscription_retries(deadline: nil)
-          @consumer_cancelled = cancel_consumer
+          subscription_startup_mutex.synchronize { @consumer_cancelled = cancel_consumer }
         rescue StandardError => e
           handle_exception(e, level: :error, operation: :subscription_cancel)
           @cancel_error = e
