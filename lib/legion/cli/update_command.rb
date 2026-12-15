@@ -1,14 +1,14 @@
 # frozen_string_literal: true
 
-require 'English'
-require 'thor'
+require 'open3'
+require 'legion/cli/command'
 require 'rbconfig'
 require 'rubygems/uninstaller'
 require 'legion/extensions/gem_source'
 
 module Legion
   module CLI
-    class Update < Thor
+    class Update < Legion::CLI::Command
       namespace 'update'
 
       def self.exit_on_failure?
@@ -52,13 +52,6 @@ module Legion
       end
 
       no_commands do
-        def formatter
-          @formatter ||= Output::Formatter.new(
-            json:  options[:json],
-            color: !options[:no_color]
-          )
-        end
-
         private
 
         def discover_legion_gems
@@ -102,8 +95,8 @@ module Legion
         end
 
         def fetch_outdated(gem_bin, gem_names)
-          output = `#{gem_bin} outdated 2>&1`
-          return {} unless $CHILD_STATUS.success?
+          output, status = Open3.capture2e(gem_bin, 'outdated')
+          return {} unless status.success?
 
           parse_outdated(output, gem_names)
         end
@@ -121,8 +114,8 @@ module Legion
         def install_outdated(gem_bin, pending, results)
           names = pending.map { |r| r[:name] }
           source_args = Legion::Extensions::GemSource.source_args_for_cli
-          `#{gem_bin} install #{names.join(' ')} --no-document #{source_args} 2>&1`
-          success = $CHILD_STATUS.success?
+          _, status = Open3.capture2e(gem_bin, 'install', *names, '--no-document', *source_args)
+          success = status.success?
           pending_set = names.to_set
           results.each do |r|
             r[:status] = if pending_set.include?(r[:name])
@@ -142,10 +135,10 @@ module Legion
             name = r[:name]
             case r[:status]
             when 'available'
-              puts "  #{name}: #{r[:from]} -> #{r[:to]}"
+              cli_output.puts "  #{name}: #{r[:from]} -> #{r[:to]}"
               updated << name
             when 'current'
-              puts "  #{name}: #{r[:from] || before[name] || '?'} (already latest)"
+              cli_output.puts "  #{name}: #{r[:from] || before[name] || '?'} (already latest)"
             when 'installed'
               old_v = before[name]
               new_v = after[name]
@@ -166,7 +159,7 @@ module Legion
           if updated.any?
             out.success("Updated #{updated.size} gem(s)")
           else
-            puts 'All gems are up to date'
+            cli_output.puts 'All gems are up to date'
           end
           out.error("#{failed.size} gem(s) failed to update") if failed.any?
 
@@ -202,7 +195,7 @@ module Legion
           if cleaned.positive?
             out.success("Cleaned #{cleaned} old gem version(s)")
           else
-            puts 'No old gem versions to clean'
+            cli_output.puts 'No old gem versions to clean'
           end
         end
 
@@ -212,9 +205,9 @@ module Legion
           return if missing.empty?
 
           out.spacer
-          puts "  #{missing.size} new extension(s) recommended based on your environment:"
-          missing.each { |name| puts "    gem install #{name}" }
-          puts "  Run 'legionio detect --install' to install them"
+          cli_output.puts "  #{missing.size} new extension(s) recommended based on your environment:"
+          missing.each { |name| cli_output.puts "    gem install #{name}" }
+          cli_output.puts "  Run 'legionio detect --install' to install them"
         rescue LoadError => e
           Legion::Logging.debug("UpdateCommand#suggest_detect lex-detect not available: #{e.message}") if defined?(Legion::Logging)
           nil

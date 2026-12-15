@@ -2,33 +2,7 @@
 
 require_relative 'api_spec_helper'
 require 'legion/api/token'
-
-# Stub Legion::Rbac::EntraClaimsMapper if legion-rbac is not installed
-unless defined?(Legion::Rbac::EntraClaimsMapper)
-  module Legion
-    module Rbac
-      module EntraClaimsMapper
-        DEFAULT_ROLE_MAP = {
-          'Legion.Admin'      => 'admin',
-          'Legion.Supervisor' => 'supervisor',
-          'Legion.Worker'     => 'worker',
-          'Legion.Observer'   => 'governance-observer'
-        }.freeze
-
-        module_function
-
-        def map_claims(entra_claims, role_map: DEFAULT_ROLE_MAP, group_map: {}, default_role: 'worker') # rubocop:disable Lint/UnusedMethodArgument
-          roles = []
-          Array(entra_claims[:roles]).each do |r|
-            roles << role_map[r] if role_map[r]
-          end
-          roles << default_role if roles.empty?
-          { sub: entra_claims[:oid], name: entra_claims[:name], roles: roles, team: entra_claims[:tid], scope: 'human' }
-        end
-      end
-    end
-  end
-end
+require 'legion/rbac/entra_claims_mapper'
 
 RSpec.describe 'Human Auth Flow' do
   include Rack::Test::Methods
@@ -39,6 +13,7 @@ RSpec.describe 'Human Auth Flow' do
 
   before(:all) { ApiSpecSetup.configure_settings }
 
+  let(:signing_key) { OpenSSL::PKey::RSA.generate(2048) }
   let(:entra_settings) do
     {
       tenant_id:     'tenant-1',
@@ -52,8 +27,15 @@ RSpec.describe 'Human Auth Flow' do
   end
 
   before do
-    allow(Legion::Settings).to receive(:[]).and_call_original
-    allow(Legion::Settings).to receive(:[]).with(:rbac).and_return({ entra: entra_settings })
+    allow(Legion::API::Routes::AuthHuman).to receive(:resolve_entra_settings).and_return(entra_settings)
+  end
+
+  def signed_token_for(token_audience)
+    ::JWT.encode(
+      { oid: 'user-oid', name: 'Jane Doe', tid: 'tenant-1', roles: ['Legion.Supervisor'], groups: [],
+        iss: 'https://login.microsoftonline.com/tenant-1/v2.0', aud: token_audience, exp: Time.now.to_i + 300 },
+      signing_key, 'RS256', { kid: 'human-spec-key' }
+    )
   end
 
   describe 'GET /api/auth/authorize' do
@@ -72,16 +54,13 @@ RSpec.describe 'Human Auth Flow' do
   end
 
   describe 'GET /api/auth/callback' do
-    let(:id_token_claims) do
-      { oid: 'user-oid', name: 'Jane Doe', tid: 'tenant-1',
-        roles: ['Legion.Supervisor'], groups: [] }
-    end
-
     before do
       allow(Legion::Crypt::JWT).to receive(:verify).and_return({ nonce: 'x', purpose: 'oauth_state' })
       allow(Legion::API::Routes::AuthHuman).to receive(:exchange_code)
-        .and_return({ id_token: 'entra-id-token', access_token: 'entra-at' })
-      allow(Legion::Crypt::JWT).to receive(:verify_with_jwks).and_return(id_token_claims)
+        .and_return({ id_token: signed_token_for(entra_settings[:client_id]), access_token: 'entra-at' })
+      allow(Legion::Crypt::JwksClient).to receive(:find_key)
+        .with('https://login.microsoftonline.com/tenant-1/discovery/v2.0/keys', 'human-spec-key')
+        .and_return(signing_key.public_key)
       allow(Legion::API::Token).to receive(:issue_human_token).and_return('legion-human-jwt')
     end
 
@@ -118,6 +97,34 @@ RSpec.describe 'Human Auth Flow' do
           'HTTP_ACCEPT' => 'text/html'
       expect(last_response.status).to eq(302)
       expect(last_response.headers['Location']).to include('access_token=legion-human-jwt')
+    end
+
+    context 'with a token for another receiving application' do
+      before do
+        allow(Legion::API::Routes::AuthHuman).to receive(:exchange_code)
+          .and_return({ id_token: signed_token_for('other-human-api'), access_token: 'entra-at' })
+      end
+
+      it 'returns 401 from the actual Crypt audience verifier' do
+        get '/api/auth/callback', { code: 'auth-code', state: 'state-token' },
+            'HTTP_ACCEPT' => 'application/json'
+
+        expect(last_response.status).to eq(401)
+        expect(Legion::JSON.load(last_response.body)[:error][:code]).to eq('invalid_id_token')
+      end
+    end
+
+    context 'with no receiving audience configured' do
+      let(:entra_settings) { super().merge(client_id: nil) }
+
+      it 'returns a controlled configuration failure before verification' do
+        expect(Legion::Crypt::JWT).not_to receive(:verify_with_jwks)
+        get '/api/auth/callback', { code: 'auth-code', state: 'state-token' },
+            'HTTP_ACCEPT' => 'application/json'
+
+        expect(last_response.status).to eq(500)
+        expect(Legion::JSON.load(last_response.body)[:error][:code]).to eq('entra_not_configured')
+      end
     end
   end
 end

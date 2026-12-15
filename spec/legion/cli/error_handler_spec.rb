@@ -92,8 +92,10 @@ RSpec.describe Legion::CLI::ErrorHandler do
 
   describe '.format_error' do
     let(:formatter) { instance_double(Legion::CLI::Output::Formatter) }
+    let(:stream) { StringIO.new }
 
     before do
+      allow(formatter).to receive(:output).and_return(stream)
       allow(formatter).to receive(:error)
       allow(formatter).to receive(:colorize).with('>', :label).and_return('>')
     end
@@ -111,9 +113,8 @@ RSpec.describe Legion::CLI::ErrorHandler do
         suggestions: ['Run legion doctor', 'Check settings']
       )
 
-      expect { described_class.format_error(error, formatter) }.to output(
-        a_string_including('Run legion doctor')
-      ).to_stdout
+      described_class.format_error(error, formatter)
+      expect(stream.string).to include('Run legion doctor')
     end
 
     it 'does not print suggestions for non-actionable CLI errors' do

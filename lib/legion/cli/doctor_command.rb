@@ -1,10 +1,10 @@
 # frozen_string_literal: true
 
-require 'thor'
+require 'legion/cli/command'
 
 module Legion
   module CLI
-    class Doctor < Thor
+    class Doctor < Legion::CLI::Command
       autoload :Result,           'legion/cli/doctor/result'
       autoload :RubyVersionCheck, 'legion/cli/doctor/ruby_version_check'
       autoload :BundleCheck,      'legion/cli/doctor/bundle_check'
@@ -94,15 +94,6 @@ module Legion
 
       default_task :diagnose
 
-      no_commands do
-        def formatter
-          @formatter ||= Output::Formatter.new(
-            json:  options[:json],
-            color: !options[:no_color]
-          )
-        end
-      end
-
       private
 
       def check_classes
@@ -144,15 +135,15 @@ module Legion
         score_label = result.score ? format('%.1f', result.score) : ' - '
         case result.status
         when :pass
-          puts "  #{out.colorize('pass', :green)} #{score_label}  #{label} #{out.colorize(result.message.to_s, :muted)}"
+          out.output.puts "  #{out.colorize('pass', :green)} #{score_label}  #{label} #{out.colorize(result.message.to_s, :muted)}"
         when :fail
-          puts "  #{out.colorize('FAIL', :red)} #{score_label}  #{label} #{out.colorize(result.message.to_s, :critical)}"
-          puts "    #{out.colorize('->', :yellow)} #{result.prescription}" if result.prescription
+          out.output.puts "  #{out.colorize('FAIL', :red)} #{score_label}  #{label} #{out.colorize(result.message.to_s, :critical)}"
+          out.output.puts "    #{out.colorize('->', :yellow)} #{result.prescription}" if result.prescription
         when :warn
-          puts "  #{out.colorize('WARN', :yellow)} #{score_label}  #{label} #{out.colorize(result.message.to_s, :caution)}"
-          puts "    #{out.colorize('->', :yellow)} #{result.prescription}" if result.prescription
+          out.output.puts "  #{out.colorize('WARN', :yellow)} #{score_label}  #{label} #{out.colorize(result.message.to_s, :caution)}"
+          out.output.puts "    #{out.colorize('->', :yellow)} #{result.prescription}" if result.prescription
         when :skip
-          puts "  #{out.colorize('skip', :muted)} #{score_label}  #{label} #{out.colorize(result.message.to_s, :disabled)}"
+          out.output.puts "  #{out.colorize('skip', :muted)} #{score_label}  #{label} #{out.colorize(result.message.to_s, :disabled)}"
         end
       end
 
@@ -170,7 +161,7 @@ module Legion
 
         out.spacer
         grade_color = grade_color_for(grade)
-        puts "  Health Score: #{out.colorize(format('%.0f%%', agg * 100), grade_color)}  Grade: #{out.colorize(grade, grade_color)}"
+        out.output.puts "  Health Score: #{out.colorize(format('%.0f%%', agg * 100), grade_color)}  Grade: #{out.colorize(grade, grade_color)}"
         out.spacer
 
         if failed.positive?

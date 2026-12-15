@@ -66,10 +66,11 @@ RSpec.describe Legion::API, 'skills routes' do
       conv_store = Module.new do
         def self.set_skill_state(_id, **) = nil
         def self.clear_skill_state(_id) = nil
+        def self.cancel_skill!(_id) = nil
       end
       request_class = double(:request_class)
       allow(request_class).to receive(:build).and_return(double(:req))
-      stub_const('Legion::LLM::ConversationStore', conv_store)
+      stub_const('Legion::LLM::Inference::Conversation', conv_store)
       stub_const('Legion::LLM::Inference::Request', request_class)
       stub_const('Legion::LLM::Inference::Executor', executor_class)
     end
@@ -112,8 +113,7 @@ RSpec.describe Legion::API, 'skills routes' do
         def self.cancel_skill!(_id) = nil
       end
     end
-
-    before { stub_const('Legion::LLM::ConversationStore', conv_store) }
+    before { stub_const('Legion::LLM::Inference::Conversation', conv_store) }
 
     it 'returns 204 when skill was active' do
       allow(conv_store).to receive(:cancel_skill!)

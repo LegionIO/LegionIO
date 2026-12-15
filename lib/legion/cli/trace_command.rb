@@ -1,12 +1,12 @@
 # frozen_string_literal: true
 
-require 'thor'
+require 'legion/cli/command'
 require 'legion/cli/output'
 require 'legion/cli/connection'
 
 module Legion
   module CLI
-    class TraceCommand < Thor
+    class TraceCommand < Legion::CLI::Command
       namespace 'trace'
 
       def self.exit_on_failure?
@@ -28,7 +28,7 @@ module Legion
         out = formatter
 
         out.header('Trace Search')
-        puts "  Query: #{query}"
+        cli_output.puts "  Query: #{query}"
         out.spacer
 
         result = Legion::TraceSearch.search(query, limit: options[:limit])
@@ -56,7 +56,7 @@ module Legion
         out = formatter
 
         out.header('Trace Summary')
-        puts "  Query: #{query}"
+        cli_output.puts "  Query: #{query}"
         out.spacer
 
         result = Legion::TraceSearch.summarize(query)
@@ -78,10 +78,6 @@ module Legion
       default_task :search
 
       no_commands do
-        def formatter
-          @formatter ||= Output::Formatter.new(json: options[:json], color: !options[:no_color])
-        end
-
         def setup_connection
           Legion::CLI::Connection.config_dir = options[:config_dir] if options[:config_dir]
           Legion::CLI::Connection.log_level  = options[:verbose] ? 'debug' : 'error'
@@ -103,11 +99,11 @@ module Legion
           out.success("#{shown} of #{total} results#{truncated}")
 
           if result[:filter]
-            puts "  Filter: #{result[:filter].inspect}"
+            cli_output.puts "  Filter: #{result[:filter].inspect}"
             out.spacer
           end
 
-          return puts('  No results found.') if result[:results].nil? || result[:results].empty?
+          return cli_output.puts('  No results found.') if result[:results].nil? || result[:results].empty?
 
           result[:results].each_with_index do |row, idx|
             display_row(out, row, idx)
@@ -126,26 +122,26 @@ module Legion
 
           if result[:time_range][:from]
             out.spacer
-            puts "  Time range: #{result[:time_range][:from]} to #{result[:time_range][:to]}"
+            cli_output.puts "  Time range: #{result[:time_range][:from]} to #{result[:time_range][:to]}"
           end
 
           if result[:status_counts].any?
             out.spacer
             out.header('Status Breakdown')
-            result[:status_counts].each { |status, count| puts "  #{status}: #{count}" }
+            result[:status_counts].each { |status, count| cli_output.puts "  #{status}: #{count}" }
           end
 
           if result[:top_extensions].any?
             out.spacer
             out.header('Top Extensions')
-            result[:top_extensions].each { |e| puts "  #{e[:name]}: #{e[:count]}" }
+            result[:top_extensions].each { |e| cli_output.puts "  #{e[:name]}: #{e[:count]}" }
           end
 
           return unless result[:top_workers].any?
 
           out.spacer
           out.header('Top Workers')
-          result[:top_workers].each { |w| puts "  #{w[:id]}: #{w[:count]}" }
+          result[:top_workers].each { |w| cli_output.puts "  #{w[:id]}: #{w[:count]}" }
         end
 
         def display_row(out, row, idx)
@@ -158,11 +154,11 @@ module Legion
           wall = row[:wall_clock_ms] ? "#{row[:wall_clock_ms]}ms" : nil
 
           line = "  #{idx + 1}. [#{ts}] #{ext}.#{func}"
-          puts line
+          cli_output.puts line
           detail = "     status: #{status} | cost: #{cost} | tokens: #{tokens}"
           detail += " | #{wall}" if wall
           detail += " | worker: #{row[:worker_id]}" if row[:worker_id]
-          puts out.colorize(detail, status == 'success' ? :success : :warn)
+          cli_output.puts out.colorize(detail, status == 'success' ? :success : :warn)
         end
       end
     end

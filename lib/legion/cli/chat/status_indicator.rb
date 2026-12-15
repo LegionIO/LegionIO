@@ -10,8 +10,9 @@ module Legion
         PURPLE = "\e[38;2;127;119;221m"
         RESET = "\e[0m"
 
-        def initialize(session)
+        def initialize(session, output: $stderr)
           @session = session
+          @output = output
           @active_spinner = nil
           subscribe_events
         end
@@ -42,7 +43,7 @@ module Legion
             "#{PURPLE}:spinner#{RESET} #{label}",
             format:      SPINNER_FORMAT,
             hide_cursor: true,
-            output:      $stderr
+            output:      @output
           )
           @active_spinner.auto_spin
         end

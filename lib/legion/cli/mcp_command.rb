@@ -1,8 +1,10 @@
 # frozen_string_literal: true
 
+require 'legion/cli/command'
+
 module Legion
   module CLI
-    class Mcp < Thor
+    class Mcp < Legion::CLI::Command
       def self.exit_on_failure?
         true
       end
@@ -29,7 +31,7 @@ module Legion
 
         app = build_rack_app(transport)
 
-        warn "Legion MCP server listening on http://#{options[:host]}:#{options[:port]}"
+        cli_error_output.puts "Legion MCP server listening on http://#{options[:host]}:#{options[:port]}"
         Rackup::Handler.get('puma').run(app, Port: options[:port], Host: options[:host])
       end
 

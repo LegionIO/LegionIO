@@ -1,8 +1,10 @@
 # frozen_string_literal: true
 
+require 'legion/cli/command'
+
 module Legion
   module CLI
-    class Task < Thor
+    class Task < Legion::CLI::Command
       def self.exit_on_failure?
         true
       end
@@ -76,7 +78,7 @@ module Legion
               out.detail(args)
             rescue StandardError => e
               Legion::Logging.debug("TaskCommand#show args parse failed: #{e.message}") if defined?(Legion::Logging)
-              puts "  #{v[:args]}"
+              cli_output.puts "  #{v[:args]}"
             end
           end
         end
@@ -160,8 +162,8 @@ module Legion
 
           unless options[:confirm]
             out.warn("This will delete #{count} tasks older than #{options[:days]} days")
-            print '  Continue? [y/N] '
-            response = $stdin.gets&.chomp
+            cli_output.print '  Continue? [y/N] '
+            response = cli_input.gets&.chomp
             unless response&.downcase == 'y'
               out.warn('Aborted')
               return
@@ -174,13 +176,6 @@ module Legion
       end
 
       no_commands do # rubocop:disable Metrics/BlockLength
-        def formatter
-          @formatter ||= Output::Formatter.new(
-            json:  options[:json],
-            color: !options[:no_color]
-          )
-        end
-
         def with_data
           Connection.config_dir = options[:config_dir] if options[:config_dir]
           Connection.log_level = options[:verbose] ? 'debug' : 'error'
@@ -230,9 +225,9 @@ module Legion
           if ext_name.nil?
             extensions = Legion::Data::Model::Extension.map(:name)
             out.header('Available Extensions')
-            extensions.each_with_index { |e, i| puts "  #{i + 1}. #{e}" }
-            print '  Select extension: '
-            choice = $stdin.gets&.chomp
+            extensions.each_with_index { |e, i| cli_output.puts "  #{i + 1}. #{e}" }
+            cli_output.print '  Select extension: '
+            choice = cli_input.gets&.chomp
             ext_name = choice.match?(/^\d+$/) ? extensions[choice.to_i - 1] : choice
           end
 
@@ -248,9 +243,9 @@ module Legion
             out.success("Auto-selected runner: #{trigger_runner.values[:name]}") unless options[:json]
           else
             out.header('Available Runners')
-            runners.each_with_index { |r, i| puts "  #{i + 1}. #{r.values[:name]}" }
-            print '  Select runner: '
-            choice = $stdin.gets&.chomp
+            runners.each_with_index { |r, i| cli_output.puts "  #{i + 1}. #{r.values[:name]}" }
+            cli_output.print '  Select runner: '
+            choice = cli_input.gets&.chomp
             runner_name = choice.match?(/^\d+$/) ? runners.all[choice.to_i - 1].values[:name] : choice
             trigger_runner = runners.where(name: runner_name).first
           end
@@ -265,9 +260,9 @@ module Legion
             out.success("Auto-selected function: #{trigger_function.values[:name]}") unless options[:json]
           else
             out.header('Available Functions')
-            functions.each_with_index { |f, i| puts "  #{i + 1}. #{f.values[:name]}" }
-            print '  Select function: '
-            choice = $stdin.gets&.chomp
+            functions.each_with_index { |f, i| cli_output.puts "  #{i + 1}. #{f.values[:name]}" }
+            cli_output.print '  Select function: '
+            choice = cli_input.gets&.chomp
             func_name = choice.match?(/^\d+$/) ? functions.all[choice.to_i - 1].values[:name] : choice
             trigger_function = functions.where(name: func_name).first
           end
@@ -309,8 +304,8 @@ module Legion
             next if options[:json] # interactive mode
 
             req_label = required == 'keyreq' ? '(required)' : '(optional)'
-            print "  #{arg_name} #{req_label}: "
-            response = $stdin.gets&.chomp
+            cli_output.print "  #{arg_name} #{req_label}: "
+            response = cli_input.gets&.chomp
 
             if response.nil? || response.empty?
               raise CLI::Error, "#{arg_name} is required" if required == 'keyreq'

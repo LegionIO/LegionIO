@@ -25,11 +25,11 @@ module Legion
           end
 
           def self.shadow_available?
-            defined?(Legion::LLM::ShadowEval)
+            defined?(Legion::LLM::Quality::ShadowEval)
           end
 
           def self.format_summary
-            s = Legion::LLM::ShadowEval.summary
+            s = Legion::LLM::Quality::ShadowEval.summary
             lines = ["Shadow Evaluation Summary:\n"]
             lines << format('  Evaluations:      %<v>d', v: s[:total_evaluations])
 
@@ -56,7 +56,7 @@ module Legion
           end
 
           def self.format_history
-            entries = Legion::LLM::ShadowEval.history
+            entries = Legion::LLM::Quality::ShadowEval.history
             return 'No shadow evaluation history.' if entries.empty?
 
             lines = [format("Shadow Evaluation History (last %<n>d):\n", n: entries.size)]

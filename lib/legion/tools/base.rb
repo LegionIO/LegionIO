@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/settings/extensions/normalizer'
+
 module Legion
   module Tools
     class Base
@@ -69,10 +71,23 @@ module Legion
           @mcp_tier = val
         end
 
-        def trigger_words(val = nil)
-          return @trigger_words || [] if val.nil?
+        def trigger_sources(value: nil, **)
+          metadata = Legion::Settings::Extensions::Normalizer.normalize_tool_trigger_metadata(
+            metadata: { trigger_sources: value.nil? ? (@trigger_sources || {}) : value }
+          )
+          @trigger_sources = metadata[:trigger_sources] unless value.nil?
+          metadata[:trigger_sources]
+        end
 
-          @trigger_words = val
+        def trigger_words(val = nil)
+          unless val.nil?
+            declared = Legion::Settings::Extensions::Normalizer.normalize_tool_trigger_metadata(metadata: { trigger_words: val })
+            trigger_sources(value: trigger_sources.merge(declared: declared[:trigger_sources][:declared]))
+          end
+
+          Legion::Settings::Extensions::Normalizer.normalize_tool_trigger_metadata(
+            metadata: { trigger_sources: @trigger_sources || {} }
+          )[:trigger_words]
         end
 
         def sticky(val = nil)

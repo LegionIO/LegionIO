@@ -1,10 +1,10 @@
 # frozen_string_literal: true
 
-require 'thor'
+require 'legion/cli/command'
 
 module Legion
   module CLI
-    class Llm < Thor
+    class Llm < Legion::CLI::Command
       include Legion::Logging::Helper
 
       namespace 'llm'
@@ -73,13 +73,6 @@ module Legion
       end
 
       no_commands do # rubocop:disable Metrics/BlockLength
-        def formatter
-          @formatter ||= Output::Formatter.new(
-            json:  options[:json],
-            color: !options[:no_color]
-          )
-        end
-
         private
 
         def boot_llm_settings
@@ -179,17 +172,6 @@ module Legion
         end
 
         def collect_system
-          return {} unless defined?(Legion::LLM::Inventory::Discovery::System) # legit optional-gem guard (standards §6)
-
-          Legion::LLM::Inventory::Discovery::System.refresh! if Legion::LLM::Inventory::Discovery::System.stale?
-          {
-            platform:        Legion::LLM::Inventory::Discovery::System.platform,
-            total_memory_mb: Legion::LLM::Inventory::Discovery::System.total_memory_mb,
-            avail_memory_mb: Legion::LLM::Inventory::Discovery::System.available_memory_mb,
-            memory_pressure: Legion::LLM::Inventory::Discovery::System.memory_pressure?
-          }
-        rescue StandardError => e
-          handle_exception(e, level: :warn, operation: 'cli.llm.collect_system')
           {}
         end
 
@@ -201,11 +183,12 @@ module Legion
             next unless cfg[:enabled]
 
             models = [cfg[:default_model]].compact
-            if name == :ollama && defined?(Legion::LLM::Inventory) # legit optional-gem guard (standards §6)
+            if defined?(Legion::LLM::Inventory)
               begin
-                discovered = Legion::LLM::Inventory.lanes
-                                                   .select { |l| l[:provider_family].to_s == 'ollama' }
-                                                   .map { |l| l[:model] }.compact.uniq
+                snapshot = Legion::LLM::Inventory.snapshot
+                discovered = Legion::LLM::Inventory.models(
+                  snapshot: snapshot, filters: { provider_family: name }
+                )
                 models = discovered unless discovered.empty?
               rescue StandardError => e
                 handle_exception(e, level: :warn, operation: 'cli.llm.collect_models')
@@ -336,7 +319,7 @@ module Legion
                     end
             name_str = p[:name].to_s.ljust(12)
             model_str = p[:default_model] ? " (#{p[:default_model]})" : ''
-            puts "  #{out.colorize(name_str, :label)}#{out.colorize(status, color)}#{model_str}"
+            cli_output.puts "  #{out.colorize(name_str, :label)}#{out.colorize(status, color)}#{model_str}"
           end
         end
 
@@ -349,8 +332,8 @@ module Legion
 
           models_data.each do |provider, model_list|
             out.spacer
-            puts "  #{out.colorize(provider.to_s, :accent)} (#{model_list.size} model#{'s' unless model_list.size == 1})"
-            model_list.each { |m| puts "    #{m}" }
+            cli_output.puts "  #{out.colorize(provider.to_s, :accent)} (#{model_list.size} model#{'s' unless model_list.size == 1})"
+            model_list.each { |m| cli_output.puts "    #{m}" }
           end
         end
 
@@ -367,7 +350,7 @@ module Legion
             when 'ok'
               passed += 1
             when 'skip'
-              puts "  #{out.colorize(r[:provider].to_s.ljust(12), :label)}#{out.colorize('skipped', :muted)} #{r[:message]}"
+              cli_output.puts "  #{out.colorize(r[:provider].to_s.ljust(12), :label)}#{out.colorize('skipped', :muted)} #{r[:message]}"
             else
               failed += 1
             end

@@ -9,34 +9,37 @@ module Legion
     COMPONENTS = (REQUIRED_COMPONENTS + OPTIONAL_COMPONENTS).freeze
     DRAIN_TIMEOUT = 5
 
+    @status = Concurrent::Hash.new
+    @status_mutex = Mutex.new
+
     class << self
-      def status
-        @status ||= Concurrent::Hash.new
-      end
+      attr_reader :status
 
       def mark_ready(component)
-        status[component.to_sym] = true
+        @status_mutex.synchronize { @status[component.to_sym] = true }
         Legion::Logging.info "[Readiness] #{component} is ready" if defined?(Legion::Logging)
       end
 
       def mark_not_ready(component)
-        status[component.to_sym] = false
+        @status_mutex.synchronize { @status[component.to_sym] = false }
         Legion::Logging.debug "[Readiness] #{component} is not ready" if defined?(Legion::Logging)
       end
 
       def mark_skipped(component)
-        status[component.to_sym] = :skipped
+        @status_mutex.synchronize { @status[component.to_sym] = :skipped }
         Legion::Logging.debug "[Readiness] #{component} skipped (optional)" if defined?(Legion::Logging)
       end
 
       def ready?(component = nil)
         if component
-          result = [true, :skipped].include?(status[component.to_sym])
+          result = @status_mutex.synchronize { [true, :skipped].include?(@status[component.to_sym]) }
           Legion::Logging.warn "[Readiness] #{component} is not ready" if !result && defined?(Legion::Logging)
           return result
         end
 
-        not_ready = COMPONENTS.reject { |c| [true, :skipped].include?(status[c]) }
+        not_ready = @status_mutex.synchronize do
+          COMPONENTS.reject { |c| [true, :skipped].include?(@status[c]) }
+        end
         not_ready.each { |c| Legion::Logging.warn "[Readiness] #{c} is not ready" } if !not_ready.empty? && defined?(Legion::Logging)
         not_ready.empty?
       end
@@ -44,7 +47,8 @@ module Legion
       def wait_until_not_ready(*components, timeout: DRAIN_TIMEOUT)
         deadline = Time.now + timeout
         loop do
-          break if components.all? { |c| status[c] != true }
+          ready = @status_mutex.synchronize { components.all? { |c| @status[c] != true } }
+          break if ready
           break if Time.now > deadline
 
           sleep(0.1)
@@ -52,13 +56,15 @@ module Legion
       end
 
       def reset
-        @status = nil
+        @status_mutex.synchronize { @status.clear }
       end
 
       def to_h
-        COMPONENTS.to_h do |c|
-          val = status[c]
-          [c, [true, :skipped].include?(val)]
+        @status_mutex.synchronize do
+          COMPONENTS.to_h do |c|
+            val = @status[c]
+            [c, [true, :skipped].include?(val)]
+          end
         end
       end
     end

@@ -1,12 +1,12 @@
 # frozen_string_literal: true
 
 require 'json'
-require 'thor'
+require 'legion/cli/command'
 require 'legion/cli/output'
 
 module Legion
   module CLI
-    class Detect < Thor
+    class Detect < Legion::CLI::Command
       namespace 'detect'
 
       def self.exit_on_failure?
@@ -36,7 +36,7 @@ module Legion
 
         if options[:format]
           output = Legion::Extensions::Detect.format_results(format: options[:format], detections: results)
-          puts output.is_a?(String) ? output : ::JSON.pretty_generate(output)
+          cli_output.puts output.is_a?(String) ? output : ::JSON.pretty_generate(output)
         elsif options[:json]
           out.json(detections: results)
         else
@@ -68,10 +68,10 @@ module Legion
           catalog.each do |rule|
             signals = rule[:signals].map { |s| "#{s[:type]}:#{s[:match]}" }.join(', ')
             extensions = rule[:extensions].join(', ')
-            puts "  #{out.colorize(rule[:name].ljust(20), :label)} #{extensions.ljust(30)} #{signals}"
+            cli_output.puts "  #{out.colorize(rule[:name].ljust(20), :label)} #{extensions.ljust(30)} #{signals}"
           end
           out.spacer
-          puts "  #{catalog.size} detection rules"
+          cli_output.puts "  #{catalog.size} detection rules"
         end
       end
 
@@ -88,28 +88,21 @@ module Legion
           out.success('All detected extensions are installed')
         else
           out.header('Missing Extensions')
-          missing_gems.each { |name| puts "  gem install #{name}" }
+          missing_gems.each { |name| cli_output.puts "  gem install #{name}" }
           out.spacer
-          puts "  #{missing_gems.size} extension(s) recommended"
-          puts "  Run 'legionio detect --install' to install them"
+          cli_output.puts "  #{missing_gems.size} extension(s) recommended"
+          cli_output.puts "  Run 'legionio detect --install' to install them"
         end
       end
 
       no_commands do
-        def formatter
-          @formatter ||= Output::Formatter.new(
-            json:  options[:json],
-            color: !options[:no_color]
-          )
-        end
-
         private
 
         def require_detect_gem
           require 'legion/extensions/detect'
         rescue LoadError => e
           formatter.error("lex-detect gem not installed: #{e.message}")
-          puts '  Install with: gem install lex-detect'
+          cli_output.puts '  Install with: gem install lex-detect'
           raise SystemExit, 1
         end
 
@@ -134,12 +127,12 @@ module Legion
               is_installed = detection[:installed][ext]
               installed_count += 1 if is_installed
               status = is_installed ? out.colorize('installed', :success) : out.colorize('missing', :error)
-              puts "  #{out.colorize(detection[:name].ljust(20), :label)} #{signals.ljust(35)} #{ext.ljust(25)} #{status}"
+              cli_output.puts "  #{out.colorize(detection[:name].ljust(20), :label)} #{signals.ljust(35)} #{ext.ljust(25)} #{status}"
             end
           end
 
           out.spacer
-          puts "  #{installed_count} of #{total_count} extension(s) installed"
+          cli_output.puts "  #{installed_count} of #{total_count} extension(s) installed"
         end
 
         def display_pack_recommendations(out)
@@ -149,10 +142,10 @@ module Legion
           out.header('Recommended Feature Packs')
           out.spacer
           missing.each do |gem_name, desc|
-            puts "  #{out.colorize(gem_name.ljust(20), :label)} #{desc}"
+            cli_output.puts "  #{out.colorize(gem_name.ljust(20), :label)} #{desc}"
           end
           out.spacer
-          puts "  Install with: #{out.colorize('legion setup agentic', :accent)}"
+          cli_output.puts "  Install with: #{out.colorize('legion setup agentic', :accent)}"
           out.spacer
         end
 
@@ -170,13 +163,13 @@ module Legion
           signal_map = build_signal_map(results)
           selected = pick_extensions(out, missing_gems, signal_map)
           if selected.empty?
-            puts '  No extensions selected'
+            cli_output.puts '  No extensions selected'
             return
           end
 
           if options[:dry_run]
             out.header('Would install')
-            selected.each { |name| puts "  #{name}" }
+            selected.each { |name| cli_output.puts "  #{name}" }
             return
           end
 
@@ -208,12 +201,12 @@ module Legion
           out.header('Missing Extensions')
           missing_gems.each_with_index do |name, idx|
             reason = signal_map[name] ? " (#{signal_map[name]})" : ''
-            puts "  #{out.colorize((idx + 1).to_s.rjust(3), :label)}  #{name}#{reason}"
+            cli_output.puts "  #{out.colorize((idx + 1).to_s.rjust(3), :label)}  #{name}#{reason}"
           end
           out.spacer
-          puts '  Enter numbers to install (comma-separated), "all", or "none":'
-          print '  > '
-          input = $stdin.gets&.strip || 'none'
+          cli_output.puts '  Enter numbers to install (comma-separated), "all", or "none":'
+          cli_output.print '  > '
+          input = cli_input.gets&.strip || 'none'
 
           return missing_gems.dup if input.downcase == 'all'
           return [] if input.empty? || input.downcase == 'none'
@@ -263,7 +256,7 @@ module Legion
           out.spacer
           if options[:dry_run]
             out.header('Would install')
-            missing_gems.each { |name| puts "  #{name}" }
+            missing_gems.each { |name| cli_output.puts "  #{name}" }
             return
           end
 

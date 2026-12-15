@@ -3,6 +3,9 @@
 require 'spec_helper'
 require 'legion/process'
 require 'concurrent/atomic/atomic_boolean'
+require 'open3'
+require 'rbconfig'
+require 'timeout'
 
 RSpec.describe Legion::Process do
   let(:options) { {} }
@@ -73,6 +76,74 @@ RSpec.describe Legion::Process do
       threads = 5.times.map { Thread.new { flag.make_true } }
       threads.each(&:join)
       expect(flag.true?).to be true
+    end
+  end
+
+  describe 'bounded terminal shutdown' do
+    let(:lib_path) { File.expand_path('../../lib', __dir__) }
+    let(:probe_prefix) do
+      <<~RUBY
+        require 'legion/process'
+        module Legion
+          module Logging
+            def self.info(*) = nil
+            def self.warn(*) = nil
+          end
+          def self.shutdown
+            STDOUT.puts('shutdown')
+            STDOUT.flush
+            sleep 60
+          end
+        end
+      RUBY
+    end
+
+    it 'forces a nonzero exit when shutdown remains blocked past the grace period' do
+      script = "#{probe_prefix}\n" \
+               "process = Legion::Process.new(shutdown_timeout: 0.2)\n" \
+               "process.run! { STDOUT.puts('ready'); STDOUT.flush }\n"
+
+      Open3.popen3(RbConfig.ruby, '-I', lib_path, '-e', script) do |_input, output, _error, child|
+        expect(Timeout.timeout(10) { output.gets }).to eq("ready\n")
+        started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+        ::Process.kill('TERM', child.pid)
+        status = Timeout.timeout(3) { child.value }
+
+        expect(status.exitstatus).to eq(1)
+        expect(::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started).to be < 2
+      ensure
+        begin
+          ::Process.kill('KILL', child.pid) if child.alive?
+        rescue Errno::ESRCH => e
+          warn "Shutdown probe already exited: #{e.message}"
+        end
+        child.join(2)
+      end
+    end
+
+    it 'escalates immediately on a second signal while shutdown is blocked' do
+      script = "#{probe_prefix}\n" \
+               "process = Legion::Process.new(shutdown_timeout: 5)\n" \
+               "process.run! { STDOUT.puts('ready'); STDOUT.flush }\n"
+
+      Open3.popen3(RbConfig.ruby, '-I', lib_path, '-e', script) do |_input, output, _error, child|
+        expect(Timeout.timeout(10) { output.gets }).to eq("ready\n")
+        ::Process.kill('TERM', child.pid)
+        expect(Timeout.timeout(3) { output.gets }).to eq("shutdown\n")
+        started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+        ::Process.kill('TERM', child.pid)
+        status = Timeout.timeout(2) { child.value }
+
+        expect(status.exitstatus).to eq(1)
+        expect(::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started).to be < 1
+      ensure
+        begin
+          ::Process.kill('KILL', child.pid) if child.alive?
+        rescue Errno::ESRCH => e
+          warn "Shutdown probe already exited: #{e.message}"
+        end
+        child.join(2)
+      end
     end
   end
 end

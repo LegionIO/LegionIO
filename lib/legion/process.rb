@@ -5,6 +5,8 @@ require 'concurrent/atomic/atomic_boolean'
 
 module Legion
   class Process
+    DEFAULT_SETTINGS = { shutdown_timeout: 15 }.freeze
+
     class << self
       attr_accessor :quit_flag
     end
@@ -17,6 +19,8 @@ module Legion
 
     def initialize(options)
       @options = options
+      @shutdown_signals = 0
+      @force_shutdown = false
       options[:logfile] = File.expand_path(logfile) if logfile?
       options[:pidfile] = File.expand_path(pidfile) if pidfile?
     end
@@ -53,11 +57,15 @@ module Legion
       start_time = Time.now
       @options[:time_limit] = @options[:time_limit].to_i if @options.key? :time_limit
       @quit = Concurrent::AtomicBoolean.new(false)
+      @shutdown_signals = 0
+      @force_shutdown = false
       self.class.quit_flag = @quit
       check_pid
       daemonize if daemonize?
       write_pid
       trap_signals
+      yield if block_given?
+      Dir.chdir '/' if daemonize?
       retrap_after_puma
 
       until quit
@@ -66,10 +74,46 @@ module Legion
       end
       @retrap_thread&.kill
       Legion::Logging.info('Legion is shutting down!')
-      Legion.shutdown
-      Legion::Logging.info('Legion has shutdown. Goodbye!')
+      shutdown_result = shutdown_with_deadline
+      if shutdown_result == true && !@force_shutdown
+        Legion::Logging.info('Legion has shutdown. Goodbye!')
+        exit
+      end
 
-      exit
+      force_shutdown_exit
+    end
+
+    def shutdown_with_deadline
+      result = Queue.new
+      Thread.new do
+        result << Legion.shutdown
+      end
+      deadline = monotonic_time + shutdown_timeout
+
+      until @force_shutdown
+        return result.pop if result.length.positive?
+
+        remaining = deadline - monotonic_time
+        break unless remaining.positive?
+
+        sleep [remaining, 0.05].min
+      end
+      false
+    end
+
+    def shutdown_timeout
+      configured = options[:shutdown_timeout]
+      configured ||= Legion::Settings.dig(:extensions, :shutdown_timeout) if defined?(Legion::Settings)
+      configured || DEFAULT_SETTINGS[:shutdown_timeout]
+    end
+
+    def monotonic_time
+      ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+    end
+
+    def force_shutdown_exit
+      Legion::Logging.warn('[Process] graceful shutdown incomplete; forcing process exit')
+      ::Process.exit!(1)
     end
 
     #==========================================================================
@@ -80,7 +124,6 @@ module Legion
       exit if fork
       ::Process.setsid
       exit if fork
-      Dir.chdir '/'
     end
 
     def write_pid
@@ -126,19 +169,24 @@ module Legion
     end
 
     def trap_signals
-      trap('SIGTERM') do
-        Legion::Logging.info '[Process] received SIGTERM, shutting down' if defined?(Legion::Logging)
-        @quit.make_true
-      end
-
+      install_shutdown_signal_handler('SIGTERM')
       trap('SIGHUP') do
         Legion::Logging.info '[Process] received SIGHUP, triggering reload' if defined?(Legion::Logging)
         info 'sighup: triggering reload'
         Thread.new { Legion.reload }
       end
+      install_shutdown_signal_handler('SIGINT')
+    end
 
-      trap('SIGINT') do
-        Legion::Logging.info '[Process] received SIGINT, shutting down' if defined?(Legion::Logging)
+    def install_shutdown_signal_handler(signal)
+      trap(signal) do
+        @shutdown_signals += 1
+        if @shutdown_signals > 1
+          @force_shutdown = true
+          Legion::Logging.warn "[Process] received #{signal} again; forcing shutdown" if defined?(Legion::Logging)
+        elsif defined?(Legion::Logging)
+          Legion::Logging.info "[Process] received #{signal}, shutting down"
+        end
         @quit.make_true
       end
     end
@@ -147,8 +195,8 @@ module Legion
       @retrap_thread = Thread.new do
         15.times do
           sleep 1
-          trap('SIGINT') { @quit.make_true }
-          trap('SIGTERM') { @quit.make_true }
+          install_shutdown_signal_handler('SIGINT')
+          install_shutdown_signal_handler('SIGTERM')
         end
       end
     end

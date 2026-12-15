@@ -1,12 +1,15 @@
 # frozen_string_literal: true
 
+require 'legion/cli/command'
+
 require 'thor'
+require 'open3'
 require 'uri'
 require 'fileutils'
 
 module Legion
   module CLI
-    class Auth < Thor
+    class Auth < Legion::CLI::Command
       def self.exit_on_failure?
         true
       end
@@ -81,8 +84,8 @@ module Legion
       method_option :api_url, type: :string, desc: 'Legion API base URL'
       method_option :realm,   type: :string, desc: 'Kerberos realm override'
       def kerberos
-        klist_output = `klist 2>&1`
-        unless $CHILD_STATUS&.success?
+        klist_output, status = Open3.capture2e('klist')
+        unless status.success?
           say 'No Kerberos ticket found. Run kinit first or check your domain connection.', :red
           return
         end
@@ -113,13 +116,6 @@ module Legion
       default_task :teams
 
       no_commands do
-        def formatter
-          @formatter ||= Output::Formatter.new(
-            json:  options[:json],
-            color: !options[:no_color]
-          )
-        end
-
         def resolve_api_url
           url = options[:api_url]
           url ||= Legion::Settings.dig(:api, :url) if defined?(Legion::Settings)

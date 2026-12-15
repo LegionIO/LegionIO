@@ -2,7 +2,7 @@
 
 require 'spec_helper'
 
-ChatResponse = Struct.new(:content, :role, :tool_call?, :input_tokens, :output_tokens)
+ChatResponse = Struct.new(:content, :role, :tool_call?, :tokens, :routing)
 ChatChunk = Struct.new(:content)
 ChatModel = Struct.new(:id)
 
@@ -20,7 +20,7 @@ module RubyLLM
     def ask(msg, &block)
       @messages << { role: :user, content: msg }
       response = ChatResponse.new(content: "Echo: #{msg}", role: :assistant, tool_call?: false,
-                                  input_tokens: 10, output_tokens: 5)
+                                  tokens: { input_tokens: 10, output_tokens: 5 }, routing: { model: 'test-model' })
       block&.call(ChatChunk.new(content: "Echo: #{msg}"))
       @messages << { role: :assistant, content: response.content }
       response
@@ -33,10 +33,18 @@ module RubyLLM
   end
 end
 
+require 'legion/cli/chat/daemon_chat'
 require 'legion/cli/chat/session'
 
 RSpec.describe Legion::CLI::Chat::Session do
   subject(:session) { described_class.new(chat: RubyLLM::Chat.new) }
+
+  before do
+    allow(Legion::Settings).to receive(:[]).and_call_original
+    allow(Legion::Settings).to receive(:[]).with(:llm).and_return(
+      pricing: { 'test-model' => { input: 4, output: 14 } }
+    )
+  end
 
   it 'initializes with a chat object' do
     expect(session).to be_a(described_class)
@@ -67,19 +75,17 @@ RSpec.describe Legion::CLI::Chat::Session do
       expect(session.estimated_cost).to eq(0)
     end
 
-    it 'calculates cost from token usage' do
+    it 'calculates cost using configured model rates' do
       session.send_message('hello') # 10 input, 5 output per stub
       cost = session.estimated_cost
-      expected = (10 * described_class::INPUT_RATE) + (5 * described_class::OUTPUT_RATE)
-      expect(cost).to eq(expected)
+      expect(cost).to be_within(0.000000001).of(0.00011)
     end
 
     it 'accumulates across multiple messages' do
       session.send_message('hello')
       session.send_message('world')
       cost = session.estimated_cost
-      expected = (20 * described_class::INPUT_RATE) + (10 * described_class::OUTPUT_RATE)
-      expect(cost).to eq(expected)
+      expect(cost).to be_within(0.000000001).of(0.00022)
     end
   end
 
@@ -91,9 +97,9 @@ RSpec.describe Legion::CLI::Chat::Session do
 
     it 'raises BudgetExceeded when cost reaches limit' do
       # Each message: 10 input + 5 output tokens
-      # Cost per msg: 10 * 0.000003 + 5 * 0.000015 = ~0.000105
+      # Configured model cost: (10 * $4 + 5 * $14) / 1_000_000 = $0.00011.
       budget_session = described_class.new(chat: RubyLLM::Chat.new, budget_usd: 0.0001)
-      budget_session.send_message('first') # costs ~0.000105, exceeds 0.0001
+      budget_session.send_message('first')
       expect { budget_session.send_message('second') }.to raise_error(
         described_class::BudgetExceeded, /Budget exceeded/
       )
@@ -111,6 +117,110 @@ RSpec.describe Legion::CLI::Chat::Session do
       expect { budget_session.send_message('second') }.to raise_error(
         described_class::BudgetExceeded, /\$.*spent of \$.*limit/
       )
+    end
+  end
+
+  describe 'daemon adapter budgeting' do
+    let(:daemon_chat) { Legion::CLI::Chat::DaemonChat.new(model: 'auto') }
+    let(:budget_session) { described_class.new(chat: daemon_chat, budget_usd: 0.0001) }
+
+    before do
+      allow(Legion::LLM::Call::DaemonClient).to receive(:inference).and_return(
+        status: :ok,
+        data:   { content: 'daemon answer', input_tokens: 10, output_tokens: 5, model: 'test-model' }
+      )
+    end
+
+    it 'charges the routed model and blocks the next turn when the budget is exhausted' do
+      response = budget_session.send_message('first')
+
+      expect(response.content).to eq('daemon answer')
+      expect(budget_session.stats).to include(input_tokens: 10, output_tokens: 5)
+      expect(budget_session.model_usage).to eq(
+        'test-model' => { input_tokens: 10, output_tokens: 5, requests: 1 }
+      )
+      expect(budget_session.estimated_cost).to be_within(0.000000001).of(0.00011)
+      expect { budget_session.send_message('second') }.to raise_error(
+        described_class::BudgetExceeded, /Budget exceeded/
+      )
+      expect(Legion::LLM::Call::DaemonClient).to have_received(:inference).once
+    end
+
+    it 'charges every tool round at its routed model rate before checking the next-turn budget' do
+      tool = Class.new do
+        def self.tool_name = 'budget_probe'
+        def self.description = 'Returns a local result'
+        def self.parameters = {}
+        def self.call(**) = 'tool finished'
+      end
+      daemon_chat.with_tools(tool)
+      allow(Legion::Settings).to receive(:[]).with(:llm).and_return(
+        pricing: {
+          'test-model'  => { input: 4, output: 14 },
+          'cheap-model' => { input: 1, output: 2 }
+        }
+      )
+      allow(Legion::LLM::Call::DaemonClient).to receive(:inference).and_return(
+        {
+          status: :ok,
+          data:   { content: nil, model: 'test-model', input_tokens: 10, output_tokens: 5,
+                  tool_calls: [{ id: 'budget-call', name: 'budget_probe', arguments: {} }] }
+        },
+        {
+          status: :ok,
+          data:   { content: 'tool answer', model: 'cheap-model', input_tokens: 1, output_tokens: 1 }
+        }
+      )
+
+      response = budget_session.send_message('first')
+
+      expect(response.content).to eq('tool answer')
+      expect(budget_session.stats).to include(input_tokens: 11, output_tokens: 6)
+      expect(budget_session.model_usage).to eq(
+        'test-model'  => { input_tokens: 10, output_tokens: 5, requests: 1 },
+        'cheap-model' => { input_tokens: 1, output_tokens: 1, requests: 1 }
+      )
+      expect(budget_session.estimated_cost).to be_within(0.000000001).of(0.000113)
+      expect { budget_session.send_message('second') }.to raise_error(described_class::BudgetExceeded)
+      expect(Legion::LLM::Call::DaemonClient).to have_received(:inference).twice
+    end
+  end
+
+  describe 'optional accounting metadata' do
+    it 'returns content-only replies without inventing token usage' do
+      reply = Struct.new(:content).new('answer without metadata')
+      allow(session.chat).to receive(:ask).and_return(reply)
+
+      expect(session.send_message('first').content).to eq('answer without metadata')
+      expect(session.stats[:messages_received]).to eq(1)
+      expect(session.estimated_cost).to eq(0)
+    end
+
+    it 'accepts replies whose optional token metadata is nil' do
+      reply = ChatResponse.new(content: 'answer with unknown usage', tokens: nil, routing: nil)
+      allow(session.chat).to receive(:ask).and_return(reply)
+
+      expect(session.send_message('first').content).to eq('answer with unknown usage')
+      expect(session.stats[:messages_received]).to eq(1)
+      expect(session.estimated_cost).to eq(0)
+    end
+
+    %i[absent nil].each do |routing_state|
+      it "charges available tokens against the selected model when routing is #{routing_state}" do
+        tokens = { input_tokens: 10, output_tokens: 5 }
+        reply = if routing_state == :absent
+                  Struct.new(:content, :tokens).new('answer', tokens)
+                else
+                  ChatResponse.new(content: 'answer', tokens: tokens, routing: nil)
+                end
+        allow(session.chat).to receive(:ask).and_return(reply)
+
+        expect(session.send_message('first').content).to eq('answer')
+        expect(session.model_usage).to eq(
+          'test-model' => { input_tokens: 10, output_tokens: 5, requests: 1 }
+        )
+        expect(session.estimated_cost).to be_within(0.000000001).of(0.00011)
+      end
     end
   end
 

@@ -4,11 +4,11 @@ require 'fileutils'
 require 'net/http'
 require 'json'
 require 'socket'
-require 'thor'
+require 'legion/cli/command'
 
 module Legion
   module CLI
-    class Debug < Thor
+    class Debug < Legion::CLI::Command
       namespace 'debug'
 
       def self.exit_on_failure?
@@ -32,10 +32,10 @@ module Legion
                    build_markdown(sections)
                  end
 
-        puts output
+        cli_output.puts output
 
         path = write_dump_file(output)
-        warn "Saved to #{path}" if path
+        cli_error_output.puts "Saved to #{path}" if path
       end
 
       DEBUG_DIR = File.expand_path('~/.legionio/debug')
@@ -72,7 +72,7 @@ module Legion
           File.write(path, output)
           path
         rescue StandardError => e
-          warn "Warning: could not write debug file: #{e.message}"
+          cli_error_output.puts "Warning: could not write debug file: #{e.message}"
           nil
         end
 

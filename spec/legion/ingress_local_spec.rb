@@ -52,7 +52,9 @@ RSpec.describe 'Ingress local dispatch' do
         function:     'action',
         source:       'test'
       )
-      expect(result[:result]).to eq('local')
+      expect(result).to include(
+        success: true, status: 'task.completed', result: include(result: 'local', key: 'value')
+      )
     end
   end
 end

@@ -1,11 +1,13 @@
 # frozen_string_literal: true
 
+require 'legion/cli/command'
+
 require_relative '../audit/archiver'
 require_relative '../audit/cold_storage'
 
 module Legion
   module CLI
-    class Audit < Thor
+    class Audit < Legion::CLI::Command
       namespace 'audit'
 
       desc 'list', 'List audit log records'
@@ -31,13 +33,13 @@ module Legion
         records = dataset.limit(options[:limit]).all
 
         if options[:json]
-          puts Legion::JSON.dump(records.map(&:values))
+          cli_output.puts Legion::JSON.dump(records.map(&:values))
         else
           records.each do |r|
-            puts "#{r.created_at}  #{r.event_type.ljust(22)} #{r.principal_id.ljust(20)} " \
-                 "#{r.action.ljust(12)} #{r.resource.ljust(40)} #{r.status}"
+            cli_output.puts "#{r.created_at}  #{r.event_type.ljust(22)} #{r.principal_id.ljust(20)} " \
+                            "#{r.action.ljust(12)} #{r.resource.ljust(40)} #{r.status}"
           end
-          puts "#{records.count} records shown"
+          cli_output.puts "#{records.count} records shown"
         end
       end
 
@@ -48,7 +50,7 @@ module Legion
         Connection.ensure_data
 
         unless defined?(Legion::Extensions::Audit::Runners::Audit)
-          puts 'lex-audit is not loaded'
+          cli_output.puts 'lex-audit is not loaded'
           exit 1
         end
 
@@ -56,11 +58,11 @@ module Legion
         result = runner.verify
 
         if options[:json]
-          puts Legion::JSON.dump(result)
+          cli_output.puts Legion::JSON.dump(result)
         elsif result[:valid]
-          puts "Audit chain valid: #{result[:records_checked]} records verified"
+          cli_output.puts "Audit chain valid: #{result[:records_checked]} records verified"
         else
-          puts "CHAIN BROKEN at record ##{result[:break_at]} (#{result[:records_checked]} records checked before break)"
+          cli_output.puts "CHAIN BROKEN at record ##{result[:break_at]} (#{result[:records_checked]} records checked before break)"
           exit 1
         end
       end
@@ -74,7 +76,7 @@ module Legion
         Connection.ensure_data
 
         unless Legion::Audit::Archiver.enabled?
-          puts 'Audit retention is disabled. Set audit.retention.enabled = true to activate.'
+          cli_output.puts 'Audit retention is disabled. Set audit.retention.enabled = true to activate.'
           return
         end
 
@@ -90,37 +92,37 @@ module Legion
             warm_days:    Legion::Audit::Archiver.warm_days
           }
           if options[:json]
-            puts Legion::JSON.dump(output)
+            cli_output.puts Legion::JSON.dump(output)
           else
-            puts 'DRY RUN — no records will be moved'
-            output.each { |k, v| puts "  #{k}: #{v}" }
+            cli_output.puts 'DRY RUN — no records will be moved'
+            output.each { |k, v| cli_output.puts "  #{k}: #{v}" }
           end
           return
         end
 
         unless options[:execute]
-          puts 'Pass --execute to run archival, or --dry-run to preview.'
+          cli_output.puts 'Pass --execute to run archival, or --dry-run to preview.'
           return
         end
 
         warm_result = Legion::Audit::Archiver.archive_to_warm
-        puts "Archived #{warm_result[:moved]} records to warm" unless options[:json]
+        cli_output.puts "Archived #{warm_result[:moved]} records to warm" unless options[:json]
 
         cold_result = Legion::Audit::Archiver.archive_to_cold
-        puts "Archived #{cold_result[:moved]} records to cold: #{cold_result[:path]}" unless options[:json]
+        cli_output.puts "Archived #{cold_result[:moved]} records to cold: #{cold_result[:path]}" unless options[:json]
 
         if Legion::Audit::Archiver.verify_on_archive?
           verify_result = Legion::Audit::Archiver.verify_chain(tier: :warm)
           unless options[:json]
             if verify_result[:valid]
-              puts "Chain integrity verified: #{verify_result[:records_checked]} warm records"
+              cli_output.puts "Chain integrity verified: #{verify_result[:records_checked]} warm records"
             else
-              puts "WARNING: chain broken in warm tier after archival (#{verify_result[:broken_links].count} links)"
+              cli_output.puts "WARNING: chain broken in warm tier after archival (#{verify_result[:broken_links].count} links)"
             end
           end
         end
 
-        puts Legion::JSON.dump({ warm: warm_result, cold: cold_result }) if options[:json]
+        cli_output.puts Legion::JSON.dump({ warm: warm_result, cold: cold_result }) if options[:json]
       end
 
       desc 'verify_chain', 'Verify hash chain integrity for a specific tier and date range'
@@ -143,12 +145,12 @@ module Legion
         )
 
         if options[:json]
-          puts Legion::JSON.dump(result)
+          cli_output.puts Legion::JSON.dump(result)
         elsif result[:valid]
-          puts "Chain valid (#{tier}): #{result[:records_checked]} records verified"
+          cli_output.puts "Chain valid (#{tier}): #{result[:records_checked]} records verified"
         else
-          puts "CHAIN BROKEN in #{tier} tier — #{result[:broken_links].count} broken link(s)"
-          result[:broken_links].each { |l| puts "  record ##{l[:id]}: expected #{l[:expected]}, got #{l[:got]}" }
+          cli_output.puts "CHAIN BROKEN in #{tier} tier — #{result[:broken_links].count} broken link(s)"
+          result[:broken_links].each { |l| cli_output.puts "  record ##{l[:id]}: expected #{l[:expected]}, got #{l[:got]}" }
           exit 1
         end
       end
@@ -161,13 +163,13 @@ module Legion
         Connection.ensure_data
 
         unless Legion::Audit::Archiver.enabled?
-          puts 'Audit retention is disabled.'
+          cli_output.puts 'Audit retention is disabled.'
           return
         end
 
         db = Legion::Data.connection
         unless db&.table_exists?(:audit_archive_manifests)
-          puts 'No archive manifests table found. Has migration 039 been run?'
+          cli_output.puts 'No archive manifests table found. Has migration 039 been run?'
           exit 1
         end
 
@@ -178,7 +180,7 @@ module Legion
                     .all
 
         if manifests.empty?
-          puts "No cold archives found for date: #{options[:date]}"
+          cli_output.puts "No cold archives found for date: #{options[:date]}"
           exit 1
         end
 
@@ -196,9 +198,9 @@ module Legion
 
         result = { restored: restored, manifests: manifests.count }
         if options[:json]
-          puts Legion::JSON.dump(result)
+          cli_output.puts Legion::JSON.dump(result)
         else
-          puts "Restored #{restored} records from #{manifests.count} cold archive(s) to warm tier"
+          cli_output.puts "Restored #{restored} records from #{manifests.count} cold archive(s) to warm tier"
         end
       end
     end

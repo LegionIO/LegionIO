@@ -1,8 +1,10 @@
 # frozen_string_literal: true
 
+require 'legion/cli/command'
+
 module Legion
   class Cli
-    class Function < Thor
+    class Function < Legion::CLI::Command
       desc 'find', 'find'
       option :internal, type: :boolean, default: false
       def find

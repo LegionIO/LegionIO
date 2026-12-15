@@ -1,10 +1,10 @@
 # frozen_string_literal: true
 
-require 'thor'
+require 'legion/cli/command'
 
 module Legion
   module CLI
-    class Payroll < Thor
+    class Payroll < Legion::CLI::Command
       def self.exit_on_failure? = true
 
       desc 'summary', 'Show workforce payroll summary'

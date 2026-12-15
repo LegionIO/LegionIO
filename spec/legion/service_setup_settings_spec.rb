@@ -10,6 +10,7 @@ RSpec.describe Legion::Service do
     before do
       stub_const('Legion::Settings', Class.new do
         def self.load(**); end
+        def self.merge_settings(*); end
 
         def self.loaded?
           false

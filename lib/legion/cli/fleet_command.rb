@@ -1,13 +1,13 @@
 # frozen_string_literal: true
 
-require 'thor'
+require 'legion/cli/command'
 require_relative 'api_client'
 require_relative 'output'
 require_relative 'connection'
 
 module Legion
   module CLI
-    class FleetCommand < Thor
+    class FleetCommand < Legion::CLI::Command
       def self.exit_on_failure?
         true
       end
@@ -28,15 +28,15 @@ module Legion
           out.header('Fleet Pipeline Status')
           out.spacer
 
-          puts "  Active work items: #{data[:active_work_items] || 0}"
-          puts "  Workers:           #{data[:workers] || 0}"
+          cli_output.puts "  Active work items: #{data[:active_work_items] || 0}"
+          cli_output.puts "  Workers:           #{data[:workers] || 0}"
           out.spacer
 
           if data[:queues]&.any?
             rows = data[:queues].map { |q| [q[:name], q[:depth].to_s] }
             out.table(%w[Queue Depth], rows)
           else
-            puts '  No fleet queues found'
+            cli_output.puts '  No fleet queues found'
           end
         end
       end
@@ -51,7 +51,7 @@ module Legion
         if options[:json]
           out.json(items)
         elsif items.empty?
-          puts '  No pending approvals'
+          cli_output.puts '  No pending approvals'
         else
           out.header('Pending Approvals')
           rows = items.first(options[:limit]).map do |item|
@@ -71,7 +71,7 @@ module Legion
           out.json(result)
         elsif result[:success]
           out.success("Approved work item #{id} (#{result[:work_item_id]})")
-          puts "  Pipeline resumed: #{result[:resumed]}"
+          cli_output.puts "  Pipeline resumed: #{result[:resumed]}"
         else
           out.error("Approval failed: #{result[:error]}")
           raise SystemExit, 1
@@ -90,10 +90,10 @@ module Legion
           out.json(result)
         elsif result[:success]
           out.success("Added #{source} as fleet source")
-          puts "  Absorber: #{result[:absorber]}" if result[:absorber]
-          puts "  Webhook:  #{result[:webhook_url]}" if result[:webhook_url]
+          cli_output.puts "  Absorber: #{result[:absorber]}" if result[:absorber]
+          cli_output.puts "  Webhook:  #{result[:webhook_url]}" if result[:webhook_url]
           out.spacer
-          puts '  The fleet will now process incoming events from this source.'
+          cli_output.puts '  The fleet will now process incoming events from this source.'
         else
           out.error("Failed to add source: #{result[:error]}")
           raise SystemExit, 1
@@ -111,26 +111,22 @@ module Legion
           else
             out.header('Fleet Configuration')
             out.spacer
-            puts "  Enabled:  #{fleet_settings[:enabled] || false}"
-            puts "  Sources:  #{(fleet_settings[:sources] || []).join(', ').then { |s| s.empty? ? 'none' : s }}"
+            cli_output.puts "  Enabled:  #{fleet_settings[:enabled] || false}"
+            cli_output.puts "  Sources:  #{(fleet_settings[:sources] || []).join(', ').then { |s| s.empty? ? 'none' : s }}"
             out.spacer
 
-            puts '  Defaults:'
-            puts "    Planning:       #{fleet_settings.dig(:planning, :enabled) ? 'enabled' : 'disabled'}"
-            puts "    Validation:     #{fleet_settings.dig(:validation, :enabled) ? 'enabled' : 'disabled'}"
-            puts "    Max iterations: #{fleet_settings.dig(:implementation, :max_iterations) || 5}"
-            puts "    Validators:     #{fleet_settings.dig(:implementation, :validators) || 3}"
-            puts "    Isolation:      #{fleet_settings.dig(:workspace, :isolation) || 'worktree'}"
+            cli_output.puts '  Defaults:'
+            cli_output.puts "    Planning:       #{fleet_settings.dig(:planning, :enabled) ? 'enabled' : 'disabled'}"
+            cli_output.puts "    Validation:     #{fleet_settings.dig(:validation, :enabled) ? 'enabled' : 'disabled'}"
+            cli_output.puts "    Max iterations: #{fleet_settings.dig(:implementation, :max_iterations) || 5}"
+            cli_output.puts "    Validators:     #{fleet_settings.dig(:implementation, :validators) || 3}"
+            cli_output.puts "    Isolation:      #{fleet_settings.dig(:workspace, :isolation) || 'worktree'}"
           end
         end
       end
 
       no_commands do
         include ApiClient
-
-        def formatter
-          @formatter ||= Output::Formatter.new(json: options[:json], color: !options[:no_color])
-        end
 
         private
 

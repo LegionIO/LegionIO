@@ -56,6 +56,23 @@ RSpec.describe Legion::Extensions::Actors::Subscription do
     end
   end
 
+  describe '#process_message encrypted/pk handling' do
+    it 'decrypts a keypair payload without requiring a public-key header' do
+      keypair = OpenSSL::PKey::RSA.new(2048)
+      allow(Legion::Crypt).to receive(:private_key).and_return(keypair)
+      plaintext = Legion::JSON.dump({ ok: true })
+      ciphertext = Legion::Crypt.encrypt_from_keypair(
+        message: plaintext,
+        pub_key: keypair.public_key.to_pem
+      )
+      metadata = metadata_for(content_encoding: 'encrypted/pk', headers: {})
+
+      message = actor.process_message(ciphertext, metadata, delivery_info)
+
+      expect(message).to include(ok: true, routing_key: 'lex.test.runner')
+    end
+  end
+
   def metadata_for(content_encoding: 'encrypted/cs', content_type: 'application/json', headers: {})
     instance_double(
       Bunny::MessageProperties,

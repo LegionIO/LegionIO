@@ -70,9 +70,14 @@ module Legion
       class Formatter
         attr_reader :json_mode, :color_enabled
 
-        def initialize(json: false, color: true)
+        def initialize(json: false, color: true, output: nil)
           @json_mode = json
-          @color_enabled = color && $stdout.tty? && !json
+          @output = output
+          @color_enabled = color && self.output.tty? && !json
+        end
+
+        def output
+          @output || $stdout
         end
 
         def colorize(text, color)
@@ -104,22 +109,22 @@ module Legion
         end
 
         def banner(version: nil)
-          puts Theme.render_banner(version: version, color: @color_enabled)
+          output.puts Theme.render_banner(version: version, color: @color_enabled)
         end
 
         def header(text)
           return if @json_mode
 
           if @color_enabled
-            puts "#{COLORS[:bold]}#{COLORS[:heading]}#{text}#{COLORS[:reset]}"
+            output.puts "#{COLORS[:bold]}#{COLORS[:heading]}#{text}#{COLORS[:reset]}"
           else
-            puts text
+            output.puts text
           end
         end
 
         def detail(hash, indent: 0)
           if @json_mode
-            puts Output.encode_json(hash)
+            output.puts Output.encode_json(hash)
             return
           end
 
@@ -134,73 +139,73 @@ module Legion
                   when nil   then colorize('(none)', :disabled)
                   else value.to_s
                   end
-            puts "#{pad}  #{label} #{val}"
+            output.puts "#{pad}  #{label} #{val}"
           end
         end
 
         def table(headers, rows, title: nil)
           if @json_mode
             json_rows = rows.map { |row| headers.zip(row).to_h }
-            puts Output.encode_json(title ? { title: title, data: json_rows } : json_rows)
+            output.puts Output.encode_json(title ? { title: title, data: json_rows } : json_rows)
             return
           end
 
-          return puts dim('  (no results)') if rows.empty?
+          return output.puts dim('  (no results)') if rows.empty?
 
           all_rows = [headers] + rows
           widths = headers.each_index.map do |i|
             all_rows.map { |r| strip_ansi(r[i].to_s).length }.max
           end
 
-          puts if title
+          output.puts if title
           header_line = headers.each_with_index.map { |h, i| colorize(h.to_s.upcase.ljust(widths[i]), :heading) }.join('  ')
-          puts "  #{header_line}"
-          puts "  #{widths.map { |w| colorize('─' * w, :border) }.join('  ')}"
+          output.puts "  #{header_line}"
+          output.puts "  #{widths.map { |w| colorize('─' * w, :border) }.join('  ')}"
 
           rows.each do |row|
             line = row.each_with_index.map { |cell, i| cell.to_s.ljust(widths[i]) }.join('  ')
-            puts "  #{line}"
+            output.puts "  #{line}"
           end
         end
 
         def success(message)
           if @json_mode
-            puts Output.encode_json(success: true, message: message)
+            output.puts Output.encode_json(success: true, message: message)
           else
-            puts "  #{colorize('»', :accent)} #{message}"
+            output.puts "  #{colorize('»', :accent)} #{message}"
           end
         end
 
         def warn(message)
           if @json_mode
-            puts Output.encode_json(warning: true, message: message)
+            output.puts Output.encode_json(warning: true, message: message)
           else
-            puts "  #{colorize('»', :caution)} #{message}"
+            output.puts "  #{colorize('»', :caution)} #{message}"
           end
         end
 
         def info(message)
           if @json_mode
-            puts Output.encode_json(info: true, message: message)
+            output.puts Output.encode_json(info: true, message: message)
           else
-            puts "  #{colorize('»', :accent)} #{message}"
+            output.puts "  #{colorize('»', :accent)} #{message}"
           end
         end
 
         def error(message)
           if @json_mode
-            puts Output.encode_json(error: true, message: message)
+            output.puts Output.encode_json(error: true, message: message)
           else
             warn "  #{colorize('»', :critical)} #{colorize(message, :critical)}"
           end
         end
 
         def json(data)
-          puts Output.encode_json(data)
+          output.puts Output.encode_json(data)
         end
 
         def spacer
-          puts unless @json_mode
+          output.puts unless @json_mode
         end
 
         private

@@ -1,10 +1,10 @@
 # frozen_string_literal: true
 
-require 'thor'
+require 'legion/cli/command'
 
 module Legion
   module CLI
-    class DashboardCommand < Thor
+    class DashboardCommand < Legion::CLI::Command
       namespace 'dashboard'
 
       desc 'start', 'Launch the TUI dashboard'
@@ -17,22 +17,22 @@ module Legion
         fetcher = Dashboard::DataFetcher.new(base_url: options[:url])
         renderer = Dashboard::Renderer.new
 
-        puts 'Starting dashboard... (press q to quit)'
+        cli_output.puts 'Starting dashboard... (press q to quit)'
         loop do
           system('clear') || system('cls')
           data = fetcher.summary
-          puts renderer.render(data)
+          cli_output.puts renderer.render(data)
 
-          ready = $stdin.wait_readable(options[:refresh])
+          ready = cli_input.wait_readable(options[:refresh])
           if ready
-            input = $stdin.getc
+            input = cli_input.getc
             break if input == 'q'
           end
         rescue Interrupt
           Legion::Logging.debug('DashboardCommand#start interrupted by user') if defined?(Legion::Logging)
           break
         end
-        puts 'Dashboard stopped.'
+        cli_output.puts 'Dashboard stopped.'
       end
 
       default_task :start

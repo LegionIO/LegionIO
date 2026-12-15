@@ -52,7 +52,10 @@ module Legion
 
         def self.register_invoke(app)
           app.post '/api/skills/invoke' do
-            return json_error('skills_unavailable', 'Skills unavailable', status_code: 503) unless skills_registry_available?
+            return json_error('skills_unavailable', 'Skills unavailable', status_code: 503) unless skills_registry_available? &&
+                                                                                                   defined?(Legion::LLM::Inference::Conversation) &&
+                                                                                                   defined?(Legion::LLM::Inference::Request) &&
+                                                                                                   defined?(Legion::LLM::Inference::Executor)
 
             body       = parse_request_body
             skill_name = body[:skill_name]
@@ -63,9 +66,7 @@ module Legion
 
             conv_id = body[:conversation_id] || "conv_#{SecureRandom.hex(8)}"
             begin
-              Legion::LLM::ConversationStore.set_skill_state(conv_id, skill_key: skill_name, resume_at: 0)
-              require 'legion/llm/inference' unless defined?(Legion::LLM::Inference::Request) &&
-                                                    defined?(Legion::LLM::Inference::Executor)
+              Legion::LLM::Inference::Conversation.set_skill_state(conv_id, skill_key: skill_name, resume_at: 0)
 
               req = Legion::LLM::Inference::Request.build(
                 messages:        [{ role: :user, content: body[:initial_message] || 'start skill' }],
@@ -77,7 +78,8 @@ module Legion
               json_response({ conversation_id: conv_id, content: result.message[:content],
                               skill_name: skill_name })
             rescue StandardError => e
-              Legion::LLM::ConversationStore.clear_skill_state(conv_id)
+              Legion::Logging.warn("Skills#invoke failed: #{e.message}")
+              Legion::LLM::Inference::Conversation.clear_skill_state(conv_id)
               json_error('internal_error', e.message, status_code: 500)
             end
           end
@@ -85,13 +87,13 @@ module Legion
 
         def self.register_cancel(app)
           app.delete '/api/skills/active/:conversation_id' do
+            return json_error('skills_unavailable', 'Skills unavailable', status_code: 503) unless defined?(Legion::LLM::Inference::Conversation)
+
             conv_id = params[:conversation_id]
-            if defined?(Legion::LLM::ConversationStore)
-              state = Legion::LLM::ConversationStore.cancel_skill!(conv_id)
-              if state && defined?(Legion::Events)
-                Legion::Events.emit('skill.cancelled', conversation_id: conv_id,
-                                                       skill_name:      state[:skill_key])
-              end
+            state = Legion::LLM::Inference::Conversation.cancel_skill!(conv_id)
+            if state && defined?(Legion::Events)
+              Legion::Events.emit('skill.cancelled', conversation_id: conv_id,
+                                                     skill_name:      state[:skill_key])
             end
             status 204
           end

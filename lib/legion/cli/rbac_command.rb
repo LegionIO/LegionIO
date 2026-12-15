@@ -1,8 +1,10 @@
 # frozen_string_literal: true
 
+require 'legion/cli/command'
+
 module Legion
   module CLI
-    class Rbac < Thor
+    class Rbac < Legion::CLI::Command
       def self.exit_on_failure?
         true
       end
@@ -47,12 +49,12 @@ module Legion
                      })
           else
             out.header("Role: #{role.name}")
-            puts "  #{role.description}"
-            puts "  Cross-team: #{role.cross_team? ? 'yes' : 'no'}"
-            puts "\n  Permissions:"
-            role.permissions.each { |p| puts "    #{p.resource_pattern} -> #{p.actions.join(', ')}" }
-            puts "\n  Deny rules:"
-            role.deny_rules.each { |d| puts "    #{d.resource_pattern}#{" (above level #{d.above_level})" if d.above_level}" }
+            cli_output.puts "  #{role.description}"
+            cli_output.puts "  Cross-team: #{role.cross_team? ? 'yes' : 'no'}"
+            cli_output.puts "\n  Permissions:"
+            role.permissions.each { |p| cli_output.puts "    #{p.resource_pattern} -> #{p.actions.join(', ')}" }
+            cli_output.puts "\n  Deny rules:"
+            role.deny_rules.each { |d| cli_output.puts "    #{d.resource_pattern}#{" (above level #{d.above_level})" if d.above_level}" }
           end
         end
       end
@@ -164,18 +166,14 @@ module Legion
             out.json(result)
           else
             status = result[:allowed] ? 'ALLOWED' : 'DENIED'
-            puts "  #{status}: #{principal_id} -> #{options[:action]} #{resource}"
-            puts "  Reason: #{result[:reason]}" if result[:reason]
-            puts "  Would deny: #{result[:would_deny]}" if result[:would_deny]
+            cli_output.puts "  #{status}: #{principal_id} -> #{options[:action]} #{resource}"
+            cli_output.puts "  Reason: #{result[:reason]}" if result[:reason]
+            cli_output.puts "  Would deny: #{result[:would_deny]}" if result[:would_deny]
           end
         end
       end
 
       no_commands do
-        def formatter
-          @formatter ||= Output::Formatter.new(json: options[:json], color: !options[:no_color])
-        end
-
         private
 
         def with_rbac

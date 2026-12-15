@@ -1,13 +1,13 @@
 # frozen_string_literal: true
 
-require 'English'
-require 'thor'
+require 'open3'
+require 'legion/cli/command'
 require 'rbconfig'
 require 'legion/cli/output'
 
 module Legion
   module CLI
-    class Features < Thor
+    class Features < Legion::CLI::Command
       namespace 'features'
 
       def self.exit_on_failure?
@@ -99,18 +99,11 @@ module Legion
           statuses.each { |s| print_bundle_status(out, s) }
           out.spacer
           installed_count = statuses.count { |s| s[:missing].empty? }
-          puts "  #{installed_count} of #{statuses.size} bundle(s) fully installed"
+          cli_output.puts "  #{installed_count} of #{statuses.size} bundle(s) fully installed"
         end
       end
 
       no_commands do
-        def formatter
-          @formatter ||= Output::Formatter.new(
-            json:  options[:json],
-            color: !options[:no_color]
-          )
-        end
-
         private
 
         def prompt_bundle_selection(out)
@@ -135,7 +128,7 @@ module Legion
           selected
         rescue ::TTY::Reader::InputInterrupt, Interrupt
           out.spacer
-          puts '  Cancelled.'
+          cli_output.puts '  Cancelled.'
           []
         end
 
@@ -180,12 +173,12 @@ module Legion
                  else
                    out.colorize("#{status[:missing].size} missing", :muted)
                  end
-          puts "  #{out.colorize(status[:label].ljust(24), :label)} #{icon}"
+          cli_output.puts "  #{out.colorize(status[:label].ljust(24), :label)} #{icon}"
           status[:installed].each do |g|
-            puts "    #{out.colorize(g[:name], :success)} #{g[:version]}"
+            cli_output.puts "    #{out.colorize(g[:name], :success)} #{g[:version]}"
           end
           status[:missing].each do |g|
-            puts "    #{out.colorize(g, :muted)} (not installed)"
+            cli_output.puts "    #{out.colorize(g, :muted)} (not installed)"
           end
         end
 
@@ -196,7 +189,7 @@ module Legion
                      gems: installed.map { |g| { name: g, version: gem_version(g) } })
           else
             out.success("All gems already installed for: #{labels}")
-            installed.each { |g| puts "  #{g} #{gem_version(g)}" }
+            installed.each { |g| cli_output.puts "  #{g} #{gem_version(g)}" }
           end
         end
 
@@ -208,8 +201,8 @@ module Legion
           else
             out.header("Feature install dry run: #{labels}")
             out.spacer
-            missing.each { |g| puts "  #{out.colorize('install', :accent)} #{g}" }
-            installed.each { |g| puts "  #{out.colorize('skip', :muted)} #{g} #{gem_version(g)} (already installed)" }
+            missing.each { |g| cli_output.puts "  #{out.colorize('install', :accent)} #{g}" }
+            installed.each { |g| cli_output.puts "  #{out.colorize('skip', :muted)} #{g} #{gem_version(g)} (already installed)" }
           end
         end
 
@@ -217,7 +210,7 @@ module Legion
           labels = selected.map { |k| BUNDLES[k][:label] }.join(', ')
           out.header("Installing: #{labels}") unless options[:json]
           out.spacer unless options[:json]
-          puts "  #{missing.size} gem(s) to install, #{installed.size} already present" unless options[:json]
+          cli_output.puts "  #{missing.size} gem(s) to install, #{installed.size} already present" unless options[:json]
           out.spacer unless options[:json]
 
           gem_bin = File.join(RbConfig::CONFIG['bindir'], 'gem')
@@ -235,7 +228,7 @@ module Legion
               out.success("#{successes.size} gem(s) installed successfully")
             else
               out.error("#{failures.size} gem(s) failed to install")
-              failures.each { |f| puts "  #{f[:name]}: #{f[:error]}" }
+              failures.each { |f| cli_output.puts "  #{f[:name]}: #{f[:error]}" }
               out.spacer
               out.success("#{successes.size} gem(s) installed") unless successes.empty?
             end
@@ -244,9 +237,9 @@ module Legion
         end
 
         def install_gem(name, gem_bin, out)
-          puts "  Installing #{name}..." unless options[:json]
-          output = `#{gem_bin} install #{name} --no-document 2>&1`
-          if $CHILD_STATUS.success?
+          cli_output.puts "  Installing #{name}..." unless options[:json]
+          output, status = Open3.capture2e(gem_bin, 'install', name, '--no-document')
+          if status.success?
             out.success("  #{name} installed") unless options[:json]
             { name: name, status: 'installed' }
           else
@@ -257,14 +250,14 @@ module Legion
 
         def suggest_next_steps(out, selected)
           out.spacer
-          puts '  Next steps:'
+          cli_output.puts '  Next steps:'
           if selected.include?(:cognitive) || selected.include?(:ai)
-            puts '    legion start          # full daemon with cognitive stack'
-            puts '    legion start --lite   # single-process, no external services'
-            puts '    legion chat           # interactive AI conversation'
+            cli_output.puts '    legion start          # full daemon with cognitive stack'
+            cli_output.puts '    legion start --lite   # single-process, no external services'
+            cli_output.puts '    legion chat           # interactive AI conversation'
           end
-          puts '    legion features list   # verify installed bundles'
-          puts '    legion doctor          # check environment health'
+          cli_output.puts '    legion features list   # verify installed bundles'
+          cli_output.puts '    legion doctor          # check environment health'
         end
       end
     end

@@ -1,10 +1,10 @@
 # frozen_string_literal: true
 
-require 'thor'
+require 'legion/cli/command'
 
 module Legion
   module CLI
-    class Marketplace < Thor
+    class Marketplace < Legion::CLI::Command
       def self.exit_on_failure?
         true
       end
@@ -85,7 +85,7 @@ module Legion
         else
           rows = extensions.map { |e| [e.name, e.version.to_s, e.status.to_s, e.risk_tier] }
           out.table(%w[Name Version Status Tier], rows)
-          puts "  #{extensions.size} extension(s)"
+          cli_output.puts "  #{extensions.size} extension(s)"
         end
       end
 
@@ -105,7 +105,7 @@ module Legion
         else
           result[:checks].each do |check|
             color = check[:status] == :fail ? :critical : :nominal
-            puts "  #{out.colorize(check[:check].to_s.ljust(25), color)} #{check[:status]} - #{check[:details]}"
+            cli_output.puts "  #{out.colorize(check[:check].to_s.ljust(25), color)} #{check[:status]} - #{check[:details]}"
           end
           if result[:passed]
             out.success('Scan PASSED')
@@ -155,7 +155,7 @@ module Legion
         else
           rows = pending.map { |e| [e.name, e.version.to_s, e.author.to_s, e.submitted_at.to_s] }
           out.table(%w[Name Version Author Submitted], rows)
-          puts "  #{pending.size} pending review(s)"
+          cli_output.puts "  #{pending.size} pending review(s)"
         end
       end
 
@@ -266,7 +266,7 @@ module Legion
           out.success("'#{name}' installed successfully")
         else
           out.error("Failed to install '#{name}'")
-          puts result[:output] if result[:output]
+          cli_output.puts result[:output] if result[:output]
         end
       end
 
@@ -359,13 +359,6 @@ module Legion
       end
 
       no_commands do
-        def formatter
-          @formatter ||= Output::Formatter.new(
-            json:  options[:json],
-            color: !options[:no_color]
-          )
-        end
-
         def build_extension_list
           if options[:approved]
             Legion::Registry.approved

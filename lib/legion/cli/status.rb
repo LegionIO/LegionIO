@@ -41,14 +41,14 @@ module Legion
 
           ready = api_status[:ready]
           out.header('Legion Service')
-          puts "  #{out.colorize('STATUS:', :cyan)} #{ready ? out.colorize('RUNNING', :green) : out.colorize('STARTING', :yellow)}"
+          out.output.puts "  #{out.colorize('STATUS:', :cyan)} #{ready ? out.colorize('RUNNING', :green) : out.colorize('STARTING', :yellow)}"
           out.spacer
 
           if api_status[:components]
             out.header('Components')
             api_status[:components].each do |component, is_ready|
               status_str = is_ready ? out.colorize('ready', :green) : out.colorize('not ready', :yellow)
-              puts "  #{component.to_s.ljust(15)} #{status_str}"
+              out.output.puts "  #{component.to_s.ljust(15)} #{status_str}"
             end
           end
 
@@ -58,7 +58,7 @@ module Legion
 
           pid = File.read(pidfile).to_i
           out.spacer
-          puts "  #{out.colorize('PID:', :cyan)} #{pid} (#{pidfile})"
+          out.output.puts "  #{out.colorize('PID:', :cyan)} #{pid} (#{pidfile})"
         end
 
         def show_static(out, options)
@@ -72,13 +72,13 @@ module Legion
           end
 
           out.header('Legion Service')
-          puts "  #{out.colorize('STATUS:', :cyan)} #{out.colorize('NOT RUNNING', :red)}"
+          out.output.puts "  #{out.colorize('STATUS:', :cyan)} #{out.colorize('NOT RUNNING', :red)}"
           out.spacer
 
           lexs = discovered_lexs
           out.header("Installed Extensions (#{lexs.size})")
           lexs.each do |name, version|
-            puts "  #{out.colorize(name.ljust(20), :cyan)} #{version}"
+            out.output.puts "  #{out.colorize(name.ljust(20), :cyan)} #{version}"
           end
 
           out.spacer
@@ -87,7 +87,7 @@ module Legion
             exists = Dir.exist?(path)
             marker = exists ? out.colorize('*', :green) : out.colorize(' ', :gray)
             path_str = exists ? path : out.colorize(path, :gray)
-            puts "  #{marker} #{path_str}"
+            out.output.puts "  #{marker} #{path_str}"
           end
         end
 

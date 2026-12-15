@@ -1,99 +1,73 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
-require 'legion/service'
+require 'legion/crypt'
+require 'legion/crypt/mtls'
+require 'legion/crypt/cert_rotation'
+require 'timeout'
 
 RSpec.describe Legion::Service do
-  describe '#setup_mtls_rotation' do
-    let(:service) { described_class.allocate }
+  let(:service) { described_class.allocate }
+  let(:issued) { Queue.new }
+  let(:vault_client) { double('VaultClient') }
+  let(:certificate) do
+    double(data: { certificate: 'certificate', private_key: 'private-key', ca_chain: [],
+                   serial_number: 'spec-serial', expiration: Time.now.to_i + 3600 })
+  end
 
-    context 'when security.mtls.enabled is false' do
-      before do
-        allow(Legion::Settings).to receive(:[]).and_call_original
-        allow(Legion::Settings).to receive(:[]).with(:security).and_return(
-          { mtls: { enabled: false } }
-        )
-      end
+  around do |example|
+    original_loader = Legion::Settings.loader
+    Legion::Settings.loader = Legion::Settings::Loader.new
+    Legion::Settings.merge_settings(:crypt, Legion::Crypt::Settings.default)
+    Legion::Settings.loader.settings[:security] = { mtls: { enabled: false } }
+    Legion::Settings[:client][:name] = 'spec-node'
+    example.run
+  ensure
+    Legion::Settings.loader = original_loader
+  end
 
-      it 'does not start CertRotation' do
-        cert_rotation_class = double('CertRotationClass')
-        stub_const('Legion::Crypt::CertRotation', cert_rotation_class)
-        expect(cert_rotation_class).not_to receive(:new)
-        service.send(:setup_mtls_rotation)
-      end
-    end
+  after do
+    service.shutdown_mtls_rotation
+  end
 
-    context 'when security.mtls.enabled is true' do
-      let(:rotation_instance) { double('CertRotation', start: nil, stop: nil) }
-      let(:cert_rotation_class) { double('CertRotationClass') }
-
-      before do
-        allow(Legion::Settings).to receive(:[]).and_call_original
-        allow(Legion::Settings).to receive(:[]).with(:security).and_return(
-          { mtls: { enabled: true } }
-        )
-        stub_const('Legion::Crypt::CertRotation', cert_rotation_class)
-        stub_const('Legion::Crypt::Mtls', Module.new)
-        allow(Legion::Crypt::Mtls).to receive(:enabled?).and_return(true)
-        allow(cert_rotation_class).to receive(:new).and_return(rotation_instance)
-      end
-
-      it 'creates and starts CertRotation' do
-        expect(cert_rotation_class).to receive(:new).and_return(rotation_instance)
-        expect(rotation_instance).to receive(:start)
-        service.send(:setup_mtls_rotation)
-      end
-
-      it 'stores the rotation instance' do
-        service.send(:setup_mtls_rotation)
-        expect(service.instance_variable_get(:@cert_rotation)).to eq rotation_instance
-      end
-    end
-
-    context 'when security settings are missing entirely' do
-      before do
-        allow(Legion::Settings).to receive(:[]).and_call_original
-        allow(Legion::Settings).to receive(:[]).with(:security).and_return(nil)
-      end
-
-      it 'does not raise' do
-        expect { service.send(:setup_mtls_rotation) }.not_to raise_error
-      end
-
-      it 'does not start CertRotation' do
-        cert_rotation_class = double('CertRotationClass')
-        stub_const('Legion::Crypt::CertRotation', cert_rotation_class)
-        expect(cert_rotation_class).not_to receive(:new)
-        service.send(:setup_mtls_rotation)
-      end
+  before do
+    allow(Legion::Crypt).to receive(:vault_client).and_return(vault_client)
+    allow(vault_client).to receive(:logical_write) do
+      issued << true
+      certificate
     end
   end
 
-  describe '#shutdown_mtls_rotation' do
-    let(:service) { described_class.allocate }
+  describe '#setup_mtls_rotation' do
+    it 'starts the real rotation worker from the canonical flag despite a disabled legacy flag' do
+      Legion::Settings[:crypt][:mtls][:enabled] = true
 
-    context 'when @cert_rotation is set' do
-      let(:rotation_instance) { double('CertRotation', stop: nil) }
+      service.setup_mtls_rotation
+      rotation = service.instance_variable_get(:@cert_rotation)
+      Timeout.timeout(2) { issued.pop }
 
-      before do
-        service.instance_variable_set(:@cert_rotation, rotation_instance)
-      end
-
-      it 'calls stop on the rotation instance' do
-        expect(rotation_instance).to receive(:stop)
-        service.send(:shutdown_mtls_rotation)
-      end
-
-      it 'nils out @cert_rotation' do
-        service.send(:shutdown_mtls_rotation)
-        expect(service.instance_variable_get(:@cert_rotation)).to be_nil
-      end
+      expect(rotation.running?).to be true
+      service.shutdown_mtls_rotation
+      expect(rotation.running?).to be false
+      expect(service.instance_variable_get(:@cert_rotation)).to be_nil
     end
 
-    context 'when @cert_rotation is nil' do
-      it 'does not raise' do
-        expect { service.send(:shutdown_mtls_rotation) }.not_to raise_error
-      end
+    it 'does not start rotation from the legacy flag when the canonical flag is disabled' do
+      Legion::Settings[:security][:mtls][:enabled] = true
+      Legion::Settings[:crypt][:mtls][:enabled] = false
+
+      service.setup_mtls_rotation
+
+      expect(service.instance_variable_get(:@cert_rotation)).to be_nil
+      expect(vault_client).not_to have_received(:logical_write)
+    end
+
+    it 'keeps rotation disabled with the complete registered Crypt defaults' do
+      service.setup_mtls_rotation
+
+      expect(Legion::Settings[:crypt][:mtls][:enabled]).to be false
+      expect(service.instance_variable_get(:@cert_rotation)).to be_nil
+      expect(vault_client).not_to have_received(:logical_write)
     end
   end
 end

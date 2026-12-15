@@ -2,33 +2,7 @@
 
 require_relative 'api_spec_helper'
 require 'legion/api/token'
-
-# Stub Legion::Rbac::EntraClaimsMapper if legion-rbac is not installed
-unless defined?(Legion::Rbac::EntraClaimsMapper)
-  module Legion
-    module Rbac
-      module EntraClaimsMapper
-        DEFAULT_ROLE_MAP = {
-          'Legion.Admin'      => 'admin',
-          'Legion.Supervisor' => 'supervisor',
-          'Legion.Worker'     => 'worker',
-          'Legion.Observer'   => 'governance-observer'
-        }.freeze
-
-        module_function
-
-        def map_claims(entra_claims, role_map: DEFAULT_ROLE_MAP, group_map: {}, default_role: 'worker') # rubocop:disable Lint/UnusedMethodArgument
-          roles = []
-          Array(entra_claims[:roles]).each do |r|
-            roles << role_map[r] if role_map[r]
-          end
-          roles << default_role if roles.empty?
-          { sub: entra_claims[:oid], name: entra_claims[:name], roles: roles, team: entra_claims[:tid], scope: 'human' }
-        end
-      end
-    end
-  end
-end
+require 'legion/rbac/entra_claims_mapper'
 
 RSpec.describe 'Auth API' do
   include Rack::Test::Methods
@@ -39,21 +13,37 @@ RSpec.describe 'Auth API' do
 
   before(:all) { ApiSpecSetup.configure_settings }
 
+  let(:audience) { 'legion-api' }
+
+  let(:signing_key) { OpenSSL::PKey::RSA.generate(2048) }
+
+  let(:signed_token) do
+    ::JWT.encode(
+      { oid: 'user-oid', name: 'Jane Doe', tid: 'tenant-1', roles: ['Legion.Supervisor'], groups: [],
+        iss: 'https://login.microsoftonline.com/tenant-1/v2.0', aud: audience, exp: Time.now.to_i + 300 },
+      signing_key, 'RS256', { kid: 'auth-spec-key' }
+    )
+  end
+
   let(:valid_body) do
     {
       grant_type:    'urn:ietf:params:oauth:grant-type:token-exchange',
-      subject_token: 'entra-jwt-token'
+      subject_token: signed_token
     }
   end
 
-  let(:entra_claims) do
-    { oid: 'user-oid', name: 'Jane Doe', tid: 'tenant-1',
-      roles: ['Legion.Supervisor'], groups: [] }
+  def signed_token_for(token_audience)
+    ::JWT.encode(
+      { oid: 'user-oid', name: 'Jane Doe', tid: 'tenant-1', roles: ['Legion.Supervisor'], groups: [],
+        iss: 'https://login.microsoftonline.com/tenant-1/v2.0', aud: token_audience, exp: Time.now.to_i + 300 },
+      signing_key, 'RS256', { kid: 'auth-spec-key' }
+    )
   end
 
   let(:rbac_entra_settings) do
     {
       tenant_id:    'tenant-1',
+      client_id:    audience,
       role_map:     Legion::Rbac::EntraClaimsMapper::DEFAULT_ROLE_MAP,
       group_map:    {},
       default_role: 'worker'
@@ -69,7 +59,9 @@ RSpec.describe 'Auth API' do
   describe 'POST /api/auth/token' do
     context 'with valid Entra token' do
       before do
-        allow(Legion::Crypt::JWT).to receive(:verify_with_jwks).and_return(entra_claims)
+        allow(Legion::Crypt::JwksClient).to receive(:find_key)
+          .with('https://login.microsoftonline.com/tenant-1/discovery/v2.0/keys', 'auth-spec-key')
+          .and_return(signing_key.public_key)
         allow(Legion::API::Token).to receive(:issue_human_token).and_return('legion-jwt-123')
       end
 
@@ -87,6 +79,21 @@ RSpec.describe 'Auth API' do
           hash_including(msid: 'user-oid', roles: ['supervisor'])
         ).and_return('legion-jwt-123')
         post '/api/auth/token', Legion::JSON.dump(valid_body), 'CONTENT_TYPE' => 'application/json'
+      end
+    end
+
+    context 'with a token for another receiving application' do
+      let(:valid_body) { super().merge(subject_token: signed_token_for('other-api')) }
+
+      before do
+        allow(Legion::Crypt::JwksClient).to receive(:find_key).and_return(signing_key.public_key)
+      end
+
+      it 'returns 401 without trusting the token audience' do
+        post '/api/auth/token', Legion::JSON.dump(valid_body), 'CONTENT_TYPE' => 'application/json'
+
+        expect(last_response.status).to eq(401)
+        expect(Legion::JSON.load(last_response.body)[:error][:code]).to eq('invalid_token')
       end
     end
 
@@ -130,6 +137,17 @@ RSpec.describe 'Auth API' do
       it 'returns 500' do
         post '/api/auth/token', Legion::JSON.dump(valid_body), 'CONTENT_TYPE' => 'application/json'
         expect(last_response.status).to eq(500)
+      end
+    end
+    context 'with no receiving audience configured' do
+      let(:rbac_entra_settings) { { tenant_id: 'tenant-1', client_id: nil } }
+
+      it 'returns a controlled configuration failure before verification' do
+        expect(Legion::Crypt::JWT).not_to receive(:verify_with_jwks)
+        post '/api/auth/token', Legion::JSON.dump(valid_body), 'CONTENT_TYPE' => 'application/json'
+
+        expect(last_response.status).to eq(500)
+        expect(Legion::JSON.load(last_response.body)[:error][:code]).to eq('entra_audience_not_configured')
       end
     end
   end

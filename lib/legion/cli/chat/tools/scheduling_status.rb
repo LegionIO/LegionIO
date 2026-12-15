@@ -40,7 +40,7 @@ module Legion
             lines << ''
 
             if batch_available?
-              b = Legion::LLM::Batch.status
+              b = Legion::LLM::Scheduling::Batch.status
               lines << format('  Batch Queue: %<v>s', v: b[:enabled] ? 'enabled' : 'disabled')
               lines << format('  Queue Depth: %<v>d', v: b[:queue_size])
             else
@@ -67,7 +67,7 @@ module Legion
           def self.format_batch
             return 'Batch module not available.' unless batch_available?
 
-            b = Legion::LLM::Batch.status
+            b = Legion::LLM::Scheduling::Batch.status
             lines = ["LLM Batch Queue Detail:\n"]
             lines << format('  Enabled:        %<v>s', v: b[:enabled])
             lines << format('  Queue Size:     %<v>d', v: b[:queue_size])
@@ -92,7 +92,7 @@ module Legion
           end
 
           def self.batch_available?
-            defined?(Legion::LLM::Batch)
+            defined?(Legion::LLM::Scheduling::Batch)
           end
         end
       end

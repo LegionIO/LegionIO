@@ -6,7 +6,9 @@ require 'legion/service'
 # Specs for Phase 5 Credential Scoping — service.rb integration
 # Covers §8 of docs/plans/2026-04-07-credential-scoping-design.md
 RSpec.describe Legion::Service do
-  subject(:service) { described_class.allocate }
+  subject(:service) do
+    described_class.allocate.tap { |instance| instance.instance_variable_set(:@lifecycle_mutex, Mutex.new) }
+  end
 
   # ---------------------------------------------------------------------------
   # Helpers
@@ -160,6 +162,7 @@ RSpec.describe Legion::Service do
       readiness_mod = Module.new do
         def self.mark_ready(*) = nil
         def self.mark_skipped(*) = nil
+        def self.ready?(*) = true
       end
       stub_const('Legion::Readiness', readiness_mod)
 
@@ -238,6 +241,7 @@ RSpec.describe Legion::Service do
       readiness_mod = Module.new do
         def self.mark_ready(*) = nil
         def self.mark_skipped(*) = nil
+        def self.ready?(*) = true
       end
       stub_const('Legion::Readiness', readiness_mod)
 
@@ -533,7 +537,7 @@ RSpec.describe Legion::Service do
 
       extensions_mod = Module.new do
         def self.respond_to?(method, *) = method == :shutdown ? true : super
-        def self.shutdown = nil
+        def self.shutdown(**) = true
       end
       stub_const('Legion::Extensions', extensions_mod)
 
@@ -543,6 +547,8 @@ RSpec.describe Legion::Service do
 
       cache_mod = Module.new { def self.shutdown = nil }
       stub_const('Legion::Cache', cache_mod)
+
+      stub_const('Legion::Apollo', Module.new { def self.shutdown = nil })
     end
 
     context 'when Crypt responds to revoke_bootstrap_lease' do
@@ -587,12 +593,12 @@ RSpec.describe Legion::Service do
 
   describe '#reload — bootstrap fetch and resolve_secrets! after Crypt.start' do
     before do
-      # Stop the guard from early-exiting
-      service.instance_variable_set(:@reloading, false)
-
       allow(service).to receive(:shutdown_network_watchdog)
       allow(service).to receive(:shutdown_api)
       allow(service).to receive(:shutdown_apm)
+      allow(service).to receive(:shutdown_mcp_prewarm).and_return(true)
+      allow(service).to receive(:shutdown_audit_archiver).and_return(true)
+      allow(service).to receive(:shutdown_cluster_leader).and_return(true)
       allow(service).to receive(:shutdown_component)
       allow(service).to receive(:teardown_logging_transport)
       allow(service).to receive(:setup_transport)
@@ -601,7 +607,9 @@ RSpec.describe Legion::Service do
       allow(service).to receive(:setup_supervision)
       allow(service).to receive(:setup_identity)
       allow(service).to receive(:setup_apm)
-
+      allow(service).to receive(:setup_dispatch)
+      allow(service).to receive(:setup_mcp_prewarm)
+      allow(service).to receive(:setup_audit_archiver)
       # Stub Legion::Identity::Process to prevent double-leak from prior specs
       identity_process_stub = Module.new { def self.refresh_credentials = nil }
       stub_const('Legion::Identity::Process', identity_process_stub)
@@ -625,7 +633,7 @@ RSpec.describe Legion::Service do
       allow(service).to receive(:setup_gaia)
       allow(service).to receive(:load_extensions)
       allow(service).to receive(:register_core_tools)
-      allow(service).to receive(:handle_exception)
+      allow(service).to receive(:handle_exception) { |error, **| raise error }
 
       mode_mod = Module.new { def self.lite? = false }
       stub_const('Legion::Mode', mode_mod)
@@ -633,16 +641,17 @@ RSpec.describe Legion::Service do
       loader_mod = Module.new { def self.default_directories = [] }
       settings_mod = Module.new do
         def self.load(*) = nil
+        def self.merge_settings(*) = nil
         def self.respond_to?(mth, *) = mth == :resolve_secrets! ? true : super
         def self.resolve_secrets! = nil
         def self.dig(*) = nil
       end
-      settings_mod.const_set(:Loader, loader_mod)
       readiness_mod = Module.new do
         def self.mark_ready(*) = nil
         def self.mark_not_ready(*) = nil
         def self.mark_skipped(*) = nil
         def self.wait_until_not_ready(*) = nil
+        def self.ready? = true
       end
       events_mod = Module.new do
         def self.emit(*) = nil
@@ -650,7 +659,7 @@ RSpec.describe Legion::Service do
       extensions_mod = Module.new do
         def self.respond_to?(mth, *) = %i[flush_pending_registrations! shutdown loaded_extension_modules].include?(mth) || super
         def self.flush_pending_registrations! = nil
-        def self.shutdown = nil
+        def self.shutdown(**) = true
         def self.loaded_extension_modules = []
       end
       tools_mod = Module.new { def self.clear = nil }
@@ -660,6 +669,7 @@ RSpec.describe Legion::Service do
       end
 
       stub_const('Legion::Settings', settings_mod)
+      stub_const('Legion::Settings::Loader', loader_mod)
       stub_const('Legion::Readiness', readiness_mod)
       stub_const('Legion::Events', events_mod)
       stub_const('Legion::Extensions', extensions_mod)
@@ -671,6 +681,7 @@ RSpec.describe Legion::Service do
         data:       { connected: false },
         llm:        { connected: false },
         rbac:       { connected: false },
+        crypt:      { mtls: { enabled: false } },
         extensions: { shutdown_timeout: 5 }
       }
       allow(Legion::Settings).to receive(:[]) { |k| settings_hash[k] }

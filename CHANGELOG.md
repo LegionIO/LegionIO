@@ -1,5 +1,63 @@
 # Legion Changelog
 
+## [1.9.53] - 2026-11-21
+### Fixed
+- Stop subscription intake and drain buffered delivery callbacks before closing actor channels. Delivery callbacks no longer cancel their own consumer.
+- Wait for active timer, poll, one-shot, loop, and local dispatch work before shutdown or reload closes shared dependencies; retain actor resources when a bounded drain is incomplete.
+- Preserve subscription metadata on the local delivery path, and avoid retrying a completed invocation after a closed-channel acknowledgement failure.
+- Defer subscription startup during RabbitMQ flow-control alarms and re-arm consumers after unblocking, retaining shutdown ownership and preventing cancelled actors from restarting. Serialize generated default-queue binding ownership without blocking unrelated queues.
+- Boot settings and service workers in the final daemon child, before changing its working directory.
+- Separate intentional API shutdown from process-exit signaling; serialize reload/shutdown ownership and restore the control plane after an incomplete reload without advertising readiness.
+- Bound terminal shutdown with a 15-second default grace deadline and explicit nonzero forced exit on incomplete drain or a second termination signal; reload still retains dependencies while actor or LLM work remains active.
+- Honor incomplete LLM background drains and partial-startup cleanup independently of the connected flag, restore real LLM readiness after reload, and restart Apollo and certificate rotation against the canonical `crypt.mtls.enabled` setting.
+- Pass public-key encrypted subscription payloads through the keyword-only decryption API.
+- Mark required keyword arguments in synthesized tool schemas and leave unknown parameter types unconstrained rather than incorrectly declaring strings.
+- Keep shutdown incomplete while Bunny recovery can replay captured consumers; remove live and recorded registrations before declaring cancellation complete.
+- Enforce configured JWT audiences for token exchange, worker tokens, and human login, distinguishing server configuration failures from invalid credentials.
+- Map SAML groups through the existing RBAC claims mapper, including symbol-keyed settings and configured default roles.
+- Replace identity group-fetch polling with a shared in-flight result, preserving stale-cache access and propagating fetch failures.
+- Render CLI intent, help, and scalar results through text output rather than hash-detail formatting.
+- Consume Claude hook session, transcript, and working-directory inputs; honor the current session environment variable, encode project paths correctly, report successful ingestion counts, and continue without optional repo tags when Git or the working directory is unavailable.
+- Read Apollo team-memory response envelopes and load the namespaced LLM daemon client.
+- Preserve raw runner return values inside Hash execution envelopes while propagating original exception details and explicit failed, blocked, exceptional, timed-out, and numeric HTTP error classifications.
+- Preserve original runner error details through ingress and API dispatch; local execution uses the same outcome contract without creating task records or publishing subtasks.
+- Convert function names to strings for Sequel task preflight lookups.
+- Return truthful catalog invocation statuses for completed, failed, blocked, exceptional, and timed-out work, including explicit numeric error statuses.
+- Use the current conversation, inventory, metering, compression, scheduling, shadow-evaluation, and transport APIs in CLI and API consumers.
+- Report each provider instance's actual availability and model inventory from one snapshot, including partially unavailable providers.
+- Apply configured model pricing to chat cost tracking and budget enforcement, accumulating every completed tool-turn round under its actual routed model instead of charging only the final response.
+- Preserve shared chat Session support for absent or nil accounting metadata, while charging available tokens against the selected model when routing is unavailable.
+- Resolve the current authenticated or verified process identity during implicit secret access rather than relying on an unpopulated identity cache; preserve Kerberos precedence and explicit/shared namespaces.
+- Snapshot each secret-identity principal lookup once so a changing Vault principal cannot select a different namespace between the condition and assignment.
+- Keep digital-worker consent in its existing registry policy instead of invoking a nonexistent cross-domain consent API.
+- Move subscription retry backoff off delivery workers; recover prefetch after ambiguous confirmed handoffs, coordinate local retry settlement with cancellation, dead-letter refused retry-queue declarations, and expire versioned quorum retry queues after an idle lease longer than their delay.
+- Retain failed registration batches and serialize publisher ownership with concurrent loads; suppress unchanged manifests within a lifecycle.
+- Export actual task outcomes and synchronized safety totals without duplicate lifecycle listeners; consume canonical `rbac.denied` events from real authorization decisions and clear expired or restarted safety gauges.
+- Deliver canonical task failures and default threshold alerts to chat notifications using the actual event Hash contract; preserve `alert.fired` as the envelope name and its cause as `trigger_event`.
+- Drain MCP prewarm and audit workers before shared dependencies close, restart enabled audit archival once per reload, and retain leader heartbeat ownership until stopped workers exit or release late-acquired locks.
+- Preserve literal subprocess arguments for package management, Python discovery, Git directories, and editors; execute authored YAML scripts through `/bin/sh` for complete glob and multiline semantics while keeping invocation values on stdin.
+- Send service and lease-renewal diagnostics through structured logging instead of direct process-stream fallbacks.
+- Read knowledge session notes and transcript hook payloads from the injected CLI input stream without replacing process stdin; accept delayed/chunked producers and stop waiting after one second without new bytes.
+- Preserve an interrupt during chat or plan formatter initialization instead of masking it with a secondary error from an uninitialized output formatter.
+- Enforce shared runner/extension remote-invocation policy and function-level prohibitions for HTTP requests, including locally loaded runners and cold-boot route backfills.
+- Keep standalone CLI startup logging on stderr and preserve inherited JSON output flags for connection commands.
+
+### Added
+- Preserve existing function-DSL trigger declarations through discovery and rediscovery, publish the actual function identity in the settings registry, and add scoped provenance to API catalog responses without changing existing filters. Legacy trigger words remain the derived union; manual declarations retain their own source bucket.
+- Permit authenticated administrators to request HTTP reloads, deferring teardown until the response completes; anonymous callers and non-administrators remain denied.
+- Accept request-local `input:`, `output:`, and `error_output:` streams when embedding CLI commands, including nested dispatch, prompts, formatters, and Thor diagnostics.
+- Add instance-scoped native ChatGPT browser/device login, cached credential status, and local disconnect through the OpenAI provider's Auth facade in both CLI entrypoints, with sanitized output and explicit failure exits.
+- Document the privacy-gated shared-PostgreSQL audit/repair and ordered client-node recovery runbook, without implying that deployment or production remediation has occurred.
+
+### Removed
+- Remove obsolete arbitrage and escalation chat tools whose backing LLM features no longer exist.
+
+### Dependencies
+- Require `legion-crypt >= 1.6.2` and `legion-settings >= 1.4.7` for the canonical certificate settings and trigger normalization contracts.
+- Require `legion-llm >= 0.16.41` for the current inventory, metering, conversation, and daemon-client contracts.
+- Require `legion-transport >= 1.4.32` for settings-owned publisher confirms and mandatory retry handoff outcomes.
+- Use the immutable merged Settings companion source for CI and security checks during coordinated dependency validation.
+
 ## [1.9.52] - 2026-08-07
 ### Fixed
 - `/api/stats` + `legion llm status` now report routing on and read circuit state from Inventory SSOT; removed dead `Discovery::System/Ollama` guards and retargeted CLI discovery at `Inventory::Discovery::System`

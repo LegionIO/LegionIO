@@ -1,10 +1,12 @@
 # frozen_string_literal: true
 
+require 'legion/cli/command'
+
 require 'json'
 
 module Legion
   module CLI
-    class Eval < Thor
+    class Eval < Legion::CLI::Command
       def self.exit_on_failure?
         true
       end
@@ -131,13 +133,6 @@ module Legion
       end
 
       no_commands do
-        def formatter
-          @formatter ||= Output::Formatter.new(
-            json:  options[:json],
-            color: !options[:no_color]
-          )
-        end
-
         def setup_connection
           Connection.config_dir = options[:config_dir] if options[:config_dir]
           Connection.log_level  = options[:verbose] ? 'debug' : 'error'

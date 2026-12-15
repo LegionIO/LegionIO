@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/cli/command'
+
 require 'fileutils'
 require 'legion/extensions/helpers/segments'
 require 'legion/cli/lex_cli_manifest'
@@ -7,7 +9,7 @@ require 'legion/cli/lex_templates'
 
 module Legion
   module CLI
-    class Lex < Thor
+    class Lex < Legion::CLI::Command
       DEFAULT_CATEGORIES = {
         core:    { type: :list, tier: 1 },
         ai:      { type: :list, tier: 2 },
@@ -69,7 +71,7 @@ module Legion
           out.spacer
           out.header('Runners')
           lex[:runners].each do |runner|
-            puts "  #{out.colorize(runner, :cyan)}"
+            cli_output.puts "  #{out.colorize(runner, :cyan)}"
           end
         end
 
@@ -77,7 +79,7 @@ module Legion
           out.spacer
           out.header('Actors')
           lex[:actors].each do |actor|
-            puts "  #{out.colorize(actor[:name], :cyan)}  #{out.colorize(actor[:type], :gray)}"
+            cli_output.puts "  #{out.colorize(actor[:name], :cyan)}  #{out.colorize(actor[:type], :gray)}"
           end
         end
 
@@ -86,7 +88,7 @@ module Legion
         out.spacer
         out.header('Dependencies')
         lex[:dependencies].each do |dep|
-          puts "  #{dep}"
+          cli_output.puts "  #{dep}"
         end
       end
 
@@ -150,11 +152,11 @@ module Legion
         out.spacer
         out.success("Extension #{gem_name} created in ./#{target_dir}")
         out.spacer
-        puts '  Next steps:'
-        puts "    cd #{target_dir}"
-        puts '    bundle install' unless options[:bundle_install]
-        puts '    # Add runners:  legion generate runner my_runner'
-        puts '    # Add actors:   legion generate actor my_actor'
+        cli_output.puts '  Next steps:'
+        cli_output.puts "    cd #{target_dir}"
+        cli_output.puts '    bundle install' unless options[:bundle_install]
+        cli_output.puts '    # Add runners:  legion generate runner my_runner'
+        cli_output.puts '    # Add actors:   legion generate actor my_actor'
       end
 
       desc 'enable NAME', 'Enable an extension in settings'
@@ -205,7 +207,7 @@ module Legion
           out.header("Available commands for #{ext_name}:")
           gem_manifest['commands'].each do |cmd, info|
             methods = info['methods'].map { |m, d| "#{m} - #{d['desc']}" }.join(', ')
-            puts "  #{out.colorize(cmd, :cyan)}: #{methods}"
+            cli_output.puts "  #{out.colorize(cmd, :cyan)}: #{methods}"
           end
           return
         end
@@ -214,7 +216,7 @@ module Legion
           methods = gem_manifest.dig('commands', command, 'methods')
           out.header("Available methods for #{command}:")
           methods.each do |m, d|
-            puts "  #{out.colorize(m, :cyan)} - #{d['desc']}"
+            cli_output.puts "  #{out.colorize(m, :cyan)} - #{d['desc']}"
           end
           return
         end
@@ -281,13 +283,6 @@ module Legion
       map 'reject_fix' => :reject_fix
 
       no_commands do # rubocop:disable Metrics/BlockLength
-        def formatter
-          @formatter ||= Output::Formatter.new(
-            json:  options[:json],
-            color: !options[:no_color]
-          )
-        end
-
         def render_template_list(out)
           templates = LexTemplates.list
           if options[:json]
@@ -593,16 +588,16 @@ module Legion
 
       def init_git(out)
         Dir.chdir(@target) do
-          system('git init -q')
-          system('git add .')
-          system("git commit -q -m 'initial commit'")
+          system('git', 'init', '-q')
+          system('git', 'add', '.')
+          system('git', 'commit', '-q', '-m', 'initial commit')
         end
         out.success('Git initialized')
       end
 
       def run_bundle(out)
         Dir.chdir(@target) do
-          system('bundle install --quiet')
+          system('bundle', 'install', '--quiet')
         end
         out.success('Bundle installed')
       end

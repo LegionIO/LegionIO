@@ -23,4 +23,29 @@ RSpec.describe Legion::API::Routes::Stats do
     expect(stats[:loaded]).to eq(2)
     expect(stats[:running]).to eq(1)
   end
+
+  it 'projects provider health from the inventory snapshot' do
+    llm = Module.new do
+      def self.started? = true
+      def self.settings = { default_model: 'test-model', default_provider: :test, pipeline_enabled: true }
+    end
+    inventory = Module.new do
+      def self.snapshot = :snapshot
+
+      def self.instances(snapshot:, filters: {})
+        raise 'unexpected snapshot' unless snapshot == :snapshot && filters.empty?
+
+        [{ provider_family: :test, instance_id: 'default', availability: :ready }]
+      end
+    end
+    stub_const('Legion::LLM', llm)
+    stub_const('Legion::LLM::Router', Module.new)
+    stub_const('Legion::LLM::Inventory', inventory)
+
+    stats = described_class.collect_llm
+
+    expect(stats[:provider_health]).to eq(
+      'test/default' => { availability: 'ready' }
+    )
+  end
 end

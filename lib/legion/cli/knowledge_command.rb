@@ -1,11 +1,13 @@
 # frozen_string_literal: true
 
-require 'shellwords'
+require 'open3'
+require 'legion/logging'
 require_relative 'api_client'
+require 'legion/cli/command'
 
 module Legion
   module CLI
-    class MonitorCommand < Thor
+    class MonitorCommand < Legion::CLI::Command
       def self.exit_on_failure?
         true
       end
@@ -44,8 +46,8 @@ module Legion
           monitors.each do |m|
             label = m[:label] ? " [#{m[:label]}]" : ''
             exts  = m[:extensions]&.join(', ')
-            puts "  #{m[:path]}#{label}"
-            puts "    Extensions: #{exts}" if exts && !exts.empty?
+            cli_output.puts "  #{m[:path]}#{label}"
+            cli_output.puts "    Extensions: #{exts}" if exts && !exts.empty?
           end
         end
       end
@@ -83,14 +85,12 @@ module Legion
 
       no_commands do
         include ApiClient
-
-        def formatter
-          @formatter ||= Output::Formatter.new(json: options[:json], color: !options[:no_color])
-        end
       end
     end
 
-    class CaptureCommand < Thor
+    class CaptureCommand < Legion::CLI::Command
+      include Legion::Logging::Helper
+
       def self.exit_on_failure?
         true
       end
@@ -127,9 +127,7 @@ module Legion
 
       desc 'session', 'Capture a session note from stdin'
       def session
-        input = $stdin.gets(nil) if $stdin.ready? rescue nil # rubocop:disable Style/RescueModifier
-        input = input.to_s.strip
-
+        input = capture_input.strip
         if input.empty?
           formatter.warn('No session input provided (pipe text to stdin)')
           return
@@ -154,19 +152,24 @@ module Legion
       end
 
       desc 'transcript', 'Capture a Claude Code session transcript as knowledge'
-      option :session_id, type: :string, desc: 'Session ID (defaults to CLAUDE_SESSION_ID env)'
-      option :cwd,        type: :string, desc: 'Working directory (defaults to CLAUDE_CWD env)'
+      option :session_id, type: :string, desc: 'Session ID (defaults to hook input or CLAUDE_CODE_SESSION_ID env)'
+      option :cwd,        type: :string, desc: 'Working directory (defaults to hook input or CLAUDE_CWD env)'
       option :max_chunks, type: :numeric, default: 50, desc: 'Max conversation turn chunks to ingest'
       def transcript
-        session_id = options[:session_id] || ENV.fetch('CLAUDE_SESSION_ID', nil)
-        cwd        = options[:cwd] || ENV.fetch('CLAUDE_CWD', nil) || ::Dir.pwd
+        hook = transcript_hook_payload
+        session_id = options[:session_id] || hook[:session_id] ||
+                     ENV.fetch('CLAUDE_CODE_SESSION_ID', nil) || ENV.fetch('CLAUDE_SESSION_ID', nil)
+        cwd = options[:cwd] || hook[:cwd] || ENV.fetch('CLAUDE_CWD', nil) || ::Dir.pwd
 
         unless session_id
-          formatter.warn('No session ID provided (set CLAUDE_SESSION_ID or --session-id)')
+          formatter.warn('No session ID provided (set CLAUDE_CODE_SESSION_ID or --session-id)')
           return
         end
 
-        jsonl_path = resolve_transcript_path(session_id, cwd)
+        matching_hook = hook[:session_id] == session_id &&
+                        (!options[:cwd] || (hook[:cwd] && ::File.expand_path(hook[:cwd]) == ::File.expand_path(cwd)))
+        jsonl_path = matching_hook && hook[:transcript_path]
+        jsonl_path = resolve_transcript_path(session_id, cwd) if !jsonl_path || jsonl_path.empty?
         unless jsonl_path && ::File.exist?(jsonl_path)
           formatter.warn("Transcript not found: #{jsonl_path || 'could not resolve path'}")
           return
@@ -178,7 +181,7 @@ module Legion
           return
         end
 
-        repo      = `git -C #{Shellwords.escape(cwd)} rev-parse --show-toplevel 2>/dev/null`.strip.split('/').last
+        repo = transcript_repo_name(cwd: cwd)
         base_tags = ['claude-code', 'transcript', "session:#{session_id}", ::Time.now.strftime('%Y-%m-%d')]
         base_tags << "repo:#{repo}" unless repo.to_s.empty?
 
@@ -191,7 +194,7 @@ module Legion
                             content: content,
                             tags:    base_tags + ["turn:#{idx + 1}"],
                             source:  "claude-code:#{session_id}:turn-#{idx + 1}")
-          ingested += 1 if result[:success]
+          ingested += 1 if result[:status] == 'ingested'
         end
 
         out = formatter
@@ -205,12 +208,51 @@ module Legion
       no_commands do
         include ApiClient
 
-        def formatter
-          @formatter ||= Output::Formatter.new(json: options[:json], color: !options[:no_color])
+        def transcript_repo_name(cwd:)
+          Open3.capture3('git', 'rev-parse', '--show-toplevel', chdir: cwd)[0].strip.split('/').last
+        rescue SystemCallError => e
+          handle_exception(e, level: :warn, operation: :transcript_repo_name, cwd: cwd)
+          nil
         end
 
+        def capture_input
+          stream = cli_input
+          return '' if stream.respond_to?(:tty?) && stream.tty?
+          return stream.read unless stream.is_a?(IO)
+
+          input = +''
+          # Wait for delayed producers, but finish after one second without new bytes.
+          while (chunk = stream.read_nonblock(16_384, exception: false))
+            if chunk == :wait_readable
+              break unless stream.wait_readable(1)
+            else
+              input << chunk
+            end
+          end
+          input.force_encoding(stream.external_encoding || Encoding.default_external)
+        end
+
+        def transcript_hook_payload
+          input = capture_input
+          return {} if input.strip.empty?
+
+          payload = ::JSON.parse(input, symbolize_names: true)
+          unless payload.is_a?(Hash) &&
+                 %i[session_id cwd transcript_path].all? { |key| !payload.key?(key) || payload[key].is_a?(String) }
+            Legion::Logging.warn('CaptureCommand transcript hook payload must contain string metadata')
+            return {}
+          end
+
+          payload
+        rescue ::JSON::ParserError => e
+          Legion::Logging.warn("CaptureCommand transcript hook JSON invalid: #{e.message}")
+          {}
+        end
+      end
+
+      no_commands do
         def resolve_transcript_path(session_id, cwd)
-          project_dir = cwd.gsub('/', '-')
+          project_dir = cwd.gsub(/[^a-zA-Z0-9-]/, '-')
           ::File.expand_path("~/.claude/projects/#{project_dir}/#{session_id}.jsonl")
         end
 
@@ -232,7 +274,8 @@ module Legion
               text = extract_message_text(entry)
               current_turn[:assistant] << text unless text.empty?
             end
-          rescue ::JSON::ParserError
+          rescue ::JSON::ParserError => e
+            Legion::Logging.warn("CaptureCommand skipping malformed transcript JSON: #{e.message}")
             next
           end
 
@@ -269,7 +312,7 @@ module Legion
       end
     end
 
-    class Knowledge < Thor
+    class Knowledge < Legion::CLI::Command
       def self.exit_on_failure?
         true
       end
@@ -291,7 +334,7 @@ module Legion
           out.header('Knowledge Query')
           if result[:answer]
             out.spacer
-            puts result[:answer]
+            cli_output.puts result[:answer]
             out.spacer
           end
           print_sources(result[:sources] || [], out, verbose: options[:verbose])
@@ -425,10 +468,6 @@ module Legion
       no_commands do
         include ApiClient
 
-        def formatter
-          @formatter ||= Output::Formatter.new(json: options[:json], color: !options[:no_color])
-        end
-
         def print_sources(sources, out, verbose:)
           return out.warn('No sources found') if sources.empty?
 
@@ -436,8 +475,8 @@ module Legion
           sources.each_with_index do |s, i|
             score   = format('%.2f', s[:score].to_f)
             heading = s[:heading].to_s.empty? ? '' : " \u00a7 #{s[:heading]}"
-            puts "  #{i + 1}. #{s[:source_file]}#{heading}   score: #{score}"
-            puts "     #{truncate(s[:content].to_s, 100)}" if verbose
+            cli_output.puts "  #{i + 1}. #{s[:source_file]}#{heading}   score: #{score}"
+            cli_output.puts "     #{truncate(s[:content].to_s, 100)}" if verbose
           end
         end
 
@@ -447,7 +486,7 @@ module Legion
             out.warn('  (none)')
           else
             chunks.each do |c|
-              puts "  id=#{c[:id]}  confidence=#{c[:confidence]}  #{c[:source_file]}"
+              cli_output.puts "  id=#{c[:id]}  confidence=#{c[:confidence]}  #{c[:source_file]}"
             end
           end
           out.spacer

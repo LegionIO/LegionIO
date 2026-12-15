@@ -1,17 +1,22 @@
 # frozen_string_literal: true
 
 require 'legion/logging'
+require 'legion/json'
 require 'legion/extensions/core'
 require 'legion/extensions/catalog'
 require 'legion/extensions/handle_registry'
 require 'legion/extensions/permissions'
 require 'legion/runner'
+require 'legion/dispatch'
 
 module Legion
   module Extensions
     SUBMODULE_SKIP = %i[VERSION Actor Actors Runners Helpers Transport Data].freeze
+    REGISTRATION_MUTEX = Mutex.new
 
     class << self
+      include Legion::Logging::Helper
+
       def setup
         hook_extensions
       end
@@ -27,7 +32,11 @@ module Legion
         @running_instances = Concurrent::Array.new
         @loaded_extensions = []
         reset_runtime_handles!
-        @pending_registrations = Concurrent::Array.new
+        REGISTRATION_MUTEX.synchronize do
+          @registration_state = {
+            pending: {}, published: {}, manifests: {}, generations: Hash.new(0), retry_requested: false, deferred: true
+          }
+        end
 
         find_extensions
 
@@ -54,88 +63,46 @@ module Legion
 
       attr_reader :local_tasks
 
-      def shutdown # rubocop:disable Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
-        return nil if @loaded_extensions.nil?
+      def shutdown(deadline: nil, **)
+        return true if @loaded_extensions.nil?
 
-        deadline = Legion::Settings.dig(:extensions, :shutdown_timeout) || 15
-        shutdown_start = Time.now
+        instances = @running_instances.to_a
+        cancelled = instances.map { |instance| shutdown_actor(instance: instance, operation: :cancel) }.all?
+        pool_stopped = shutdown_subscription_pool(deadline: deadline)
+
+        log.info 'Waiting for active actors to finish'
+        stopped = instances.map do |instance|
+          shutdown_actor(instance: instance, operation: :await_stopped, deadline: deadline)
+        end.all?
+        dispatch_stopped = begin
+          Legion::Dispatch.shutdown(deadline: deadline)
+        rescue StandardError => e
+          handle_exception(e, level: :error, operation: :dispatch_shutdown)
+          false
+        end
+        return false unless cancelled && pool_stopped && stopped && dispatch_stopped
+
+        closed = instances.map do |instance|
+          next false unless shutdown_actor(instance: instance, operation: :close)
+
+          @running_instances.delete(instance)
+          true
+        end.all?
+        return false unless closed
 
         transition_loaded_extensions(:stopping)
-
-        if @subscription_pool
-          @subscription_pool.shutdown
-          @subscription_pool.kill unless @subscription_pool.wait_for_termination(5)
-          @subscription_pool = nil
-        end
-
-        # Cancel all running instances (real objects, not new instances)
-        @running_instances&.each do |instance|
-          instance.cancel if instance.respond_to?(:cancel)
-        rescue StandardError => e
-          Legion::Logging.debug "Extension shutdown cancel failed: #{e.message}" if defined?(Legion::Logging)
-        end
-
-        # Wait for in-flight work to drain, up to deadline
-        remaining = deadline - (Time.now - shutdown_start)
-        if remaining.positive?
-          drain_start = Time.now
-          loop do
-            elapsed = Time.now - drain_start
-            break if elapsed >= remaining
-
-            still_active = @running_instances&.any? do |inst|
-              (inst.respond_to?(:channel) && inst.instance_variable_get(:@queue)&.channel&.open?) ||
-                (inst.instance_variable_get(:@timer).respond_to?(:running?) && inst.instance_variable_get(:@timer).running?) ||
-                (inst.instance_variable_get(:@loop) == true)
-            end
-            break unless still_active
-
-            sleep 0.25
-          end
-        end
-
-        # Force-close any channels still open after deadline
-        elapsed = Time.now - shutdown_start
-        if elapsed >= deadline
-          Legion::Logging.warn "Shutdown deadline (#{deadline}s) reached, force-closing remaining actors" if defined?(Legion::Logging)
-          @running_instances&.each do |inst|
-            queue = inst.instance_variable_get(:@queue)
-            queue&.channel&.close if queue&.channel.respond_to?(:close) && queue.channel.open?
-            timer = inst.instance_variable_get(:@timer)
-            timer&.kill if timer.respond_to?(:kill)
-            inst.instance_variable_set(:@loop, false) if inst.instance_variable_defined?(:@loop)
-          rescue StandardError => e
-            Legion::Logging.debug "Force-close failed: #{e.message}" if defined?(Legion::Logging)
-          end
-        end
-
-        @running_instances&.clear
-
-        Legion::Dispatch.shutdown if defined?(Legion::Dispatch) && Legion::Dispatch.instance_variable_get(:@dispatcher)
-
         transition_loaded_extensions(:stopped) { |name| unregister_capabilities(name) }
-        Legion::Logging.info "Successfully shut down all actors (#{(Time.now - shutdown_start).round(1)}s)"
+        @running_instances.clear
+        log.info 'Successfully shut down all actors'
+        true
+      rescue StandardError => e
+        handle_exception(e, level: :error, operation: :extensions_shutdown)
+        false
       end
 
       def flush_pending_registrations!
-        return if @pending_registrations.nil? || @pending_registrations.empty?
-
-        registrations = @pending_registrations
-        @pending_registrations = nil
-
-        # Collect all runner hashes into a single batch payload
-        batch = registrations.map(&:opts).compact
-        count = batch.size
-        return if count.zero?
-
-        Legion::Transport::Messages::LexRegister.new(
-          function: 'save',
-          opts:     batch
-        ).publish
-
-        Legion::Logging.info "[Extensions] flushed #{count} pending registrations (batched)"
-      rescue StandardError => e
-        Legion::Logging.warn "[Extensions] batch flush failed: #{e.message}"
+        REGISTRATION_MUTEX.synchronize { registration_state[:deferred] = false }
+        publish_pending_registrations
       end
 
       def require_identity_extensions
@@ -330,13 +297,7 @@ module Legion
         extension.log.info "Loaded v#{extension::VERSION}"
         Legion::Events.emit('extension.loaded', name: ext_name, version: entry[:gem_name])
 
-        require 'legion/transport/messages/lex_register'
-        registration = Legion::Transport::Messages::LexRegister.new(function: 'save', opts: extension.runners)
-        if @pending_registrations
-          @pending_registrations << registration
-        else
-          registration.publish
-        end
+        queue_extension_registration(gem_name: entry[:gem_name], runners: extension.runners)
 
         begin
           if defined?(Legion::Data) && defined?(Legion::Data::Model::DigitalWorker)
@@ -521,6 +482,107 @@ module Legion
 
       private
 
+      def registration_state
+        @registration_state ||= {
+          pending: {}, published: {}, manifests: {}, generations: Hash.new(0), retry_requested: false, deferred: false
+        }
+      end
+
+      def queue_extension_registration(gem_name:, runners:)
+        return if runners.nil? || runners.empty?
+
+        # Compare the actual JSON values, not Ruby module identities or Hash insertion order.
+        payload = Legion::JSON.load(Legion::JSON.dump(runners))
+        return if payload.nil? || payload.empty?
+
+        deferred = REGISTRATION_MUTEX.synchronize do
+          state = registration_state
+          state[:manifests][gem_name] = payload
+          state[:pending][gem_name] = { generation: state[:generations][gem_name], payload: payload }
+          state[:retry_requested] = true if @registration_publisher
+          state[:deferred]
+        end
+        publish_pending_registrations unless deferred
+      end
+
+      def publish_pending_registrations
+        owner = Object.new
+        registrations = nil
+        REGISTRATION_MUTEX.synchronize do
+          return if @registration_publisher
+
+          @registration_publisher = owner
+          registration_state[:retry_requested] = false
+        end
+
+        loop do
+          state, registrations = REGISTRATION_MUTEX.synchronize do
+            current = registration_state
+            current[:pending].delete_if { |name, registration| current[:published][name] == registration }
+            if current[:deferred] || current[:pending].empty?
+              @registration_publisher = nil
+              return
+            end
+
+            pending = current[:pending]
+            current[:pending] = {}
+            [current, pending]
+          end
+
+          publish_registration_batch(registrations: registrations)
+          REGISTRATION_MUTEX.synchronize { state[:published].merge!(registrations) }
+          registrations = nil
+        end
+      rescue StandardError => e
+        REGISTRATION_MUTEX.synchronize do
+          current = registration_state
+          registrations&.each { |name, registration| current[:pending][name] ||= registration }
+        end
+        handle_exception(e, level: :warn, operation: :extension_registration_publish)
+        false
+      ensure
+        retry_after_failure = REGISTRATION_MUTEX.synchronize do
+          next false unless @registration_publisher.equal?(owner)
+
+          @registration_publisher = nil
+          registration_state[:retry_requested] && !registration_state[:deferred] &&
+            !registration_state[:pending].empty?
+        end
+        publish_pending_registrations if retry_after_failure
+      end
+
+      def publish_registration_batch(registrations:)
+        require 'legion/transport/messages/lex_register'
+
+        payloads = registrations.values.map { |registration| registration[:payload] }
+        result = Legion::Transport::Messages::LexRegister.new(function: 'save', opts: payloads)
+                                                         .publish(return_result: true, spool: false)
+        raise "Registration publication was not accepted: #{result}" unless result.is_a?(Hash) && result[:accepted] == true && result[:status] == :accepted
+
+        Legion::Logging.info "[Extensions] flushed #{payloads.size} pending registrations (batched)"
+      end
+
+      def shutdown_actor(instance:, operation:, **)
+        instance.public_send(operation, **) != false
+      rescue StandardError => e
+        handle_exception(e, level: :error, operation: operation, actor: instance.class.name)
+        false
+      end
+
+      def shutdown_subscription_pool(deadline:, **)
+        return true unless @subscription_pool
+
+        @subscription_pool.shutdown
+        remaining = [deadline - ::Process.clock_gettime(::Process::CLOCK_MONOTONIC), 0].max if deadline
+        return false unless @subscription_pool.wait_for_termination(remaining)
+
+        @subscription_pool = nil
+        true
+      rescue StandardError => e
+        handle_exception(e, level: :error, operation: :subscription_pool_shutdown)
+        false
+      end
+
       def autobuild_submodules(extension, has_logger)
         return unless extension.is_a?(Module)
 
@@ -626,7 +688,7 @@ module Legion
           ext_name = actor_hash[:extension_name]
           size = resolve_subscription_worker_count(actor_hash)
 
-          unless resolve_remote_invocable(ext_name, actor_hash)
+          unless resolve_remote_invocable(**actor_hash)
             @local_tasks.push(actor_hash)
             next
           end
@@ -679,7 +741,34 @@ module Legion
         1
       end
 
-      def resolve_remote_invocable(extension_name, opts = {})
+      def dispatch_local_actors(actors)
+        require 'legion/dispatch'
+
+        actors.each do |actor_hash|
+          ext_name = actor_hash[:extension_name]
+
+          runner_mod = actor_hash[:runner_class]
+          unless runner_mod
+            actor_str = actor_hash[:actor_class].to_s
+            runner_str = actor_str.sub('::Actor::', '::Runners::')
+            runner_mod = begin
+              Kernel.const_get(runner_str)
+            rescue NameError
+              Legion::Logging.warn "[LocalDispatch] runner not found for #{ext_name}: #{runner_str}" if defined?(Legion::Logging)
+              next
+            end
+          end
+
+          actor_hash[:runner_module] = runner_mod
+          actor_hash[:running_class] = actor_hash[:actor_class]
+
+          Legion::Logging.info "[LocalDispatch] registered: #{ext_name}/#{actor_hash[:actor_name]}" if defined?(Legion::Logging)
+        end
+      end
+
+      public
+
+      def resolve_remote_invocable(extension_name:, **opts)
         ext_settings = extension_settings_for_actor(extension_name, opts[:settings_path])
         runner_name = opts[:actor_name]&.to_sym
 
@@ -706,33 +795,13 @@ module Legion
         true
       end
 
-      def dispatch_local_actors(actors)
-        require 'legion/dispatch'
-
-        actors.each do |actor_hash|
-          ext_name = actor_hash[:extension_name]
-
-          runner_mod = actor_hash[:runner_class]
-          unless runner_mod
-            actor_str = actor_hash[:actor_class].to_s
-            runner_str = actor_str.sub('::Actor::', '::Runners::')
-            runner_mod = begin
-              Kernel.const_get(runner_str)
-            rescue NameError
-              Legion::Logging.warn "[LocalDispatch] runner not found for #{ext_name}: #{runner_str}" if defined?(Legion::Logging)
-              next
-            end
-          end
-
-          actor_hash[:runner_module] = runner_mod
-          actor_hash[:running_class] = actor_hash[:actor_class]
-          @running_instances&.push(actor_hash[:actor_class])
-
-          Legion::Logging.info "[LocalDispatch] registered: #{ext_name}/#{actor_hash[:actor_name]}" if defined?(Legion::Logging)
+      def runner_manifests(names: nil)
+        REGISTRATION_MUTEX.synchronize do
+          manifests = registration_state[:manifests]
+          selected = names ? manifests.slice(*names) : manifests
+          selected.each_with_object({}) { |(name, runners), result| result[name] = runners }
         end
       end
-
-      public
 
       def loaded_extension_modules
         handles = extension_handles
@@ -983,6 +1052,12 @@ module Legion
         update_extension_handle(gem_name, reload_state: :updating)
         unregister_capabilities(gem_name)
         reset_runner_cache
+        REGISTRATION_MUTEX.synchronize do
+          state = registration_state
+          state[:generations][gem_name] += 1
+          state[:published].delete(gem_name)
+          state[:pending].delete(gem_name)
+        end
 
         entry = @extensions&.find { |candidate| candidate[:gem_name] == gem_name }
         raise "#{gem_name} failed to reload" if entry && !load_extension(entry)
@@ -1132,7 +1207,9 @@ module Legion
             mod.define_method(method_name) do |**kwargs|
               require 'open3'
               input = defined?(Legion::JSON) ? Legion::JSON.dump(kwargs) : ::JSON.dump(kwargs)
-              stdout, stderr, status = Open3.capture3(command, stdin_data: input)
+              # Authored shell syntax retains shell expansion; invocation values
+              # remain JSON on stdin and are never interpolated into this command.
+              stdout, stderr, status = Open3.capture3('/bin/sh', '-c', command, stdin_data: input)
               { success: status.success?, stdout: stdout, stderr: stderr, exit_code: status.exitstatus }
             end
           when 'http'

@@ -313,9 +313,6 @@ RSpec.describe Legion::CLI::Setup do
 
       mock_status = instance_double(::Process::Status, success?: true)
       allow(Open3).to receive(:capture2e).and_return(['Successfully installed', mock_status])
-
-      # Stub the backtick call inside python_version without stubbing the Thor instance
-      allow_any_instance_of(Kernel).to receive(:`).and_return('Python 3.12.0')
     end
 
     it 'creates venv when python3 is available' do

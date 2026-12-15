@@ -9,7 +9,7 @@ module Legion
         'alert.fired'                  => :critical,
         'extinction.*'                 => :critical,
         'governance.consent_violation' => :critical,
-        'runner.failure'               => :info,
+        'task.failed'                  => :info,
         'worker.lifecycle'             => :info,
         'scheduler.mode_changed'       => :info
       }.freeze
@@ -24,11 +24,12 @@ module Legion
       def start
         return unless defined?(Legion::Events)
 
-        Legion::Events.on('*') do |event_name, payload|
+        Legion::Events.on('*') do |event|
+          event_name = event[:event]
           priority = match_priority(event_name)
           next unless priority
 
-          message = format_notification(event_name, payload)
+          message = format_notification(event_name, event)
           @queue.push(message: message, priority: priority, source: event_name)
         end
       end
@@ -57,10 +58,10 @@ module Legion
           "[ALERT] #{payload[:rule] || event_name}: #{payload[:severity] || 'unknown'}"
         when /\Aextinction\./
           "[EXTINCTION] #{event_name} triggered"
-        when /\Arunner\.failure/
-          "[FAIL] #{payload[:extension]}.#{payload[:function]} failed"
+        when 'task.failed'
+          "[FAIL] #{payload[:runner_class]}.#{payload[:function]} failed"
         when /\Aworker\.lifecycle/
-          "[WORKER] #{payload[:worker_id]} -> #{payload[:to]}"
+          "[WORKER] #{payload[:worker_id]} -> #{payload[:to_state]}"
         else
           "[#{event_name}]"
         end

@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'timeout'
 require 'securerandom'
 require 'legion/cluster/lock'
 require 'legion/cluster/leader'
@@ -59,6 +60,14 @@ RSpec.describe Legion::Cluster::Leader do
       allow(Legion::Cluster::Lock).to receive(:release)
     end
 
+    it 'does not replace an active heartbeat thread when started twice' do
+      first_thread = leader.start
+
+      expect(leader.start).to equal(first_thread)
+    ensure
+      leader.stop
+    end
+
     it 'starts a heartbeat thread' do
       leader.start
       expect(leader.instance_variable_get(:@heartbeat_thread)).not_to be_nil
@@ -70,6 +79,32 @@ RSpec.describe Legion::Cluster::Leader do
       leader.stop
       expect(leader.instance_variable_get(:@running)).to be false
     end
+  end
+
+  it 'retains the heartbeat owner when stop times out during lock acquisition' do
+    entered = Queue.new
+    release = Queue.new
+    allow(Legion::Cluster::Lock).to receive(:acquire) do
+      entered << true
+      release.pop
+      true
+    end
+    allow(Legion::Cluster::Lock).to receive(:release)
+
+    thread = leader.start
+    expect(Timeout.timeout(2) { entered.pop }).to be true
+    expect(leader.stop(deadline: ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) + 0.01)).to be false
+    expect(leader.instance_variable_get(:@heartbeat_thread)).to equal(thread)
+    expect(leader.start).to equal(thread)
+
+    release << true
+    expect(thread.join(2)).to eq(thread)
+    expect(leader.stop).to be true
+    expect(leader.leader?).to be false
+    expect(Legion::Cluster::Lock).to have_received(:release)
+  ensure
+    release&.<< true
+    thread&.join(2)
   end
 
   describe 'election logic' do

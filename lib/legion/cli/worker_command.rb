@@ -1,10 +1,12 @@
 # frozen_string_literal: true
 
+require 'legion/cli/command'
+
 require 'securerandom'
 
 module Legion
   module CLI
-    class Worker < Thor
+    class Worker < Legion::CLI::Command
       def self.exit_on_failure?
         true
       end
@@ -37,7 +39,7 @@ module Legion
               [w.worker_id[0..7], w.name, out.status(w.lifecycle_state), w.consent_tier, w.owner_msid, w.team || '-']
             end
             out.table(%w[ID Name State Consent Owner Team], rows)
-            puts "  #{workers.size} worker(s)"
+            cli_output.puts "  #{workers.size} worker(s)"
           end
         end
       end
@@ -98,8 +100,8 @@ module Legion
         out = formatter
         unless options[:yes]
           out.warn('This action is IRREVERSIBLE.')
-          print "Type 'yes' to confirm termination: "
-          return unless $stdin.gets&.strip == 'yes'
+          cli_output.print "Type 'yes' to confirm termination: "
+          return unless cli_input.gets&.strip == 'yes'
         end
         with_data { transition_worker(worker_id, 'terminated', options[:reason], governance_override: true) }
       end
@@ -138,7 +140,7 @@ module Legion
               [w.worker_id[0..7], w.name, w.risk_tier || '-', w.owner_msid, age]
             end
             out.table(%w[ID Name RiskTier Owner PendingFor], rows)
-            puts "  #{workers.size} worker(s) pending approval"
+            cli_output.puts "  #{workers.size} worker(s) pending approval"
           end
         end
       end
@@ -194,13 +196,6 @@ module Legion
       end
 
       no_commands do # rubocop:disable Metrics/BlockLength
-        def formatter
-          @formatter ||= Output::Formatter.new(
-            json:  options[:json],
-            color: !options[:no_color]
-          )
-        end
-
         def with_data
           Connection.config_dir = options[:config_dir] if options[:config_dir]
           Connection.log_level = options[:verbose] ? 'debug' : 'error'

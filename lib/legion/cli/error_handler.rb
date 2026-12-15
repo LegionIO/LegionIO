@@ -94,7 +94,7 @@ module Legion
         return unless error.is_a?(Error) && error.actionable?
 
         error.suggestions.each do |suggestion|
-          puts "  #{formatter.colorize('>', :label)} #{suggestion}"
+          formatter.output.puts "  #{formatter.colorize('>', :label)} #{suggestion}"
         end
       end
 

@@ -1,11 +1,11 @@
 # frozen_string_literal: true
 
 require 'json'
-require 'thor'
+require 'legion/cli/command'
 
 module Legion
   module CLI
-    class MindGrowth < Thor
+    class MindGrowth < Legion::CLI::Command
       def self.exit_on_failure?
         true
       end
@@ -223,13 +223,6 @@ module Legion
       end
 
       no_commands do
-        def formatter
-          @formatter ||= Output::Formatter.new(
-            json:  options[:json],
-            color: !options[:no_color]
-          )
-        end
-
         def require_mind_growth!
           return if defined?(Legion::Extensions::MindGrowth::Client)
 

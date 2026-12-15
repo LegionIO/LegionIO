@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/runner/outcome'
+
 module Legion
   class API < Sinatra::Base
     module Routes
@@ -158,8 +160,8 @@ module Legion
               check_subtask: body.fetch(:check_subtask, true),
               generate_task: body.fetch(:generate_task, true)
             )
-            json_response(result, status_code: 201)
-          rescue NameError => e
+            json_response(result, status_code: Legion::Runner::Outcome.http_status(result: result, success_status: 201))
+          rescue Legion::Ingress::InvalidRunnerClass => e
             json_error('invalid_runner', e.message, status_code: 422)
           rescue StandardError => e
             Legion::Logging.error "API POST /api/extension_catalog invoke: #{e.class} - #{e.message}" if defined?(Legion::Logging)
@@ -224,14 +226,15 @@ module Legion
 
           def serialize_tool_entry(entry)
             {
-              name:          entry[:name],
-              description:   entry[:description],
-              extension:     entry[:extension],
-              runner:        entry[:runner],
-              deferred:      entry[:deferred],
-              trigger_words: entry[:trigger_words],
-              source:        entry[:source],
-              sticky:        entry[:sticky]
+              name:            entry[:name],
+              description:     entry[:description],
+              extension:       entry[:extension],
+              runner:          entry[:runner],
+              deferred:        entry[:deferred],
+              trigger_words:   entry[:trigger_words],
+              trigger_sources: entry[:trigger_sources],
+              source:          entry[:source],
+              sticky:          entry[:sticky]
             }.compact
           end
 

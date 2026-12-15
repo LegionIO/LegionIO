@@ -85,6 +85,59 @@ RSpec.describe Legion::Tools::Base do
     end
   end
 
+  describe '.trigger_sources' do
+    let(:tool_class) { Class.new(described_class) }
+
+    it 'retains trigger_words as the derived declared-source projection' do
+      expect(tool_class.trigger_sources).to eq(extension: [], runner: [], function: [], declared: [])
+
+      tool_class.trigger_words(%w[manual shared])
+
+      expect(tool_class.trigger_sources).to eq(
+        extension: [],
+        runner:    [],
+        function:  [],
+        declared:  %w[manual shared]
+      )
+      expect(tool_class.trigger_words).to eq(%w[manual shared])
+    end
+
+    it 'derives effective words from scoped sources without a second writable list' do
+      sources = {
+        extension: %w[extension shared],
+        runner:    %w[runner shared],
+        function:  ['function phrase'],
+        declared:  []
+      }
+      tool_class.trigger_sources(value: sources)
+
+      expect(tool_class.trigger_sources).to eq(sources)
+      expect(tool_class.trigger_words).to eq(['extension', 'shared', 'runner', 'function phrase'])
+
+      sources[:extension] << 'mutated'
+      expect(tool_class.trigger_sources[:extension]).to eq(%w[extension shared])
+
+      tool_class.trigger_words(%w[manual shared])
+      expect(tool_class.trigger_words).to eq(['extension', 'shared', 'runner', 'function phrase', 'manual'])
+      expect(tool_class.trigger_sources[:declared]).to eq(%w[manual shared])
+    end
+
+    it 'rejects malformed or contradictory scoped metadata through the shared normalizer' do
+      expect do
+        tool_class.trigger_sources(value: { unknown: ['term'] })
+      end.to raise_error(ArgumentError, /unknown trigger_sources bucket/)
+
+      expect do
+        tool_class.trigger_sources(value: {
+                                     extension: ['term'],
+                                     runner:    [],
+                                     function:  [],
+                                     declared:  []
+                                   })
+      end.not_to raise_error
+    end
+  end
+
   describe '.sticky' do
     let(:tool_class) { Class.new(described_class) }
 

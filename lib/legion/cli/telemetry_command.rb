@@ -1,8 +1,10 @@
 # frozen_string_literal: true
 
+require 'legion/cli/command'
+
 module Legion
   module CLI
-    class Telemetry < Thor
+    class Telemetry < Legion::CLI::Command
       def self.exit_on_failure?
         true
       end
@@ -72,13 +74,6 @@ module Legion
       end
 
       no_commands do
-        def formatter
-          @formatter ||= Output::Formatter.new(
-            json:  options[:json],
-            color: !options[:no_color]
-          )
-        end
-
         private
 
         def telemetry_runner
@@ -94,9 +89,9 @@ module Legion
             when Hash
               out.spacer
               out.header(key.to_s)
-              value.each { |k, v| puts "  #{k}: #{v}" }
+              value.each { |k, v| cli_output.puts "  #{k}: #{v}" }
             else
-              puts "  #{key}: #{value}"
+              cli_output.puts "  #{key}: #{value}"
             end
           end
         end

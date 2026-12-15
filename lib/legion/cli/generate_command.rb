@@ -1,10 +1,12 @@
 # frozen_string_literal: true
 
+require 'legion/cli/command'
+
 require 'fileutils'
 
 module Legion
   module CLI
-    class Generate < Thor
+    class Generate < Legion::CLI::Command
       ACTOR_PARENTS = {
         'subscription' => 'Legion::Extensions::Actors::Subscription',
         'every'        => 'Legion::Extensions::Actors::Every',
@@ -43,8 +45,8 @@ module Legion
         return unless functions.any?
 
         out.spacer
-        puts "  Functions scaffolded: #{functions.join(', ')}"
-        puts "  Add actors with: legion generate actor #{name} --type subscription"
+        cli_output.puts "  Functions scaffolded: #{functions.join(', ')}"
+        cli_output.puts "  Add actors with: legion generate actor #{name} --type subscription"
       end
 
       desc 'actor NAME', 'Add an actor to the current LEX'
@@ -76,7 +78,7 @@ module Legion
 
         out.success("Created #{actor_path}")
         out.success("Created #{spec_path}")
-        puts "  Actor type: #{actor_type}"
+        cli_output.puts "  Actor type: #{actor_type}"
       end
 
       desc 'exchange NAME', 'Add a transport exchange to the current LEX'
@@ -172,7 +174,7 @@ module Legion
 
       no_commands do # rubocop:disable Metrics/BlockLength
         def formatter
-          @formatter ||= Output::Formatter.new
+          @formatter ||= Output::Formatter.new(output: cli_output)
         end
 
         def detect_lex(out)
@@ -181,9 +183,9 @@ module Legion
           unless dir_name.start_with?('lex-')
             out.error("Not inside a LEX directory (expected lex-* directory, got '#{dir_name}')")
             out.spacer
-            puts '  Run this command from inside a LEX project directory:'
-            puts '    cd lex-myextension'
-            puts '    legion generate runner my_runner'
+            cli_output.puts '  Run this command from inside a LEX project directory:'
+            cli_output.puts '    cd lex-myextension'
+            cli_output.puts '    legion generate runner my_runner'
             raise SystemExit, 1
           end
           dir_name.sub('lex-', '')

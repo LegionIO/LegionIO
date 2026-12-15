@@ -1,13 +1,13 @@
 # frozen_string_literal: true
 
-require 'thor'
+require 'legion/cli/command'
 require 'net/http'
 require 'json'
 require 'uri'
 
 module Legion
   module CLI
-    class Skill < Thor
+    class Skill < Legion::CLI::Command
       def self.exit_on_failure?
         true
       end

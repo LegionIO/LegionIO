@@ -1,14 +1,15 @@
 # frozen_string_literal: true
 
-require 'thor'
+require 'legion/cli/command'
 require 'legion/cli/output'
 require 'legion/cli/connection'
 require 'legion/cli/error'
 require 'open3'
+require 'shellwords'
 
 module Legion
   module CLI
-    class Pr < Thor
+    class Pr < Legion::CLI::Command
       def self.exit_on_failure?
         true
       end
@@ -55,13 +56,6 @@ module Legion
       default_task :create
 
       no_commands do # rubocop:disable Metrics/BlockLength
-        def formatter
-          @formatter ||= Output::Formatter.new(
-            json:  options[:json],
-            color: !options[:no_color]
-          )
-        end
-
         def setup_connection
           Connection.config_dir = options[:config_dir] if options[:config_dir]
           Connection.log_level = options[:verbose] ? 'debug' : 'error'
@@ -87,16 +81,16 @@ module Legion
         end
 
         def display_pr_preview(out, title, body)
-          puts
-          puts out.colorize(title, :green)
-          puts
-          puts body
-          puts
+          cli_output.puts
+          cli_output.puts out.colorize(title, :green)
+          cli_output.puts
+          cli_output.puts body
+          cli_output.puts
         end
 
         def confirm_or_edit(out, title, body)
-          $stderr.print "#{out.colorize('Create PR with this content?', :yellow)} [Y/n/e(dit)] "
-          response = $stdin.gets&.strip&.downcase
+          cli_error_output.print "#{out.colorize('Create PR with this content?', :yellow)} [Y/n/e(dit)] "
+          response = cli_input.gets&.strip&.downcase
           case response
           when 'n', 'no'
             out.warn('PR creation aborted.')
@@ -206,7 +200,7 @@ module Legion
           file.close
 
           editor = ENV.fetch('EDITOR', ENV.fetch('VISUAL', 'vi'))
-          system(editor, file.path)
+          system(*Shellwords.split(editor), file.path)
 
           content = File.read(file.path)
           file.unlink

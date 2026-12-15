@@ -1,12 +1,12 @@
 # frozen_string_literal: true
 
-require 'thor'
+require 'legion/cli/command'
 require 'legion/cli/output'
 require 'legion/cli/connection'
 
 module Legion
   module CLI
-    class Failover < Thor
+    class Failover < Legion::CLI::Command
       namespace 'failover'
 
       class_option :json, type: :boolean, default: false, desc: 'Output as JSON'
@@ -62,13 +62,6 @@ module Legion
       end
 
       no_commands do
-        def formatter
-          @formatter ||= Output::Formatter.new(
-            json:  options[:json],
-            color: !options[:no_color]
-          )
-        end
-
         private
 
         def ensure_settings

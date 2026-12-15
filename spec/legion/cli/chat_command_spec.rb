@@ -20,5 +20,9 @@ RSpec.describe Legion::CLI::Chat do
     it 'resolves legion/llm/call/daemon_client without LoadError' do
       expect { require 'legion/llm/call/daemon_client' }.not_to raise_error
     end
+
+    it 'exposes the current daemon client namespace' do
+      expect(Legion::LLM::Call::DaemonClient).to respond_to(:available?)
+    end
   end
 end

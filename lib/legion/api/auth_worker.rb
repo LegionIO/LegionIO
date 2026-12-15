@@ -39,12 +39,19 @@ module Legion
                                    'Entra tenant_id is not configured', status_code: 500)
             end
 
+            audience = entra_settings[:client_id]
+            unless audience.is_a?(String) && !audience.strip.empty?
+              Legion::Logging.error 'API POST /api/auth/worker-token returned 500: Entra client_id is not configured'
+              halt 500, json_error('entra_audience_not_configured',
+                                   'Entra receiving application client_id is not configured', status_code: 500)
+            end
+
             jwks_url = "https://login.microsoftonline.com/#{tenant_id}/discovery/v2.0/keys"
             issuer = "https://login.microsoftonline.com/#{tenant_id}/v2.0"
 
             begin
               claims = Legion::Crypt::JWT.verify_with_jwks(
-                entra_token, jwks_url: jwks_url, issuers: [issuer]
+                entra_token, jwks_url: jwks_url, issuers: [issuer], audience: audience
               )
             rescue Legion::Crypt::JWT::ExpiredTokenError
               Legion::Logging.warn 'API POST /api/auth/worker-token returned 401: Entra token has expired'
@@ -74,6 +81,7 @@ module Legion
 
             unless worker.lifecycle_state == 'active'
               Legion::Logging.warn "API POST /api/auth/worker-token returned 403: worker #{worker.worker_id} is in #{worker.lifecycle_state} state"
+              Legion::Events.emit('rbac.denied', source: 'api.auth.worker_token', reason: 'worker_not_active')
               halt 403, json_error('worker_not_active',
                                    "worker is in #{worker.lifecycle_state} state", status_code: 403)
             end

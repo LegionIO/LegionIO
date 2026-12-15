@@ -53,6 +53,9 @@ module Legion
                 component_name: hook_name,
                 method_name:    method_name.to_s,
                 runner_class:   runner || hook_class,
+                runner_module:  runner || hook_class,
+                extension:      lex_class,
+                settings_path:  settings_path,
                 definition:     hook_class.respond_to?(:definition_for) ? hook_class.definition_for(method_name) : nil
               )
             end

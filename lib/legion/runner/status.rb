@@ -44,7 +44,7 @@ module Legion
         runner = Legion::Data::Model::Runner.where(namespace: runner_class.to_s).first
         return nil if runner.nil?
 
-        function = Legion::Data::Model::Function.where(runner_id: runner.values[:id], name: function).first
+        function = Legion::Data::Model::Function.where(runner_id: runner.values[:id], name: function.to_s).first
         return nil if function.nil?
 
         insert = { status: status, function_id: function.values[:id] }

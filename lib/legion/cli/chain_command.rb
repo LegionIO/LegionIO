@@ -1,8 +1,10 @@
 # frozen_string_literal: true
 
+require 'legion/cli/command'
+
 module Legion
   module CLI
-    class Chain < Thor
+    class Chain < Legion::CLI::Command
       def self.exit_on_failure?
         true
       end
@@ -57,8 +59,8 @@ module Legion
 
           unless options[:confirm]
             out.warn("This will delete chain '#{chain.values[:name]}' and all dependent relationships")
-            print '  Continue? [y/N] '
-            response = $stdin.gets&.chomp
+            cli_output.print '  Continue? [y/N] '
+            response = cli_input.gets&.chomp
             unless response&.downcase == 'y'
               out.warn('Aborted')
               return
@@ -71,13 +73,6 @@ module Legion
       end
 
       no_commands do
-        def formatter
-          @formatter ||= Output::Formatter.new(
-            json:  options[:json],
-            color: !options[:no_color]
-          )
-        end
-
         def with_data
           Connection.config_dir = options[:config_dir] if options[:config_dir]
           Connection.log_level = 'error'

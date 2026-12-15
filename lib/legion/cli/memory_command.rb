@@ -1,11 +1,11 @@
 # frozen_string_literal: true
 
-require 'thor'
+require 'legion/cli/command'
 require 'legion/cli/output'
 
 module Legion
   module CLI
-    class Memory < Thor
+    class Memory < Legion::CLI::Command
       def self.exit_on_failure?
         true
       end
@@ -31,7 +31,7 @@ module Legion
           out.json({ entries: entries, scope: scope.to_s })
         else
           out.header("#{scope.to_s.capitalize} Memory (#{entries.length} entries)")
-          entries.each { |e| puts "  - #{e}" }
+          entries.each { |e| cli_output.puts "  - #{e}" }
         end
       end
       default_task :list
@@ -75,7 +75,7 @@ module Legion
         else
           results.each do |r|
             source = File.basename(File.dirname(r[:source]))
-            puts "  #{source}:#{r[:line]} #{r[:text]}"
+            cli_output.puts "  #{source}:#{r[:line]} #{r[:text]}"
           end
         end
       end
@@ -87,8 +87,8 @@ module Legion
         scope = options[:global] ? :global : :project
 
         unless options[:yes]
-          $stderr.print "Clear all #{scope} memory? [y/n] "
-          response = $stdin.gets&.strip&.downcase
+          cli_error_output.print "Clear all #{scope} memory? [y/n] "
+          response = cli_input.gets&.strip&.downcase
           return unless %w[y yes].include?(response)
         end
 
@@ -157,15 +157,6 @@ module Legion
                      'Session gate' => gates[:session_gate] ? 'pass' : "fail (< #{settings[:min_sessions]} new sessions)",
                      'Lock gate'    => gates[:lock_gate] ? 'pass' : 'fail (consolidation in progress)'
                    })
-      end
-
-      no_commands do
-        def formatter
-          @formatter ||= Output::Formatter.new(
-            json:  options[:json],
-            color: !options[:no_color]
-          )
-        end
       end
     end
   end

@@ -1,10 +1,12 @@
 # frozen_string_literal: true
 
+require 'legion/cli/command'
+
 require_relative 'api_client'
 
 module Legion
   module CLI
-    class CodegenCommand < Thor
+    class CodegenCommand < Legion::CLI::Command
       namespace :codegen
 
       class_option :json,     type: :boolean, default: false, desc: 'Output as JSON'
@@ -64,10 +66,6 @@ module Legion
 
       no_commands do
         include ApiClient
-
-        def formatter
-          @formatter ||= Output::Formatter.new(json: options[:json], color: !options[:no_color])
-        end
       end
     end
   end

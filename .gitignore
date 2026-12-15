@@ -1,4 +1,5 @@
 /.bundle/
+/.ci-dependencies/
 /.yardoc
 Gemfile.lock
 *.gem

@@ -35,6 +35,9 @@ module Legion
                 function:       function,
                 component_type: 'runners',
                 runner_class:   runner_class,
+                runner_module:  runner_module,
+                extension:      lex_class,
+                settings_path:  respond_to?(:settings_path) ? settings_path : nil,
                 route_path:     route_path,
                 definition:     defn
               }
@@ -48,6 +51,9 @@ module Legion
                 component_name: runner_name,
                 method_name:    function.to_s,
                 runner_class:   runner_class,
+                runner_module:  runner_module,
+                extension:      lex_class,
+                settings_path:  respond_to?(:settings_path) ? settings_path : nil,
                 definition:     defn
               )
               log.info "[Routes] registered: POST /api/extensions/#{extension_name}/runners/#{runner_name}/#{function}"

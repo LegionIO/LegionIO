@@ -1,8 +1,10 @@
 # frozen_string_literal: true
 
+require 'legion/cli/command'
+
 module Legion
   module CLI
-    class Acp < Thor
+    class Acp < Legion::CLI::Command
       def self.exit_on_failure?
         true
       end
@@ -40,7 +42,7 @@ module Legion
           Connection.ensure_llm
         rescue StandardError => e
           Legion::Logging.warn("AcpCommand#setup_llm failed: #{e.message}") if defined?(Legion::Logging)
-          warn("[lex-acp] LLM setup failed: #{e.message} — running without prompt support")
+          cli_error_output.puts "[lex-acp] LLM setup failed: #{e.message} — running without prompt support"
         end
       end
     end

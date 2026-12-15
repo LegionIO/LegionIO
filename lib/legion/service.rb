@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'timeout'
+require 'legion/process'
 require 'legion/logging'
 require_relative 'readiness'
 require_relative 'mode'
@@ -31,6 +32,7 @@ module Legion
     def initialize(transport: nil, cache: nil, data: nil, supervision: nil, extensions: nil, # rubocop:disable Metrics/CyclomaticComplexity,Metrics/ParameterLists,Metrics/MethodLength,Metrics/PerceivedComplexity,Metrics/AbcSize
                    crypt: nil, api: nil, llm: nil, gaia: nil, log_level: nil, http_port: nil,
                    role: nil)
+      @lifecycle_mutex = Mutex.new
       role_opts = Legion::ProcessRole.resolve(role || Legion::ProcessRole.current)
       transport = role_opts[:transport] if transport.nil?
       cache = role_opts[:cache] if cache.nil?
@@ -41,6 +43,7 @@ module Legion
       api = role_opts[:api] if api.nil?
       llm = role_opts[:llm] if llm.nil?
       gaia = role_opts[:gaia] if gaia.nil?
+      @llm_enabled = llm
 
       setup_logging(log_level: bootstrap_log_level(log_level))
       log.debug('Starting Legion::Service')
@@ -117,7 +120,7 @@ module Legion
       if llm
         begin
           setup_llm
-          Legion::Readiness.mark_ready(:llm)
+          Legion::Readiness.mark_not_ready(:llm) unless Legion::Readiness.ready?(:llm)
         rescue LoadError => e
           handle_exception(e, level: :debug, operation: 'service.initialize.llm', availability: 'missing')
           log.info 'Legion::LLM gem is not installed'
@@ -187,14 +190,7 @@ module Legion
       setup_metrics
       setup_task_outcome_observer
 
-      # Pre-warm MCP server in background; async embedding build
-      Thread.new do
-        require 'legion/mcp' if defined?(Legion::Settings) && !defined?(Legion::MCP)
-        Legion::MCP.server if defined?(Legion::MCP) && Legion::MCP.respond_to?(:server)
-        Legion::MCP::Server.populate_embedding_index if defined?(Legion::MCP::Server) && Legion::MCP::Server.respond_to?(:populate_embedding_index)
-      rescue StandardError => e
-        log.warn("MCP pre-warm failed: #{e.message}")
-      end
+      setup_mcp_prewarm
 
       require 'sinatra/base'
       require 'legion/api/default_settings'
@@ -203,8 +199,12 @@ module Legion
       setup_apm if @api_enabled
       setup_api if @api_enabled
       setup_network_watchdog
-      Legion::Settings[:client][:ready] = true
-      Legion::Events.emit('service.ready')
+      if Legion::Readiness.ready?
+        Legion::Settings[:client][:ready] = true
+        Legion::Events.emit('service.ready')
+      else
+        log.warn 'Legion service started without reporting ready: required component unavailable'
+      end
     end
 
     def setup_local_mode
@@ -267,6 +267,7 @@ module Legion
 
       require 'legion/cluster'
       return unless defined?(Legion::Cluster::Leader)
+      return if @cluster_leader
 
       @cluster_leader = Legion::Cluster::Leader.new
       @cluster_leader.start
@@ -286,6 +287,7 @@ module Legion
       else
         Legion::Settings.load(config_dirs: existing)
       end
+      Legion::Settings.merge_settings(:extensions, Legion::Process::DEFAULT_SETTINGS)
       Legion::Readiness.mark_ready(:settings)
       log.info('Legion::Settings Loaded')
       self.class.log_privacy_mode_status
@@ -421,6 +423,8 @@ module Legion
 
       register_extension_routes_with_api_router
 
+      api_stop_requested = Concurrent::AtomicBoolean.new(false)
+      @api_stop_requested = api_stop_requested
       @api_thread = Thread.new do
         retries = 0
         max_retries = api_settings[:bind_retries]
@@ -441,7 +445,7 @@ module Legion
             Legion::Readiness.mark_not_ready(:api)
           end
         ensure
-          Legion::Process.quit_flag&.make_true if !@shutdown && defined?(Legion::Process)
+          Legion::Process.quit_flag&.make_true unless api_stop_requested.true?
         end
       end
       Legion::Readiness.mark_ready(:api)
@@ -467,6 +471,9 @@ module Legion
             component_name: route_entry[:runner_name],
             method_name:    route_entry[:function].to_s,
             runner_class:   route_entry[:runner_class],
+            runner_module:  route_entry[:runner_module],
+            extension:      route_entry[:extension],
+            settings_path:  route_entry[:settings_path],
             definition:     route_entry[:definition]
           )
           count += 1
@@ -478,18 +485,37 @@ module Legion
     end
 
     def setup_llm
+      if @llm_enabled == false || Legion::Settings[:llm]&.dig(:enabled) == false
+        Legion::Readiness.mark_skipped(:llm)
+        return true
+      end
+
       log.info 'Setting up Legion::LLM'
       require 'legion/llm'
       Legion::Settings.merge_settings('llm', Legion::LLM::Settings.default)
       Legion::Settings.loader.settings[:llm][:api][:use_namespaces] = true
       preload_llm_providers
+      @llm_shutdown_required = true
       Legion::LLM.start
+      unless Legion::Settings[:llm][:connected]
+        Legion::Readiness.mark_not_ready(:llm)
+        return false
+      end
+
+      Legion::Readiness.mark_ready(:llm)
       log.info 'Legion::LLM started'
-    rescue LoadError => e
-      handle_exception(e, level: :debug, operation: 'service.setup_llm', availability: 'missing')
-      log.info 'Legion::LLM gem is not installed, starting without LLM support'
-    rescue StandardError => e
-      handle_exception(e, level: :warn, operation: 'service.setup_llm')
+      true
+    rescue StandardError, LoadError => e
+      if e.is_a?(LoadError) && !@llm_shutdown_required
+        handle_exception(e, level: :debug, operation: 'service.setup_llm', availability: 'missing')
+        log.info 'Legion::LLM gem is not installed, starting without LLM support'
+        Legion::Readiness.mark_skipped(:llm)
+        true
+      else
+        handle_exception(e, level: :warn, operation: 'service.setup_llm')
+        Legion::Readiness.mark_not_ready(:llm)
+        false
+      end
     end
 
     def preload_llm_providers
@@ -751,17 +777,43 @@ module Legion
       handle_exception(e, level: :warn, operation: 'service.setup_telemetry', endpoint: endpoint, service_name: service_name)
     end
 
+    def setup_mcp_prewarm
+      return if @mcp_prewarm_thread&.alive?
+
+      @mcp_prewarm_thread = Thread.new do
+        require 'legion/mcp' if defined?(Legion::Settings) && !defined?(Legion::MCP)
+        Legion::MCP.server if defined?(Legion::MCP) && Legion::MCP.respond_to?(:server)
+        Legion::MCP::Server.populate_embedding_index if defined?(Legion::MCP::Server) && Legion::MCP::Server.respond_to?(:populate_embedding_index)
+      rescue StandardError => e
+        log.warn("MCP pre-warm failed: #{e.message}")
+      end
+    end
+
+    def shutdown_mcp_prewarm(deadline: nil)
+      return true unless @mcp_prewarm_thread
+
+      remaining = [deadline - ::Process.clock_gettime(::Process::CLOCK_MONOTONIC), 0].max if deadline
+      return false unless @mcp_prewarm_thread.join(remaining)
+
+      @mcp_prewarm_thread = nil
+      true
+    end
+
     def setup_audit_archiver
       require_relative 'audit/archiver_actor'
       return unless Legion::Audit::ArchiverActor.enabled?
+      return if @audit_archiver_thread&.alive?
 
+      stop = Concurrent::Event.new
+      @audit_archiver_stop = stop
       @audit_archiver_thread = Thread.new do
-        loop do
-          Legion::Audit::ArchiverActor.new.run_archival
-        rescue StandardError => e
-          handle_exception(e, level: :error, operation: 'service.audit_archiver.run')
-        ensure
-          sleep Legion::Audit::ArchiverActor::INTERVAL_SECONDS
+        until stop.set?
+          begin
+            Legion::Audit::ArchiverActor.new.run_archival
+          rescue StandardError => e
+            handle_exception(e, level: :error, operation: 'service.audit_archiver.run')
+          end
+          stop.wait(Legion::Audit::ArchiverActor::INTERVAL_SECONDS)
         end
       end
       @audit_archiver_thread.abort_on_exception = false
@@ -770,9 +822,15 @@ module Legion
       handle_exception(e, level: :warn, operation: 'service.setup_audit_archiver')
     end
 
-    def shutdown_audit_archiver
-      @audit_archiver_thread&.kill
+    def shutdown_audit_archiver(deadline: nil)
+      return true unless @audit_archiver_thread
+
+      @audit_archiver_stop.set
+      remaining = [deadline - ::Process.clock_gettime(::Process::CLOCK_MONOTONIC), 0].max if deadline
+      return false unless @audit_archiver_thread.join(remaining)
+
       @audit_archiver_thread = nil
+      true
     end
 
     def setup_safety_metrics
@@ -792,97 +850,115 @@ module Legion
     end
 
     def shutdown_api
-      return unless @api_thread
+      api_thread = @api_thread
+      return unless api_thread
 
-      Legion::API.quit! if defined?(Legion::API) && Legion::API.running?
-      @api_thread.kill
+      @api_stop_requested&.make_true
       @api_thread = nil
-      Legion::Readiness.mark_not_ready(:api)
+      begin
+        Legion::API.quit! if defined?(Legion::API) && Legion::API.running?
+      ensure
+        api_thread.kill
+        api_thread.join unless api_thread == Thread.current
+        Legion::Readiness.mark_not_ready(:api)
+      end
     rescue StandardError => e
       handle_exception(e, level: :warn, operation: 'service.shutdown_api')
     end
 
-    def shutdown
-      log.info('Legion::Service.shutdown was called')
-      @shutdown = true
-      Legion::Settings[:client][:shutting_down] = true
-      Legion::Events.emit('service.shutting_down')
+    def shutdown # rubocop:disable Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
+      return false unless @lifecycle_mutex.try_lock
 
-      shutdown_network_watchdog
-      shutdown_audit_archiver
-      shutdown_api
-      shutdown_apm
+      begin
+        log.info('Legion::Service.shutdown was called')
+        @shutdown = true
+        Legion::Settings[:client][:shutting_down] = true
+        Legion::Settings[:client][:ready] = false
+        Legion::Events.emit('service.shutting_down')
 
-      Legion::Metrics.reset! if defined?(Legion::Metrics)
+        shutdown_network_watchdog
+        shutdown_api
+        shutdown_apm
 
-      if defined?(Legion::Gaia) && Legion::Gaia.respond_to?(:started?) && Legion::Gaia.started?
-        shutdown_component('Gaia') { Legion::Gaia.shutdown }
-        Legion::Readiness.mark_not_ready(:gaia)
+        Legion::Readiness.mark_not_ready(:extensions)
+        timeout = Legion::Settings.dig(:extensions, :shutdown_timeout) || Legion::Process::DEFAULT_SETTINGS[:shutdown_timeout]
+        deadline = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) + timeout
+        return false unless shutdown_mcp_prewarm(deadline: deadline)
+        return false if shutdown_audit_archiver(deadline: deadline) == false
+        return false unless Legion::Extensions.shutdown(deadline: deadline)
+        return false unless shutdown_llm(deadline: deadline)
+        return false unless shutdown_cluster_leader(deadline: deadline)
+
+        Legion::Metrics.reset! if defined?(Legion::Metrics)
+
+        if defined?(Legion::Gaia) && Legion::Gaia.respond_to?(:started?) && Legion::Gaia.started?
+          shutdown_component('Gaia') { Legion::Gaia.shutdown }
+          Legion::Readiness.mark_not_ready(:gaia)
+        end
+
+        if defined?(Legion::Apollo)
+          shutdown_component('Apollo') { Legion::Apollo.shutdown }
+          Legion::Readiness.mark_not_ready(:apollo)
+        end
+
+        Legion::Tools::Registry.clear if defined?(Legion::Tools::Registry)
+
+        if defined?(Legion::Rbac) && Legion::Settings[:rbac]&.dig(:connected)
+          shutdown_component('Rbac') { Legion::Rbac.shutdown }
+          Legion::Readiness.mark_not_ready(:rbac)
+        end
+
+        shutdown_component('Data') { Legion::Data.shutdown } if Legion::Settings[:data][:connected]
+        Legion::Readiness.mark_not_ready(:data)
+
+        Legion::Leader.reset! if defined?(Legion::Leader)
+
+        shutdown_component('Cache') { Legion::Cache.shutdown }
+        Legion::Readiness.mark_not_ready(:cache)
+
+        # Identity: cooperative shutdown of Broker (stops all LeaseRenewer threads)
+        if defined?(Legion::Identity::Broker)
+          shutdown_component('Identity::Broker') { Legion::Identity::Broker.shutdown }
+          Legion::Readiness.mark_not_ready(:identity)
+        end
+
+        # Stop JWKS background refresh
+        if defined?(Legion::Crypt::JwksClient) && Legion::Crypt::JwksClient.respond_to?(:stop_background_refresh!)
+          Legion::Crypt::JwksClient.stop_background_refresh!
+        end
+
+        teardown_logging_transport
+        shutdown_component('Transport') { Legion::Transport::Connection.shutdown }
+        Legion::Readiness.mark_not_ready(:transport)
+
+        shutdown_mtls_rotation
+        # Phase 5: Revoke bootstrap RMQ lease on clean shutdown (defense-in-depth;
+        # lease expires naturally if process crashes before identity swap).
+        shutdown_component('Crypt bootstrap lease') do
+          Legion::Crypt.revoke_bootstrap_lease if defined?(Legion::Crypt) && Legion::Crypt.respond_to?(:revoke_bootstrap_lease)
+        end
+        shutdown_component('Crypt') { Legion::Crypt.shutdown if defined?(Legion::Crypt) }
+        Legion::Readiness.mark_not_ready(:crypt)
+
+        Legion::Settings[:client][:ready] = false
+        Legion::Events.emit('service.shutdown')
+        true
+      rescue StandardError => e
+        handle_exception(e, level: :warn, operation: 'service.shutdown')
+        false
+      ensure
+        @lifecycle_mutex.unlock
       end
-
-      if @cluster_leader
-        @cluster_leader.stop
-        @cluster_leader = nil
-      end
-
-      shutdown_component('Dispatch') { Legion::Dispatch.shutdown } if defined?(Legion::Dispatch)
-
-      Legion::Tools::Registry.clear if defined?(Legion::Tools::Registry)
-
-      ext_timeout = Legion::Settings.dig(:extensions, :shutdown_timeout) || 15
-      shutdown_component('Extensions', timeout: ext_timeout) { Legion::Extensions.shutdown }
-      Legion::Readiness.mark_not_ready(:extensions)
-
-      if Legion::Settings[:llm]&.dig(:connected)
-        shutdown_component('LLM') { Legion::LLM.shutdown }
-        Legion::Readiness.mark_not_ready(:llm)
-      end
-
-      if defined?(Legion::Rbac) && Legion::Settings[:rbac]&.dig(:connected)
-        shutdown_component('Rbac') { Legion::Rbac.shutdown }
-        Legion::Readiness.mark_not_ready(:rbac)
-      end
-
-      shutdown_component('Data') { Legion::Data.shutdown } if Legion::Settings[:data][:connected]
-      Legion::Readiness.mark_not_ready(:data)
-
-      Legion::Leader.reset! if defined?(Legion::Leader)
-
-      shutdown_component('Cache') { Legion::Cache.shutdown }
-      Legion::Readiness.mark_not_ready(:cache)
-
-      # Identity: cooperative shutdown of Broker (stops all LeaseRenewer threads)
-      if defined?(Legion::Identity::Broker)
-        shutdown_component('Identity::Broker') { Legion::Identity::Broker.shutdown }
-        Legion::Readiness.mark_not_ready(:identity)
-      end
-
-      # Stop JWKS background refresh
-      if defined?(Legion::Crypt::JwksClient) && Legion::Crypt::JwksClient.respond_to?(:stop_background_refresh!)
-        Legion::Crypt::JwksClient.stop_background_refresh!
-      end
-
-      teardown_logging_transport
-      shutdown_component('Transport') { Legion::Transport::Connection.shutdown }
-      Legion::Readiness.mark_not_ready(:transport)
-
-      shutdown_mtls_rotation
-      # Phase 5: Revoke bootstrap RMQ lease on clean shutdown (defense-in-depth;
-      # lease expires naturally if process crashes before identity swap).
-      shutdown_component('Crypt bootstrap lease') do
-        Legion::Crypt.revoke_bootstrap_lease if defined?(Legion::Crypt) && Legion::Crypt.respond_to?(:revoke_bootstrap_lease)
-      end
-      shutdown_component('Crypt') { Legion::Crypt.shutdown if defined?(Legion::Crypt) }
-      Legion::Readiness.mark_not_ready(:crypt)
-
-      Legion::Settings[:client][:ready] = false
-      Legion::Events.emit('service.shutdown')
     end
 
     def reload # rubocop:disable Metrics/MethodLength, Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
-      return if @reloading
+      reload_started = false
+      reload_complete = false
+      return false unless @lifecycle_mutex.try_lock
 
-      @reloading = true
+      reload_started = true
+      return false if @shutdown
+
       log.info 'Legion::Service.reload was called'
       Legion::Settings[:client][:ready] = false
 
@@ -890,17 +966,28 @@ module Legion
       shutdown_api
       shutdown_apm
 
+      Legion::Readiness.mark_not_ready(:extensions)
+      timeout = Legion::Settings.dig(:extensions, :shutdown_timeout) || Legion::Process::DEFAULT_SETTINGS[:shutdown_timeout]
+      deadline = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) + timeout
+      return false unless shutdown_mcp_prewarm(deadline: deadline)
+      return false if shutdown_audit_archiver(deadline: deadline) == false
+      return false unless Legion::Extensions.shutdown(deadline: deadline)
+      return false unless shutdown_llm(deadline: deadline)
+
+      return false unless shutdown_cluster_leader(deadline: deadline)
+
       if defined?(Legion::Gaia) && Legion::Gaia.respond_to?(:started?) && Legion::Gaia.started?
         shutdown_component('Gaia') { Legion::Gaia.shutdown }
         Legion::Readiness.mark_not_ready(:gaia)
       end
 
+      if defined?(Legion::Apollo)
+        shutdown_component('Apollo') { Legion::Apollo.shutdown }
+        Legion::Readiness.mark_not_ready(:apollo)
+      end
+
       Legion::Tools::Registry.clear if defined?(Legion::Tools::Registry)
       Legion::Tools::EmbeddingCache.clear_memory if defined?(Legion::Tools::EmbeddingCache) && Legion::Tools::EmbeddingCache.respond_to?(:clear_memory)
-
-      ext_timeout = Legion::Settings.dig(:extensions, :shutdown_timeout) || 15
-      shutdown_component('Extensions', timeout: ext_timeout) { Legion::Extensions.shutdown }
-      Legion::Readiness.mark_not_ready(:extensions)
 
       shutdown_component('Data') { Legion::Data.shutdown }
       Legion::Readiness.mark_not_ready(:data)
@@ -912,6 +999,7 @@ module Legion
       shutdown_component('Transport') { Legion::Transport::Connection.shutdown }
       Legion::Readiness.mark_not_ready(:transport)
 
+      shutdown_mtls_rotation
       shutdown_component('Crypt') { Legion::Crypt.shutdown if defined?(Legion::Crypt) }
       Legion::Readiness.mark_not_ready(:crypt)
 
@@ -919,9 +1007,11 @@ module Legion
 
       Legion::Settings.load(force: true, config_dirs: Legion::Settings::Loader.default_directories.select { |d| Dir.exist?(d) })
       Legion::Readiness.mark_ready(:settings)
+      Legion::Settings.merge_settings(:extensions, Legion::Process::DEFAULT_SETTINGS)
 
       Legion::Crypt.start if defined?(Legion::Crypt)
       Legion::Readiness.mark_ready(:crypt) if defined?(Legion::Crypt)
+      setup_mtls_rotation if defined?(Legion::Crypt)
       # Phase 5: fetch bootstrap RMQ creds after Vault reconnects on reload.
       fetch_phase5_bootstrap_creds unless Legion::Mode.lite?
 
@@ -941,6 +1031,7 @@ module Legion
 
       setup_data
       Legion::Readiness.mark_ready(:data)
+      setup_cluster
 
       if defined?(Legion::Rbac)
         setup_rbac
@@ -950,11 +1041,7 @@ module Legion
 
       setup_identity_before_llm(extensions: true, transport: true)
 
-      if defined?(Legion::LLM)
-        setup_llm
-      else
-        Legion::Readiness.mark_skipped(:llm)
-      end
+      return false if setup_llm == false
 
       if defined?(Legion::Apollo)
         setup_apollo
@@ -970,6 +1057,8 @@ module Legion
         Legion::Readiness.mark_skipped(:gaia)
       end
 
+      Legion::Dispatch.reset!
+      setup_dispatch
       setup_supervision
       load_extensions
       Legion::Readiness.mark_ready(:extensions)
@@ -996,11 +1085,32 @@ module Legion
         Legion::MCP.server if Legion::MCP.respond_to?(:server)
       end
       setup_network_watchdog
+      setup_mcp_prewarm
+      setup_audit_archiver
+      return false unless Legion::Readiness.ready?
+
       Legion::Settings[:client][:ready] = true
       Legion::Events.emit('service.ready')
       log.info 'Legion has been reloaded'
+      reload_complete = true
+      true
+    rescue StandardError => e
+      handle_exception(e, level: :warn, operation: 'service.reload')
+      false
     ensure
-      @reloading = false
+      if reload_started
+        begin
+          unless reload_complete || @shutdown
+            setup_apm if @api_enabled
+            setup_api if @api_enabled
+            setup_network_watchdog unless @network_watchdog
+            setup_audit_archiver unless @audit_archiver_thread
+            setup_mcp_prewarm unless @mcp_prewarm_thread
+          end
+        ensure
+          @lifecycle_mutex.unlock
+        end
+      end
     end
 
     def load_extensions
@@ -1051,7 +1161,7 @@ module Legion
     end
 
     def setup_mtls_rotation
-      enabled = Legion::Settings[:security]&.dig(:mtls, :enabled)
+      enabled = Legion::Settings[:crypt][:mtls][:enabled]
       return unless enabled
 
       unless defined?(Legion::Crypt::CertRotation)
@@ -1091,22 +1201,20 @@ module Legion
                   'enterprise_data_privacy disabled: all tiers available'
                 end
 
-      if Legion.const_defined?('Logging')
-        log.info(message)
-      else
-        $stdout.puts "[Legion] #{message}"
-      end
+      log.info(message)
     rescue StandardError => e
-      handle_exception(e, level: :debug, operation: 'service.log_privacy_mode_status') if defined?(Legion::Logging)
+      handle_exception(e, level: :debug, operation: 'service.log_privacy_mode_status')
       nil
     end
 
     def shutdown_component(name, timeout: 5, &)
       Timeout.timeout(timeout, &)
     rescue Timeout::Error
-      log.warn "#{name} shutdown timed out after #{timeout}s, forcing"
+      log.warn "#{name} shutdown timed out after #{timeout}s; drain incomplete"
+      false
     rescue StandardError => e
       handle_exception(e, level: :warn, operation: 'service.shutdown_component', component: name, timeout: timeout)
+      false
     end
 
     def setup_network_watchdog
@@ -1122,7 +1230,7 @@ module Legion
           @consecutive_failures.value = 0
           if prev >= threshold
             log.info '[Watchdog] Network restored, triggering reload'
-            Thread.new { Legion.reload } unless @reloading
+            Thread.new { Legion.reload }
           end
         else
           count = @consecutive_failures.increment
@@ -1164,6 +1272,34 @@ module Legion
     end
 
     private
+
+    def shutdown_llm(deadline:)
+      return true unless @llm_shutdown_required || Legion::Settings[:llm]&.dig(:connected)
+
+      @llm_shutdown_required = true
+      Legion::Readiness.mark_not_ready(:llm)
+      @llm_shutdown_thread ||= Thread.new do
+        Legion::LLM.shutdown
+      rescue StandardError => e
+        handle_exception(e, level: :warn, operation: 'service.shutdown_llm')
+        false
+      end
+      remaining = [deadline - ::Process.clock_gettime(::Process::CLOCK_MONOTONIC), 0].max if deadline
+      return false unless @llm_shutdown_thread.join(remaining)
+
+      completed = @llm_shutdown_thread.value != false
+      @llm_shutdown_thread = nil
+      @llm_shutdown_required = !completed
+      completed
+    end
+
+    def shutdown_cluster_leader(deadline: nil)
+      return true unless @cluster_leader
+      return false if @cluster_leader.stop(deadline: deadline) == false
+
+      @cluster_leader = nil
+      true
+    end
 
     # Phase 5: fetch short-lived bootstrap RMQ credentials from Vault.
     # Called after Crypt.start (boot) and after Crypt.start (reload).

@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require 'thor'
+require 'legion/cli/command'
 require 'json'
 require 'legion/cli/output'
 require 'legion/cli/error'
@@ -8,7 +8,7 @@ require 'legion/cli/connection'
 
 module Legion
   module CLI
-    class Notebook < Thor
+    class Notebook < Legion::CLI::Command
       def self.exit_on_failure?
         true
       end
@@ -33,10 +33,10 @@ module Legion
         if options[:json]
           out.json(cells: parsed[:cells].length, kernel: parsed[:kernel], path: path)
         else
-          puts rendered
+          cli_output.puts rendered
           out.spacer
           count = parsed[:cells].length
-          puts "#{count} cell#{'s' unless count == 1} total"
+          cli_output.puts "#{count} cell#{'s' unless count == 1} total"
         end
       rescue CLI::Error => e
         formatter.error(e.message)
@@ -65,13 +65,13 @@ module Legion
             label  = "  [#{(i + 1).to_s.rjust(2)}] #{cell[:type].to_s.ljust(8)}  #{lines} line#{plural}"
             if color
               type_color = cell[:type] == 'code' ? "\e[36m" : "\e[33m"
-              puts "#{type_color}#{label}\e[0m"
+              cli_output.puts "#{type_color}#{label}\e[0m"
             else
-              puts label
+              cli_output.puts label
             end
           end
           out.spacer
-          puts "Total: #{parsed[:cells].length} cell#{'s' unless parsed[:cells].length == 1}"
+          cli_output.puts "Total: #{parsed[:cells].length} cell#{'s' unless parsed[:cells].length == 1}"
         end
       rescue CLI::Error => e
         formatter.error(e.message)
@@ -103,7 +103,7 @@ module Legion
         elsif options[:json]
           out.json(content: content, format: options[:format], path: path)
         else
-          puts content
+          cli_output.puts content
         end
       rescue CLI::Error => e
         formatter.error(e.message)
@@ -152,13 +152,6 @@ module Legion
       end
 
       no_commands do
-        def formatter
-          @formatter ||= Output::Formatter.new(
-            json:  options[:json],
-            color: !options[:no_color]
-          )
-        end
-
         def setup_llm_connection(out)
           Connection.config_dir = options[:config_dir] if options[:config_dir]
           Connection.log_level  = options[:verbose] ? 'debug' : 'error'

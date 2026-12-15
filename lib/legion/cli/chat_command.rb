@@ -1,11 +1,15 @@
 # frozen_string_literal: true
 
+require 'legion/cli/command'
+
 require 'thor'
+require 'open3'
+require 'shellwords'
 require 'legion/cli/output'
 
 module Legion
   module CLI
-    class Chat < Thor
+    class Chat < Legion::CLI::Command
       def self.exit_on_failure?
         true
       end
@@ -40,50 +44,52 @@ module Legion
       desc 'interactive', 'Start interactive AI conversation'
       def interactive
         out = formatter
-        setup_chat_logger
-        setup_connection
+        begin
+          setup_chat_logger
+          setup_connection
 
-        chat_obj = create_chat
-        configure_permissions(:interactive)
-        system_prompt = build_system_prompt
-        @session = Chat::Session.new(
-          chat: chat_obj, system_prompt: system_prompt,
-          budget_usd: effective_budget
-        )
-        @indicator = Chat::StatusIndicator.new(@session) unless options[:json]
+          chat_obj = create_chat
+          configure_permissions(:interactive)
+          system_prompt = build_system_prompt
+          @session = Chat::Session.new(
+            chat: chat_obj, system_prompt: system_prompt,
+            budget_usd: effective_budget
+          )
+          @indicator = Chat::StatusIndicator.new(@session, output: cli_error_output) unless options[:json]
 
-        restore_session(out) if options[:continue] || options[:resume] || options[:resume_latest] || options[:fork]
-        load_memory_context
-        load_custom_agents
+          restore_session(out) if options[:continue] || options[:resume] || options[:resume_latest] || options[:fork]
+          load_memory_context
+          load_custom_agents
 
-        setup_notification_bridge
-        setup_gaia_observation
-        setup_worktree(out) if options[:worktree]
+          setup_notification_bridge
+          setup_gaia_observation
+          setup_worktree(out) if options[:worktree]
 
-        @last_active_at = Time.now
+          @last_active_at = Time.now
 
-        chat_log.info "session started model=#{@session.model_id} incognito=#{incognito?}"
-        out.banner(version: Legion::VERSION)
-        puts
-        puts out.dim("  Model: #{@session.model_id}")
-        puts out.dim('  Type /help for commands, /quit to exit. End a line with \\ for multiline.')
-        puts
+          chat_log.info "session started model=#{@session.model_id} incognito=#{incognito?}"
+          out.banner(version: Legion::VERSION)
+          cli_output.puts
+          cli_output.puts out.dim("  Model: #{@session.model_id}")
+          cli_output.puts out.dim('  Type /help for commands, /quit to exit. End a line with \\ for multiline.')
+          cli_output.puts
 
-        send_recovery_message(out) if @recovery_message
-        repl_loop(out)
-      rescue Interrupt
-        Legion::Logging.debug('ChatCommand#interactive interrupted by user') if defined?(Legion::Logging)
-        puts
-        puts out.dim('Interrupted.')
-        show_session_stats(out) if @session
-      rescue CLI::Error => e
-        chat_log.error "cli_error: #{e.message}"
-        out.error(e.message)
-        raise SystemExit, 1
-      ensure
-        auto_save_session(out) if @session
-        chat_log&.info('session ended')
-        Connection.shutdown
+          send_recovery_message(out) if @recovery_message
+          repl_loop(out)
+        rescue Interrupt
+          Legion::Logging.debug('ChatCommand#interactive interrupted by user') if defined?(Legion::Logging)
+          cli_output.puts
+          cli_output.puts out.dim('Interrupted.')
+          show_session_stats(out) if @session
+        rescue CLI::Error => e
+          chat_log.error "cli_error: #{e.message}"
+          out.error(e.message)
+          raise SystemExit, 1
+        ensure
+          auto_save_session(out) if @session
+          chat_log&.info('session ended')
+          Connection.shutdown
+        end
       end
       default_task :interactive
 
@@ -117,7 +123,7 @@ module Legion
         response = if options[:output_format] == 'json'
                      session.send_message(text, **tool_callbacks)
                    else
-                     session.send_message(text, **tool_callbacks) { |chunk| print chunk.content if chunk.content }
+                     session.send_message(text, **tool_callbacks) { |chunk| cli_output.print chunk.content if chunk.content }
                    end
 
         chat_log.info "headless complete tokens_in=#{session.stats[:input_tokens]} tokens_out=#{session.stats[:output_tokens]}"
@@ -129,7 +135,7 @@ module Legion
                      stats:    session.stats
                    })
         else
-          puts unless response.content&.end_with?("\n")
+          cli_output.puts unless response.content&.end_with?("\n")
         end
       rescue CLI::Error => e
         chat_log&.error("cli_error: #{e.message}")
@@ -137,7 +143,7 @@ module Legion
         raise SystemExit, 1
       rescue StandardError => e
         chat_log&.error("prompt_error: #{e.message}")
-        warn "Error: #{e.message}"
+        cli_error_output.puts "Error: #{e.message}"
         raise SystemExit, 1
       ensure
         Connection.shutdown
@@ -163,13 +169,6 @@ module Legion
           options[:max_turns] || chat_setting(:headless, :max_turns) || 10
         end
 
-        def formatter
-          @formatter ||= Output::Formatter.new(
-            json:  options[:json],
-            color: !options[:no_color]
-          )
-        end
-
         def setup_chat_logger
           require 'legion/cli/chat/chat_logger'
           ChatLogger.setup(level: options[:verbose] ? 'debug' : 'info')
@@ -185,7 +184,7 @@ module Legion
           Connection.ensure_settings
 
           require 'legion/llm/call/daemon_client'
-          return if Legion::LLM::DaemonClient.available?
+          return if Legion::LLM::Call::DaemonClient.available?
 
           raise CLI::Error,
                 "LegionIO daemon is not running. Start it with: legionio start\n  " \
@@ -270,9 +269,9 @@ module Legion
                  end
           return if text.to_s.strip.empty?
 
-          puts
-          puts out.colorize("  [away #{idle_minutes}m] ", :gray) + text.strip
-          puts
+          cli_output.puts
+          cli_output.puts out.colorize("  [away #{idle_minutes}m] ", :gray) + text.strip
+          cli_output.puts
         rescue StandardError => e
           Legion::Logging.debug "away_summary failed: #{e.message}" if defined?(Legion::Logging)
         end
@@ -285,9 +284,9 @@ module Legion
 
           notes.each do |n|
             prefix = n[:priority] == :critical ? "\e[31m!\e[0m" : "\e[33m*\e[0m"
-            puts "  #{prefix} #{n[:message]}"
+            cli_output.puts "  #{prefix} #{n[:message]}"
           end
-          puts
+          cli_output.puts
         end
 
         def render_response(text, out)
@@ -306,9 +305,9 @@ module Legion
         end
 
         def combine_with_stdin(text)
-          return text if $stdin.tty?
+          return text if cli_input.tty?
 
-          piped = $stdin.read
+          piped = cli_input.read
           return piped.strip if text.strip.empty?
 
           "#{text}\n\n#{piped}"
@@ -323,6 +322,8 @@ module Legion
                                    else
                                      default
                                    end
+          Chat::Permissions.input = cli_input
+          Chat::Permissions.error_output = cli_error_output
         end
 
         def create_chat
@@ -394,8 +395,8 @@ module Legion
             end
 
             chat_log.debug "user_message length=#{stripped.length}"
-            print out.colorize('legion', :title)
-            print out.dim(' > ')
+            cli_output.print out.colorize('legion', :title)
+            cli_output.print out.dim(' > ')
 
             buffer = String.new
             tool_index = 0
@@ -411,7 +412,7 @@ module Legion
                                 name: tc.name, args: tc.arguments,
                   index: tool_index, total: tool_total
                               })
-                puts out.dim("  [tool] #{tc.name}(#{tc.arguments.keys.join(', ')})")
+                cli_output.puts out.dim("  [tool] #{tc.name}(#{tc.arguments.keys.join(', ')})")
               },
               on_tool_result: lambda { |tr|
                 result_preview = tr.to_s.lines.first(3).join.rstrip
@@ -421,34 +422,34 @@ module Legion
                                 name: 'tool', result_preview: result_preview,
                   index: tool_index, total: tool_total
                               })
-                puts out.dim("  [result] #{result_preview}")
+                cli_output.puts out.dim("  [result] #{result_preview}")
                 worktree_auto_checkpoint
               }
             ) do |chunk|
               buffer << chunk.content if chunk.content
             end
             chat_log.debug "response length=#{buffer.length} tokens_in=#{@session.stats[:input_tokens]} tokens_out=#{@session.stats[:output_tokens]}"
-            print render_response(buffer, out)
-            puts
-            puts
+            cli_output.print render_response(buffer, out)
+            cli_output.puts
+            cli_output.puts
           rescue Chat::Session::BudgetExceeded => e
             chat_log.warn "budget_exceeded: #{e.message}"
-            puts
+            cli_output.puts
             out.error(e.message)
             break
           rescue Interrupt
             Legion::Logging.debug('ChatCommand#repl_loop interrupted mid-input by user') if defined?(Legion::Logging)
-            puts
+            cli_output.puts
             next
           rescue StandardError => e
             chat_log.error "llm_error: #{e.class}: #{e.message}"
-            puts
+            cli_output.puts
             out.error("LLM error: #{e.message}")
-            puts
+            cli_output.puts
           end
 
-          puts
-          puts out.dim('Goodbye.')
+          cli_output.puts
+          cli_output.puts out.dim('Goodbye.')
           show_session_stats(out)
         end
 
@@ -458,7 +459,13 @@ module Legion
 
           loop do
             prompt = first_line ? prompt_string : continuation_prompt_string
-            line = Reline.readline(prompt, first_line)
+            line = if cli_input.equal?($stdin) && cli_output.equal?($stdout)
+                     Reline.readline(prompt, first_line)
+                   else
+                     cli_output.print prompt
+                     cli_output.flush if cli_output.respond_to?(:flush)
+                     cli_input.gets&.chomp
+                   end
             return nil if line.nil? # Ctrl+D
 
             if line.rstrip.end_with?('\\')
@@ -477,7 +484,7 @@ module Legion
           Legion::Logging.debug('ChatCommand#read_user_input interrupted during multiline input') if defined?(Legion::Logging)
           raise if first_line
 
-          puts
+          cli_output.puts
           nil
         end
 
@@ -497,7 +504,7 @@ module Legion
           tmpfile.write("# Write your prompt below, then save and close the editor\n\n")
           tmpfile.flush
 
-          system("#{editor} #{tmpfile.path}")
+          system(*Shellwords.split(editor), tmpfile.path)
           content = File.read(tmpfile.path, encoding: 'utf-8')
           lines = content.lines.reject { |l| l.start_with?('#') }.join.strip
 
@@ -581,7 +588,7 @@ module Legion
               chat_log.info "model_switch to=#{args.first}"
               out.success("Switched to model: #{args.first}")
             else
-              puts "  Current model: #{@session.model_id}"
+              cli_output.puts "  Current model: #{@session.model_id}"
             end
           when '/commit'
             handle_commit_in_chat(out)
@@ -629,10 +636,10 @@ module Legion
           require 'legion/cli/chat/session_store'
           sessions = Chat::SessionStore.list
           if sessions.empty?
-            puts '  No saved sessions.'
+            cli_output.puts '  No saved sessions.'
             return
           end
-          puts '  Recent Sessions:'
+          cli_output.puts '  Recent Sessions:'
           sessions.first(10).each_with_index do |s, idx|
             age = Time.now - s[:modified]
             ago = if age < 3600
@@ -644,8 +651,8 @@ module Legion
                   end
             cwd = s[:cwd] ? abbreviate_path(s[:cwd]) : '?'
             msgs = s[:message_count] || '?'
-            puts format('    %<idx>d. [%<ago>s] %-24<name>s %<cwd>s  (%<msgs>s messages)',
-                        idx: idx + 1, ago: ago, name: s[:name], cwd: cwd, msgs: msgs)
+            cli_output.puts format('    %<idx>d. [%<ago>s] %-24<name>s %<cwd>s  (%<msgs>s messages)',
+                                   idx: idx + 1, ago: ago, name: s[:name], cwd: cwd, msgs: msgs)
           end
         end
 
@@ -683,9 +690,9 @@ module Legion
                        '/workers'               => 'List digital workers from running daemon',
                        '/dream'                 => 'Trigger dream cycle on running daemon'
                      })
-          puts
-          puts out.dim('  End a line with \\ for multiline input. !command runs a shell command inline.')
-          puts out.dim('  Sessions auto-saved on exit.')
+          cli_output.puts
+          cli_output.puts out.dim('  End a line with \\ for multiline input.')
+          cli_output.puts out.dim('  Sessions auto-saved on exit.')
         end
 
         def handle_compact(strategy_arg, out)
@@ -760,12 +767,12 @@ module Legion
               return
             end
             unless global_entries.empty?
-              puts out.dim('  Global:')
-              global_entries.each { |e| puts "    - #{e}" }
+              cli_output.puts out.dim('  Global:')
+              global_entries.each { |e| cli_output.puts "    - #{e}" }
             end
             unless entries.empty?
-              puts out.dim('  Project:')
-              entries.each { |e| puts "    - #{e}" }
+              cli_output.puts out.dim('  Project:')
+              entries.each { |e| cli_output.puts "    - #{e}" }
             end
           end
         end
@@ -804,9 +811,9 @@ module Legion
             chat_log.info "swarm_start workflow=#{arg.strip}"
             out.header("Starting swarm: #{arg.strip}")
             Thread.new do
-              Legion::CLI::Swarm.new.invoke(:start, [arg.strip])
+              Legion::CLI::Swarm.new(input: cli_input, output: cli_output, error_output: cli_error_output).invoke(:start, [arg.strip])
             rescue StandardError => e
-              puts out.dim("\n  [swarm] Error: #{e.message}")
+              cli_output.puts out.dim("\n  [swarm] Error: #{e.message}")
             end
             out.success('Swarm running in background. Results will appear when done.')
           else
@@ -851,8 +858,8 @@ module Legion
                 role:    :user,
                 content: "Subagent #{id} result:\n\n#{output}"
               )
-              puts out.dim("\n  [subagent #{id}] Complete. Results added to context.")
-              print prompt_string
+              cli_output.puts out.dim("\n  [subagent #{id}] Complete. Results added to context.")
+              cli_output.print prompt_string
             }
           )
 
@@ -875,7 +882,7 @@ module Legion
           out.header("Running Subagents (#{agents.length})")
           agents.each do |a|
             elapsed = a[:elapsed].round(1)
-            puts "  #{a[:id]}  #{elapsed}s  #{a[:task][0..60]}"
+            cli_output.puts "  #{a[:id]}  #{elapsed}s  #{a[:task][0..60]}"
           end
         end
 
@@ -889,7 +896,7 @@ module Legion
             task:       parsed[:task],
             session:    @session,
             out:        out,
-            chat_log:   chat_log
+            stream:     cli_output
           )
           true
         end
@@ -951,7 +958,7 @@ module Legion
           else
             restored.each do |e|
               label = e.existed ? 'restored' : 'deleted (was new)'
-              puts out.dim("  #{File.basename(e.path)}: #{label}")
+              cli_output.puts out.dim("  #{File.basename(e.path)}: #{label}")
             end
             chat_log.info "rewind count=#{restored.length}"
             out.success("Rewound #{restored.length} edit(s)")
@@ -966,11 +973,12 @@ module Legion
           end
 
           chat_log.debug "bang_command: #{command}"
-          puts out.dim("  $ #{command}")
-          output = `#{command} 2>&1`
-          status = $CHILD_STATUS&.exitstatus || 0
-          puts output unless output.empty?
-          puts out.dim("  [exit #{status}]")
+          cli_output.puts out.dim("  $ #{command}")
+          # Explicit user shell command: preserve pipelines and shell builtins.
+          output, process_status = Open3.capture2e('/bin/sh', '-c', command)
+          status = process_status.exitstatus || 0
+          cli_output.puts output unless output.empty?
+          cli_output.puts out.dim("  [exit #{status}]")
 
           @session.chat.add_message(
             role:    :user,
@@ -1013,20 +1021,20 @@ module Legion
             return
           end
 
-          puts render_response("```diff\n#{diff}```", out) unless diff.empty?
+          cli_output.puts render_response("```diff\n#{diff}```", out) unless diff.empty?
 
           return if untracked.empty?
 
-          puts out.dim("\n  Untracked files:")
-          untracked.each_line { |f| puts out.dim("    #{f.strip}") }
+          cli_output.puts out.dim("\n  Untracked files:")
+          untracked.each_line { |f| cli_output.puts out.dim("    #{f.strip}") }
         end
 
         def handle_permissions(mode, out)
           require 'legion/cli/chat/permissions'
           unless mode
             current = Chat::Permissions.mode
-            puts "  Current mode: #{current}"
-            puts out.dim('  Available: interactive, auto_approve, read_only')
+            cli_output.puts "  Current mode: #{current}"
+            cli_output.puts out.dim('  Available: interactive, auto_approve, read_only')
             return
           end
 
@@ -1077,13 +1085,13 @@ module Legion
             ```
           PROMPT
 
-          print out.colorize('legion', :title)
-          print out.dim(' > ')
+          cli_output.print out.colorize('legion', :title)
+          cli_output.print out.dim(' > ')
           buffer = String.new
           @session.send_message(prompt) { |chunk| buffer << chunk.content if chunk.content }
-          print render_response(buffer, out)
-          puts
-          puts
+          cli_output.print render_response(buffer, out)
+          cli_output.puts
+          cli_output.puts
         rescue StandardError => e
           out.error("Review failed: #{e.message}")
         end
@@ -1133,8 +1141,8 @@ module Legion
 
         def handle_personality(style, out)
           unless style
-            puts "  Current: #{@personality || 'default'}"
-            puts out.dim('  Available: concise, verbose, educational, default')
+            cli_output.puts "  Current: #{@personality || 'default'}"
+            cli_output.puts out.dim('  Available: concise, verbose, educational, default')
             return
           end
 
@@ -1167,12 +1175,12 @@ module Legion
           when 'list', nil
             styles = Chat::OutputStyles.discover
             if styles.empty?
-              puts '  No output styles found. Create .md files in .legionio/output-styles/ or ~/.legionio/output-styles/'
+              cli_output.puts '  No output styles found. Create .md files in .legionio/output-styles/ or ~/.legionio/output-styles/'
               return
             end
             styles.each do |s|
               active = s[:active] ? '*' : ' '
-              puts "  #{active} #{s[:name]} — #{s[:description]}"
+              cli_output.puts "  #{active} #{s[:name]} — #{s[:description]}"
             end
           when 'show'
             name = args[1]
@@ -1182,11 +1190,11 @@ module Legion
             end
             style = Chat::OutputStyles.find(name)
             if style
-              puts "  Name: #{style[:name]}"
-              puts "  Description: #{style[:description]}"
-              puts "  Active: #{style[:active]}"
-              puts "  Path: #{style[:path]}"
-              puts "\n#{style[:content]}"
+              cli_output.puts "  Name: #{style[:name]}"
+              cli_output.puts "  Description: #{style[:description]}"
+              cli_output.puts "  Active: #{style[:active]}"
+              cli_output.puts "  Path: #{style[:path]}"
+              cli_output.puts "\n#{style[:content]}"
             else
               out.error("Style '#{name}' not found")
             end
@@ -1230,12 +1238,12 @@ module Legion
           end
 
           cache = @session.cache_hits_tokens
-          puts "  Cache hits: #{format_number(cache)} tokens saved" if cache.positive?
+          cli_output.puts "  Cache hits: #{format_number(cache)} tokens saved" if cache.positive?
 
           duration_min = (elapsed / 60.0).round(1)
           label = duration_min >= 1.0 ? "#{duration_min} minutes" : "#{elapsed}s"
-          puts "  Session duration: #{label}"
-          puts "  Messages: #{s[:messages_sent]} sent, #{s[:messages_received]} received"
+          cli_output.puts "  Session duration: #{label}"
+          cli_output.puts "  Messages: #{s[:messages_sent]} sent, #{s[:messages_received]} received"
         end
 
         def format_number(num)
@@ -1276,9 +1284,9 @@ module Legion
           chat_log.info "sending recovery message: #{@recovery_message}"
           buffer = String.new
           @session.send_message(@recovery_message) { |chunk| buffer << chunk.content if chunk.content }
-          print render_response(buffer, out)
-          puts
-          puts
+          cli_output.print render_response(buffer, out)
+          cli_output.puts
+          cli_output.puts
           @recovery_message = nil
         rescue StandardError => e
           chat_log.warn "recovery message failed: #{e.message}"
@@ -1300,7 +1308,7 @@ module Legion
           name = @session_name || "auto-#{Time.now.strftime('%Y%m%d-%H%M%S')}"
           path = Chat::SessionStore.save(@session, name)
           chat_log.info "auto_save name=#{name} path=#{path}"
-          out&.dim("  Session saved: #{name}")&.then { |msg| puts msg }
+          out&.dim("  Session saved: #{name}")&.then { |msg| cli_output.puts msg }
         rescue StandardError => e
           chat_log&.error("auto_save_failed: #{e.message}")
         end
@@ -1313,7 +1321,7 @@ module Legion
             return
           end
           out.header('Staged Changes')
-          puts stdout
+          cli_output.puts stdout
           out.info('Generating commit message...')
           diff_output, = Open3.capture3('git', 'diff', '--cached')
           prompt = 'Generate a concise git commit message (lowercase, imperative mood, 1-2 sentences) ' \
@@ -1322,10 +1330,10 @@ module Legion
           response = @session.send_message(prompt)
           msg = response.content.strip.gsub(/\A["'`]+|["'`]+\z/, '')
           out.spacer
-          puts "  #{msg}"
+          cli_output.puts "  #{msg}"
           out.spacer
-          print '  Commit with this message? [y/N] '
-          if $stdin.gets&.strip&.downcase == 'y'
+          cli_output.print '  Commit with this message? [y/N] '
+          if cli_input.gets&.strip&.downcase == 'y'
             system('git', 'commit', '-m', msg)
             out.success('Committed!')
           else

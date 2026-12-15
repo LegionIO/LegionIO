@@ -2,6 +2,8 @@
 
 require 'spec_helper'
 require 'tmpdir'
+require 'stringio'
+require 'timeout'
 require 'thor'
 require 'legion/cli/output'
 require 'legion/cli/error'
@@ -700,12 +702,76 @@ RSpec.describe Legion::CLI::Knowledge do
       end
     end
 
+    describe 'session' do
+      it 'captures the supplied input without replacing process stdin' do
+        input = StringIO.new("A session insight\n")
+        allow_any_instance_of(Legion::CLI::CaptureCommand)
+          .to receive(:`).with('git rev-parse --show-toplevel 2>/dev/null').and_return("/tmp/project\n")
+        expect_any_instance_of(Legion::CLI::CaptureCommand).to receive(:api_post)
+          .with('/api/knowledge/ingest', hash_including(content: include('A session insight'), tags: include('repo:project')))
+          .and_return({ success: true })
+
+        expect do
+          Legion::CLI::CaptureCommand.start(%w[session --no-color], input: input)
+        end.to output(/Session captured/).to_stdout
+        expect(input.eof?).to be(true)
+      end
+
+      it 'waits for session text from a delayed pipe writer' do
+        output = StringIO.new
+        read_started = Queue.new
+        allow_any_instance_of(Legion::CLI::CaptureCommand)
+          .to receive(:`).with('git rev-parse --show-toplevel 2>/dev/null').and_return("/tmp/project\n")
+        expect_any_instance_of(Legion::CLI::CaptureCommand).to receive(:api_post)
+          .with('/api/knowledge/ingest', hash_including(content: include('Delayed session insight')))
+          .and_return({ success: true })
+
+        IO.pipe do |input, writer|
+          allow(input).to receive(:read_nonblock).and_wrap_original do |method, *args, **kwargs|
+            read_started << true
+            method.call(*args, **kwargs)
+          end
+          producer = Thread.new do
+            read_started.pop
+            writer.write("Delayed session insight\n")
+            writer.close
+          end
+          Timeout.timeout(2) do
+            Legion::CLI::CaptureCommand.start(%w[session --no-color], input: input, output: output)
+            producer.value
+          end
+          expect(output.string).to include('Session captured')
+        ensure
+          read_started << true
+          producer&.join(2)
+        end
+      end
+
+      it 'returns without ingesting when a session pipe remains open and idle' do
+        output = StringIO.new
+        expect_any_instance_of(Legion::CLI::CaptureCommand).not_to receive(:api_post)
+
+        IO.pipe do |input, writer|
+          Timeout.timeout(2) do
+            Legion::CLI::CaptureCommand.start(%w[session --no-color], input: input, output: output)
+          end
+
+          expect(output.string).to include('No session input provided')
+        ensure
+          writer.close unless writer.closed?
+        end
+      end
+    end
+
     describe 'transcript' do
       let(:tmpdir)     { Dir.mktmpdir('transcript-test') }
       let(:session_id) { 'test-session-abc-123' }
       let(:jsonl_path) { File.join(tmpdir, "#{session_id}.jsonl") }
 
       before do
+        allow(ENV).to receive(:fetch).and_call_original
+        allow(ENV).to receive(:fetch).with('CLAUDE_CODE_SESSION_ID', nil).and_return(nil)
+        allow(ENV).to receive(:fetch).with('CLAUDE_SESSION_ID', nil).and_return(nil)
         lines = [
           { type: 'user', message: { role: 'user', content: 'hello world' },
             timestamp: '2026-03-27T10:00:00Z' }.to_json,
@@ -722,15 +788,12 @@ RSpec.describe Legion::CLI::Knowledge do
         # Stub resolve_transcript_path to return our temp file
         allow_any_instance_of(Legion::CLI::CaptureCommand)
           .to receive(:resolve_transcript_path).and_return(jsonl_path)
-        allow_any_instance_of(Legion::CLI::CaptureCommand)
-          .to receive(:`).with(anything).and_return('legion')
+        allow(Open3).to receive(:capture3).and_return(['legion', '', instance_double(::Process::Status)])
       end
 
       after { FileUtils.rm_rf(tmpdir) }
 
       it 'warns when no session ID is provided' do
-        allow(ENV).to receive(:fetch).and_call_original
-        allow(ENV).to receive(:fetch).with('CLAUDE_SESSION_ID', nil).and_return(nil)
         expect do
           Legion::CLI::CaptureCommand.start(%w[transcript --no-color])
         end.to output(/No session ID/).to_stdout
@@ -739,7 +802,7 @@ RSpec.describe Legion::CLI::Knowledge do
       it 'ingests conversation turns' do
         expect_any_instance_of(Legion::CLI::CaptureCommand).to receive(:api_post)
           .with('/api/knowledge/ingest', anything).twice
-          .and_return({ success: true })
+          .and_return({ status: 'ingested' })
         expect do
           Legion::CLI::CaptureCommand.start(['transcript', '--session-id', session_id, '--no-color'])
         end.to output(%r{Captured 2/2 turns}).to_stdout
@@ -748,14 +811,14 @@ RSpec.describe Legion::CLI::Knowledge do
       it 'skips progress entries' do
         expect_any_instance_of(Legion::CLI::CaptureCommand).to receive(:api_post)
           .with('/api/knowledge/ingest', anything).twice
-          .and_return({ success: true })
+          .and_return({ status: 'ingested' })
         Legion::CLI::CaptureCommand.start(['transcript', '--session-id', session_id, '--no-color'])
       end
 
       it 'respects --max-chunks' do
         expect_any_instance_of(Legion::CLI::CaptureCommand).to receive(:api_post)
           .with('/api/knowledge/ingest', anything).once
-          .and_return({ success: true })
+          .and_return({ status: 'ingested' })
         expect do
           Legion::CLI::CaptureCommand.start(['transcript', '--session-id', session_id, '--max-chunks', '1', '--no-color'])
         end.to output(%r{Captured 1/1 turns}).to_stdout
@@ -763,25 +826,25 @@ RSpec.describe Legion::CLI::Knowledge do
 
       it 'tags with session ID' do
         expect_any_instance_of(Legion::CLI::CaptureCommand).to receive(:api_post)
-          .with('/api/knowledge/ingest', hash_including(tags: include("session:#{session_id}")))
-          .twice.and_return({ success: true })
+          .with('/api/knowledge/ingest', hash_including(tags: include("session:#{session_id}"))).twice
+          .and_return({ status: 'ingested' })
         Legion::CLI::CaptureCommand.start(['transcript', '--session-id', session_id, '--no-color'])
       end
 
       it 'includes turn content with user and assistant sections' do
         expect_any_instance_of(Legion::CLI::CaptureCommand).to receive(:api_post)
           .with('/api/knowledge/ingest', hash_including(content: /hello world.*Hi there!/m))
-          .and_return({ success: true })
+          .and_return({ status: 'ingested' })
         expect_any_instance_of(Legion::CLI::CaptureCommand).to receive(:api_post)
           .with('/api/knowledge/ingest', hash_including(content: /fix the bug.*Done!/m))
-          .and_return({ success: true })
+          .and_return({ status: 'ingested' })
         Legion::CLI::CaptureCommand.start(['transcript', '--session-id', session_id, '--no-color'])
       end
 
       context 'with --json' do
         it 'outputs JSON with turn count' do
           allow_any_instance_of(Legion::CLI::CaptureCommand).to receive(:api_post)
-            .and_return({ success: true })
+            .and_return({ status: 'ingested' })
           output = capture_stdout do
             Legion::CLI::CaptureCommand.start(['transcript', '--session-id', session_id, '--json', '--no-color'])
           end
@@ -789,6 +852,118 @@ RSpec.describe Legion::CLI::Knowledge do
           expect(parsed[:turns]).to eq(2)
           expect(parsed[:ingested]).to eq(2)
         end
+      end
+      it 'captures the hook transcript path and counts ingested status responses' do
+        payload = { session_id: session_id, cwd: '/tmp/project', transcript_path: jsonl_path }
+        input = StringIO.new(payload.to_json)
+        expect_any_instance_of(Legion::CLI::CaptureCommand).to receive(:api_post)
+          .with('/api/knowledge/ingest', anything).twice
+          .and_return({ status: 'ingested' })
+
+        expect do
+          Legion::CLI::CaptureCommand.start(%w[transcript --no-color], input: input)
+        end.to output(%r{Captured 2/2 turns}).to_stdout
+      end
+
+      it 'preserves an intentional CLI exit from the daemon API' do
+        allow_any_instance_of(Legion::CLI::CaptureCommand)
+          .to receive(:api_post).and_raise(SystemExit, 1)
+
+        expect do
+          Legion::CLI::CaptureCommand.start(['transcript', '--session-id', session_id, '--no-color'])
+        end.to raise_error(SystemExit)
+      end
+
+      it 'bounds an idle hook pipe without dropping an explicit session ID' do
+        output = StringIO.new
+        expect_any_instance_of(Legion::CLI::CaptureCommand).to receive(:api_post)
+          .with('/api/knowledge/ingest', anything).twice
+          .and_return({ status: 'ingested' })
+
+        IO.pipe do |input, writer|
+          Timeout.timeout(2) do
+            Legion::CLI::CaptureCommand.start(
+              ['transcript', '--session-id', session_id, '--no-color'],
+              input: input, output: output
+            )
+          end
+
+          expect(output.string).to include('Captured 2/2 turns')
+        ensure
+          writer.close unless writer.closed?
+        end
+      end
+
+      it 'accepts delayed, chunked hook JSON from an actual pipe' do
+        payload = { session_id: session_id, cwd: '/tmp/project', transcript_path: jsonl_path }.to_json
+        output = StringIO.new
+        expect_any_instance_of(Legion::CLI::CaptureCommand).to receive(:api_post)
+          .with('/api/knowledge/ingest', anything).twice
+          .and_return({ status: 'ingested' })
+
+        IO.pipe do |input, writer|
+          producer = Thread.new do
+            sleep 0.05
+            payload.scan(/.{1,7}/m).each do |chunk|
+              writer.write(chunk)
+              sleep 0.01
+            end
+            writer.close
+          end
+
+          Timeout.timeout(2) do
+            Legion::CLI::CaptureCommand.start(%w[transcript --no-color], input: input, output: output)
+          end
+          producer.join
+          expect(output.string).to include('Captured 2/2 turns')
+        ensure
+          writer.close unless writer.closed?
+          producer&.join(1)
+        end
+      end
+
+      it 'continues ingestion when the hook cwd cannot be inspected by git' do
+        payload = { session_id: session_id, cwd: '/nonexistent/project', transcript_path: jsonl_path }
+        allow(Open3).to receive(:capture3).and_raise(Errno::ENOENT)
+        expect_any_instance_of(Legion::CLI::CaptureCommand).to receive(:handle_exception)
+          .with(instance_of(Errno::ENOENT), level: :warn, operation: :transcript_repo_name,
+                cwd: '/nonexistent/project')
+        expect_any_instance_of(Legion::CLI::CaptureCommand).to receive(:api_post)
+          .with('/api/knowledge/ingest', anything).twice
+          .and_return({ status: 'ingested' })
+
+        expect do
+          Legion::CLI::CaptureCommand.start(%w[transcript --no-color], input: StringIO.new(payload.to_json))
+        end.to output(%r{Captured 2/2 turns}).to_stdout
+      end
+
+      it 'does not use a hook transcript for an explicit session mismatch' do
+        input = StringIO.new({ session_id: session_id, cwd: '/tmp/project',
+                               transcript_path: jsonl_path }.to_json)
+        allow_any_instance_of(Legion::CLI::CaptureCommand)
+          .to receive(:resolve_transcript_path).and_return('/nonexistent/path.jsonl')
+
+        expect do
+          Legion::CLI::CaptureCommand.start(['transcript', '--session-id', 'other-session', '--no-color'], input: input)
+        end.to output(/Transcript not found/).to_stdout
+      end
+
+      it 'logs malformed hook JSON instead of swallowing it' do
+        input = StringIO.new('{not-json')
+        expect(Legion::Logging).to receive(:warn).with(/hook JSON invalid/)
+
+        expect do
+          Legion::CLI::CaptureCommand.start(%w[transcript --no-color], input: input)
+        end.to output(/No session ID/).to_stdout
+      end
+      it 'sanitizes every non-alphanumeric cwd character for Claude project paths' do
+        allow_any_instance_of(Legion::CLI::CaptureCommand).to receive(:resolve_transcript_path).and_call_original
+        path = Legion::CLI::CaptureCommand.allocate
+                                          .send(:resolve_transcript_path, session_id, '/Users/first_last@example.com')
+
+        expect(path).to end_with(
+          "/.claude/projects/-Users-first-last-example-com/#{session_id}.jsonl"
+        )
       end
 
       context 'when transcript file is missing' do

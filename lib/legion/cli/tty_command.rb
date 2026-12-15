@@ -1,11 +1,11 @@
 # frozen_string_literal: true
 
-require 'thor'
+require 'legion/cli/command'
 require 'legion/cli/output'
 
 module Legion
   module CLI
-    class Tty < Thor
+    class Tty < Legion::CLI::Command
       def self.exit_on_failure?
         true
       end
@@ -85,21 +85,22 @@ module Legion
           name = session[:name]
           count = session[:message_count]
           saved = session[:saved_at] || 'unknown'
-          puts "  #{name.ljust(30)} #{count} messages  #{saved}"
+          cli_output.puts "  #{name.ljust(30)} #{count} messages  #{saved}"
         end
       end
 
       desc 'version', 'Show legion-tty version'
       def version
         require_tty_gem
-        puts "legion-tty #{Legion::TTY::VERSION}"
+        cli_output.puts "legion-tty #{Legion::TTY::VERSION}"
       end
 
       no_commands do
         def formatter
           @formatter ||= Output::Formatter.new(
-            json:  false,
-            color: !options[:no_color]
+            json:   false,
+            color:  !options[:no_color],
+            output: cli_output
           )
         end
 
