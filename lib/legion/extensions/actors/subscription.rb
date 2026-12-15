@@ -50,12 +50,24 @@ module Legion
             if queues.const_defined?(actor_const, false)
               queues.const_get(actor_const, false)
             else
-              queues.const_set(actor_const, Class.new(Legion::Transport::Queue)).tap do |klass|
-                klass.instance_variable_set(:@legion_binding_pending, true)
-              end
+              klass = Class.new(Legion::Transport::Queue)
+              klass.instance_variable_set(:@legion_binding_mutex, Mutex.new)
+              klass.instance_variable_set(:@legion_binding_pending, true)
+              queues.const_set(actor_const, klass)
             end
           end
           return unless queue_class.instance_variable_get(:@legion_binding_pending)
+
+          binding_mutex = queue_class.instance_variable_get(:@legion_binding_mutex)
+          binding_owned = binding_mutex.try_lock
+          unless binding_owned
+            @subscription_recovery_needed = true
+            @subscription_setup_deferred = true
+            throw :subscription_startup_deferred, :binding
+          end
+          return unless queue_class.instance_variable_get(:@legion_binding_pending)
+
+          subscription_startup_checkpoint
 
           exchange_object = default_exchange.new
           subscription_startup_checkpoint
@@ -64,6 +76,8 @@ module Legion
 
           queue_object.bind(exchange_object, routing_key: "#{amqp_prefix}.runners.#{runner_name}.#")
           queue_class.instance_variable_set(:@legion_binding_pending, false)
+        ensure
+          binding_mutex.unlock if binding_owned
         end
 
         def queue

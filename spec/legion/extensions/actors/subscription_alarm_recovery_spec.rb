@@ -273,4 +273,152 @@ RSpec.describe Legion::Extensions::Actors::Subscription, 'broker alarm recovery'
     release&.set
     recovery&.join(2)
   end
+
+  context 'with generated queue bindings' do
+    let(:blocked) { false }
+    let(:queue_namespace) { Module.new }
+    let(:bindings) { [] }
+    let(:binding_hook) { ->(_queue_class) {} }
+    let(:additional_actors) { [] }
+    let(:exchange_class) { double('exchange class', new: double('exchange')) }
+    let(:queue_base) do
+      broker_channel = channel
+      completed_bindings = bindings
+      before_binding = binding_hook
+      acknowledgements = acknowledged
+      Class.new do
+        attr_reader :channel
+
+        define_method(:initialize) { @channel = broker_channel }
+        define_method(:bind) do |_exchange, **|
+          before_binding.call(self.class)
+          completed_bindings << self.class
+        end
+        define_method(:subscribe_with) { |consumer| channel.consumers[consumer.consumer_tag] = consumer }
+        define_method(:acknowledge) { |tag| acknowledgements << tag }
+      end
+    end
+
+    before do
+      stub_const('Legion::Transport::Queue', queue_base)
+      allow(actor).to receive(:queue).and_call_original
+      allow(actor).to receive_messages(queues: queue_namespace, actor_const: 'Work', default_exchange: exchange_class)
+    end
+
+    after do
+      additional_actors.each do |instance|
+        instance.cancel
+        expect(instance.await_stopped(deadline: ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) + 2)).to be true
+        instance.close
+      end
+    end
+
+    def additional_binding_actor(queue_const:)
+      actor_class.allocate.tap do |instance|
+        additional_actors << instance
+        allow(instance).to receive_messages(queues: queue_namespace, actor_const: queue_const, default_exchange: exchange_class,
+                                            runner_class: runner, runner_name: 'work', lex_name: 'alarm', log: actor.log)
+        allow(instance).to receive(:handle_exception)
+        allow(instance).to receive(:create_dedicated_channel).and_return(channel)
+        instance.send(:initialize)
+        instance.prepare
+        instance.activate
+      end
+    end
+
+    it 'uses a predeclared queue without imposing a generated default binding' do
+      queue_namespace.const_set(:Work, Class.new(queue_base))
+      allow(exchange_class).to receive(:new).and_raise('custom topology must not be rebound')
+
+      actor.send(:initialize)
+      actor.create_queue
+      actor.prepare
+      actor.activate
+      deliver(value: 'predeclared queue')
+
+      expect(received).to eq(['predeclared queue'])
+      expect(bindings).to be_empty
+      expect(actor).not_to have_received(:handle_exception)
+    end
+
+    context 'while one worker owns an unfinished binding' do
+      let(:entered) { Concurrent::Event.new }
+      let(:release) { Concurrent::Event.new }
+      let(:binding_hook) do
+        started = false
+        lambda do |queue_class|
+          next unless queue_class == queue_namespace.const_get(:Work, false)
+          raise Timeout::Error, 'duplicate in-flight binding' if started
+
+          started = true
+          entered.set
+          release.wait
+        end
+      end
+
+      it 'defers the second worker and activates both after the single binding completes' do
+        owner = Thread.new do
+          actor.send(:initialize)
+          actor.prepare
+          actor.activate
+        end
+        expect(entered.wait(2)).to be true
+        waiter = additional_binding_actor(queue_const: 'Work')
+        expect(consumers).to be_empty
+        release.set
+        owner.join(2)
+        tasks.each(&:run)
+        expect(consumers.size).to eq(2)
+        expect(bindings).to eq([queue_namespace.const_get(:Work, false)])
+        expect(waiter).not_to have_received(:handle_exception)
+        consumers.values.each_with_index do |consumer, index|
+          delivery = Struct.new(:delivery_tag, :routing_key).new(index, 'alarm.runners.work.perform')
+          metadata = Struct.new(:content_type, :content_encoding, :headers).new('application/json', nil, {})
+          consumer.call(delivery, metadata, Legion::JSON.dump({ value: index }))
+        end
+        expect(received).to eq([0, 1])
+      ensure
+        release.set
+        owner&.join(2)
+      end
+
+      it 'allows an unrelated queue to consume while the first binding remains in flight' do
+        owner = Thread.new { actor.send(:initialize) }
+        expect(entered.wait(2)).to be true
+        additional_binding_actor(queue_const: 'Other')
+        deliver(value: 'unrelated queue remains available')
+        expect(received).to eq(['unrelated queue remains available'])
+        expect(release.set?).to be false
+      ensure
+        release.set
+        owner&.join(2)
+      end
+    end
+
+    context 'when binding fails under a broker alarm' do
+      let(:binding_hook) do
+        first_attempt = true
+        lambda do |_queue_class|
+          next unless first_attempt
+
+          first_attempt = false
+          allow(session).to receive(:blocked?).and_return(true)
+          raise Timeout::Error, 'binding timed out during flow control'
+        end
+      end
+
+      it 'retries the incomplete topology before allowing message delivery' do
+        actor.send(:initialize)
+        actor.prepare
+        actor.activate
+        expect(consumers).to be_empty
+        expect(bindings).to be_empty
+        allow(session).to receive(:blocked?).and_return(false)
+        tasks.fetch(0).run
+        deliver(value: 'partial binding recovered')
+        expect(received).to eq(['partial binding recovered'])
+        expect(bindings).to eq([queue_namespace.const_get(:Work, false)])
+      end
+    end
+  end
 end

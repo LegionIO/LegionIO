@@ -248,6 +248,8 @@ session's existing alarm state and registers consumers after unblocking; it does
 not replace transport callbacks. Deferred actors remain owned by shutdown, and
 cancelled actors cannot restart when the alarm clears. This actor recovery does
 not change transport-wide channel-open timeouts or DLX provisioning.
+Framework-generated default bindings have one owner per queue class; other
+workers defer on the same recovery schedule without blocking unrelated queues.
 
 RabbitMQ retry handoffs use confirmed durable quorum queues named
 `legion.retry.v2.<source-hash>.<attempt>.<delay-ms>`. Ambiguous confirmations leave
