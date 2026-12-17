@@ -6,6 +6,15 @@ require 'legion/cli/chat/tools/model_comparison'
 RSpec.describe Legion::CLI::Chat::Tools::ModelComparison do
   subject(:tool) { described_class }
 
+  before do
+    allow(Legion::Settings).to receive(:dig).with(:llm, :pricing).and_return(
+      {
+        'claude-sonnet-4-6' => { input: 3.0, output: 15.0 },
+        'gpt-4o-mini'       => { input: 0.15, output: 0.60 }
+      }
+    )
+  end
+
   describe '#execute' do
     it 'returns comparison table for all models' do
       result = tool.call
@@ -36,10 +45,10 @@ RSpec.describe Legion::CLI::Chat::Tools::ModelComparison do
       expect(result).to include('more expensive than')
     end
 
-    it 'uses CostTracker pricing when available' do
-      tracker = Module.new
-      tracker.const_set(:DEFAULT_PRICING, { 'test-model' => { input: 1.0, output: 2.0 } }.freeze)
-      stub_const('Legion::LLM::CostTracker', tracker)
+    it 'uses settings pricing when available' do
+      allow(Legion::Settings).to receive(:dig).with(:llm, :pricing).and_return(
+        { 'test-model' => { input: 1.0, output: 2.0 } }
+      )
 
       result = tool.call
       expect(result).to include('test-model')

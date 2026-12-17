@@ -41,7 +41,7 @@ module Legion
           def self.notify_complete(agent_id, result)
             # Result is available via Subagent.running or injected by the REPL loop
             output = result[:output] || result[:error] || 'No output'
-            warn "\n  [subagent #{agent_id}] Complete: #{output.lines.first&.strip}"
+            Legion::Logging.info("SpawnAgent#notify_complete: subagent #{agent_id} complete: #{output.lines.first&.strip}") if defined?(Legion::Logging)
           end
         end
       end
