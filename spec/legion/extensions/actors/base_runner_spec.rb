@@ -51,6 +51,20 @@ RSpec.describe Legion::Extensions::Actors::Base do
     expect(runs.first[:function]).to be_nil
   end
 
+  it 'passes the actor args to Runner.run' do
+    runs = stubbed_runs
+    klass = build_actor(declared: { function: 'f' })
+    klass.define_method(:args) { { monitors: %w[m1 m2] } }
+    klass.new.runner
+    expect(runs.first[:args]).to eq(monitors: %w[m1 m2])
+  end
+
+  it 'passes an empty args hash when the actor declares none' do
+    runs = stubbed_runs
+    build_actor(declared: { function: 'f' }).new.runner
+    expect(runs.first[:args]).to eq({})
+  end
+
   it 'sets the once-warn flag on the class when the fallback is used' do
     # Assert the once-guard flag rather than mocking Legion::Logging: a class-level
     # logging mock would also intercept the async logging writer thread, which

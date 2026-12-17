@@ -23,7 +23,7 @@ module Legion
           end
 
           with_log_context(func) do
-            Legion::Runner.run(runner_class: runner_class, function: func,
+            Legion::Runner.run(runner_class: runner_class, function: func, args: args,
                                check_subtask: check_subtask?, generate_task: generate_task?)
           end
         rescue StandardError => e
