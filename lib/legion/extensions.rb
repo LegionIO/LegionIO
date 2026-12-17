@@ -1136,7 +1136,9 @@ module Legion
             mod.define_method(method_name) do |**kwargs|
               require 'open3'
               input = defined?(Legion::JSON) ? Legion::JSON.dump(kwargs) : ::JSON.dump(kwargs)
-              stdout, stderr, status = Open3.capture3(command, stdin_data: input)
+              # Authored shell syntax retains shell expansion; invocation values
+              # remain JSON on stdin and are never interpolated into this command.
+              stdout, stderr, status = Open3.capture3('/bin/sh', '-c', command, stdin_data: input)
               { success: status.success?, stdout: stdout, stderr: stderr, exit_code: status.exitstatus }
             end
           when 'http'

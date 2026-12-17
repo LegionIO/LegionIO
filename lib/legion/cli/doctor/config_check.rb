@@ -48,7 +48,7 @@ module Legion
         end
 
         def fix
-          system('legion config scaffold')
+          system('legion', 'config', 'scaffold')
         end
 
         private

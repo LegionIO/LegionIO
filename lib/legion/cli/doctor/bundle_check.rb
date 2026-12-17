@@ -14,7 +14,7 @@ module Legion
           gemfile = find_gemfile
           return Result.new(name: name, status: :skip, message: 'No Gemfile found') unless gemfile
 
-          stdout, stderr, status = Open3.capture3('bundle check')
+          stdout, stderr, status = Open3.capture3('bundle', 'check')
           if status.success?
             Result.new(name: name, status: :pass, message: 'All gems installed')
           else
@@ -38,7 +38,7 @@ module Legion
         end
 
         def fix
-          system('bundle install')
+          system('bundle', 'install')
         end
 
         private
