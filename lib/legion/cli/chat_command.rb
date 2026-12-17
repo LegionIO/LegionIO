@@ -40,50 +40,52 @@ module Legion
       desc 'interactive', 'Start interactive AI conversation'
       def interactive
         out = formatter
-        setup_chat_logger
-        setup_connection
+        begin
+          setup_chat_logger
+          setup_connection
 
-        chat_obj = create_chat
-        configure_permissions(:interactive)
-        system_prompt = build_system_prompt
-        @session = Chat::Session.new(
-          chat: chat_obj, system_prompt: system_prompt,
-          budget_usd: effective_budget
-        )
-        @indicator = Chat::StatusIndicator.new(@session) unless options[:json]
+          chat_obj = create_chat
+          configure_permissions(:interactive)
+          system_prompt = build_system_prompt
+          @session = Chat::Session.new(
+            chat: chat_obj, system_prompt: system_prompt,
+            budget_usd: effective_budget
+          )
+          @indicator = Chat::StatusIndicator.new(@session) unless options[:json]
 
-        restore_session(out) if options[:continue] || options[:resume] || options[:resume_latest] || options[:fork]
-        load_memory_context
-        load_custom_agents
+          restore_session(out) if options[:continue] || options[:resume] || options[:resume_latest] || options[:fork]
+          load_memory_context
+          load_custom_agents
 
-        setup_notification_bridge
-        setup_gaia_observation
-        setup_worktree(out) if options[:worktree]
+          setup_notification_bridge
+          setup_gaia_observation
+          setup_worktree(out) if options[:worktree]
 
-        @last_active_at = Time.now
+          @last_active_at = Time.now
 
-        chat_log.info "session started model=#{@session.model_id} incognito=#{incognito?}"
-        out.banner(version: Legion::VERSION)
-        puts
-        puts out.dim("  Model: #{@session.model_id}")
-        puts out.dim('  Type /help for commands, /quit to exit. End a line with \\ for multiline.')
-        puts
+          chat_log.info "session started model=#{@session.model_id} incognito=#{incognito?}"
+          out.banner(version: Legion::VERSION)
+          puts
+          puts out.dim("  Model: #{@session.model_id}")
+          puts out.dim('  Type /help for commands, /quit to exit. End a line with \\ for multiline.')
+          puts
 
-        send_recovery_message(out) if @recovery_message
-        repl_loop(out)
-      rescue Interrupt
-        Legion::Logging.debug('ChatCommand#interactive interrupted by user') if defined?(Legion::Logging)
-        puts
-        puts out.dim('Interrupted.')
-        show_session_stats(out) if @session
-      rescue CLI::Error => e
-        chat_log.error "cli_error: #{e.message}"
-        out.error(e.message)
-        raise SystemExit, 1
-      ensure
-        auto_save_session(out) if @session
-        chat_log&.info('session ended')
-        Connection.shutdown
+          send_recovery_message(out) if @recovery_message
+          repl_loop(out)
+        rescue Interrupt
+          Legion::Logging.debug('ChatCommand#interactive interrupted by user') if defined?(Legion::Logging)
+          puts
+          puts out.dim('Interrupted.')
+          show_session_stats(out) if @session
+        rescue CLI::Error => e
+          chat_log.error "cli_error: #{e.message}"
+          out.error(e.message)
+          raise SystemExit, 1
+        ensure
+          auto_save_session(out) if @session
+          chat_log&.info('session ended')
+          Connection.shutdown
+        end
       end
       default_task :interactive
 
