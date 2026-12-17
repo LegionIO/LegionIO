@@ -216,7 +216,7 @@ module Legion
           missing.each { |name| puts "    gem install #{name}" }
           puts "  Run 'legionio detect --install' to install them"
         rescue LoadError => e
-          Legion::Logging.debug("UpdateCommand#suggest_detect lex-detect not available: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.debug("UpdateCommand#suggest_detect lex-detect not available: #{e.message}")
           nil
         end
       end

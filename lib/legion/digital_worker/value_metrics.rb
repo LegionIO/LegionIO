@@ -35,7 +35,7 @@ module Legion
           Legion::Data.connection.respond_to?(:table_exists?) &&
           Legion::Data.connection.table_exists?(:value_metrics)
       rescue StandardError => e
-        Legion::Logging.debug "ValueMetrics#data_connected? check failed: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.debug "ValueMetrics#data_connected? check failed: #{e.message}"
         false
       end
       private_class_method :data_connected?

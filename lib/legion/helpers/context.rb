@@ -47,7 +47,7 @@ module Legion
         end
 
         def context_dir
-          dir = Legion::Settings.dig(:context, :directory) if defined?(Legion::Settings)
+          dir = Legion::Settings.dig(:context, :directory)
           dir || File.join(Dir.pwd, '.legion-context')
         end
 

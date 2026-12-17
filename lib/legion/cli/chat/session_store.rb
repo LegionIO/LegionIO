@@ -101,7 +101,7 @@ module Legion
             first_msg = "#{first_msg[0..120]}..." if first_msg.length > 120
             first_msg
           rescue StandardError => e
-            Legion::Logging.debug("SessionStore#generate_summary failed: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.debug("SessionStore#generate_summary failed: #{e.message}")
             nil
           end
 
@@ -115,7 +115,7 @@ module Legion
               cwd:           data[:cwd]
             }
           rescue StandardError => e
-            Legion::Logging.debug("SessionStore#read_session_meta failed: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.debug("SessionStore#read_session_meta failed: #{e.message}")
             { message_count: nil, summary: nil, model: nil, cwd: nil }
           end
         end

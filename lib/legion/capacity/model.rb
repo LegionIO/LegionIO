@@ -26,10 +26,8 @@ module Legion
           utilization_target:       @config[:utilization_target],
           availability_hours:       @config[:availability_hours]
         }
-        if defined?(Legion::Logging)
-          Legion::Logging.debug "[Capacity] aggregate: total=#{result[:total_workers]} " \
-                                "active=#{result[:active_workers]} effective_tps=#{result[:effective_throughput_tps]}"
-        end
+        Legion::Logging.debug "[Capacity] aggregate: total=#{result[:total_workers]} " \
+                              "active=#{result[:active_workers]} effective_tps=#{result[:effective_throughput_tps]}"
         result
       end
 
@@ -45,9 +43,7 @@ module Legion
           projected_max_tps:       projected * tps,
           projected_effective_tps: (projected * tps * @config[:utilization_target]).round
         }
-        if defined?(Legion::Logging)
-          Legion::Logging.debug "[Capacity] forecast: days=#{days} projected_workers=#{projected} projected_effective_tps=#{result[:projected_effective_tps]}"
-        end
+        Legion::Logging.debug "[Capacity] forecast: days=#{days} projected_workers=#{projected} projected_effective_tps=#{result[:projected_effective_tps]}"
         result
       end
 

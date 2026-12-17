@@ -24,7 +24,7 @@ module Legion
             dataset = dataset.where(status: status) if status
             dataset.all.map { |e| extension_hash(e.values) }
           rescue StandardError => e
-            Legion::Logging.warn "GraphQL::Extensions#resolve_from_data failed: #{e.message}" if defined?(Legion::Logging)
+            Legion::Logging.warn "GraphQL::Extensions#resolve_from_data failed: #{e.message}"
             []
           end
 
@@ -36,7 +36,7 @@ module Legion
             entries = entries.select { |e| e[:status].to_s == status } if status
             entries.map { |e| extension_hash(e) }
           rescue StandardError => e
-            Legion::Logging.warn "GraphQL::Extensions#resolve_from_registry failed: #{e.message}" if defined?(Legion::Logging)
+            Legion::Logging.warn "GraphQL::Extensions#resolve_from_registry failed: #{e.message}"
             []
           end
 

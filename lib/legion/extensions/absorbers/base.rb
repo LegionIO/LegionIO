@@ -39,7 +39,7 @@ module Legion
 
         # @deprecated Use {#absorb} instead. Will be removed in a future major release.
         def handle(url: nil, content: nil, metadata: {}, context: {})
-          Legion::Logging.warn("#{self.class.name}#handle is deprecated — use #absorb instead") if defined?(Legion::Logging)
+          Legion::Logging.warn("#{self.class.name}#handle is deprecated — use #absorb instead")
           absorb(url: url, content: content, metadata: metadata, context: context)
         end
 
@@ -61,7 +61,7 @@ module Legion
         def absorb_raw(content:, tags: [], scope: :global, **)
           target = resolve_apollo_target(scope)
           unless target
-            Legion::Logging.warn("absorb_raw: Apollo not available for scope=#{scope}") if defined?(Legion::Logging)
+            Legion::Logging.warn("absorb_raw: Apollo not available for scope=#{scope}")
             return { success: false, error: :apollo_not_available }
           end
 
@@ -91,7 +91,6 @@ module Legion
 
         def report_progress(message:, percent: nil)
           return unless job_id
-          return unless defined?(Legion::Logging)
 
           Legion::Logging.info("absorb[#{job_id}] #{"#{percent}% " if percent}#{message}")
         end
@@ -169,10 +168,8 @@ module Legion
         end
 
         def fallback_absorb(reason, content, tags, scope, opts)
-          if defined?(Legion::Logging)
-            label = reason == :chunker ? 'lex-knowledge not available' : 'Apollo not available'
-            Legion::Logging.warn("absorb_to_knowledge: #{label}, falling back to absorb_raw")
-          end
+          label = reason == :chunker ? 'lex-knowledge not available' : 'Apollo not available'
+          Legion::Logging.warn("absorb_to_knowledge: #{label}, falling back to absorb_raw")
           absorb_raw(content: content, tags: tags, scope: scope, **opts)
         end
 

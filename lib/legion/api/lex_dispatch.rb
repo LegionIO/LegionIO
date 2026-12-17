@@ -90,7 +90,7 @@ module Legion
             body = request.body.read
             body.nil? || body.empty? ? {} : Legion::JSON.load(body)
           rescue StandardError => e
-            Legion::Logging.warn "[LexDispatch] invalid JSON body: #{e.message}" if defined?(Legion::Logging)
+            Legion::Logging.warn "[LexDispatch] invalid JSON body: #{e.message}"
             context.halt 400, Legion::JSON.dump({
                                                   task_id:         nil,
                                                   conversation_id: nil,
@@ -228,7 +228,7 @@ module Legion
           message = Legion::JSON.dump(payload.merge(envelope))
           exchange.publish(message, routing_key: routing_key, content_type: 'application/json', persistent: true)
         rescue StandardError => e
-          Legion::Logging.warn "[LexDispatch] async AMQP publish failed: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.warn "[LexDispatch] async AMQP publish failed: #{e.message}"
           raise
         end
 

@@ -38,7 +38,6 @@ module Legion
           return if self.class.instance_variable_get(:@runner_function_fallback_warned)
 
           self.class.instance_variable_set(:@runner_function_fallback_warned, true)
-          return unless defined?(Legion::Logging)
 
           Legion::Logging.warn(
             "[Actor] #{self.class} dispatched through the runner_function fallback; " \

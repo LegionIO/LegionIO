@@ -49,7 +49,7 @@ module Legion
 
           pass_result(venv_summary)
         rescue StandardError => e
-          Legion::Logging.error("PythonEnvCheck#run: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.error("PythonEnvCheck#run: #{e.message}")
           Result.new(
             name:         name,
             status:       :fail,
@@ -88,7 +88,7 @@ module Legion
             Legion::Python::VENV_DIR
           end
         rescue StandardError => e
-          Legion::Logging.warn("PythonEnvCheck#venv_summary: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.warn("PythonEnvCheck#venv_summary: #{e.message}")
           Legion::Python::VENV_DIR
         end
 

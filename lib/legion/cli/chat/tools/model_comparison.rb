@@ -32,7 +32,7 @@ module Legion
               { input: value[:input], output: value[:output] }
             end
           rescue StandardError => e
-            Legion::Logging.debug("ModelComparison#load_pricing failed: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.debug("ModelComparison#load_pricing failed: #{e.message}")
             {}
           end
 

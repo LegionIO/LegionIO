@@ -64,8 +64,6 @@ module Legion
         private
 
         def lex_route_settings
-          return {} unless defined?(Legion::Settings)
-
           Legion::Settings.dig(:api, :lex_routes) || {}
         end
 

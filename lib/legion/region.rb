@@ -20,7 +20,7 @@ module Legion
     ].freeze
 
     def current
-      setting = defined?(Legion::Settings) ? Legion::Settings.dig(:region, :current) : nil
+      setting = Legion::Settings.dig(:region, :current)
       return setting unless blank_region?(setting)
 
       @detected_region = UNSET unless instance_variable_defined?(:@detected_region)
@@ -31,7 +31,7 @@ module Legion
       @metadata_detection_complete = true
       @detected_region
     rescue StandardError => e
-      Legion::Logging.debug "Region#current failed: #{e.message}" if defined?(Legion::Logging)
+      Legion::Logging.debug "Region#current failed: #{e.message}"
       nil
     end
 
@@ -53,36 +53,30 @@ module Legion
     end
 
     def primary
-      return nil unless defined?(Legion::Settings)
-
       Legion::Settings.dig(:region, :primary)
     rescue StandardError => e
-      Legion::Logging.debug "Region#primary failed: #{e.message}" if defined?(Legion::Logging)
+      Legion::Logging.debug "Region#primary failed: #{e.message}"
       nil
     end
 
     def failover
-      return nil unless defined?(Legion::Settings)
-
       Legion::Settings.dig(:region, :failover)
     rescue StandardError => e
-      Legion::Logging.debug "Region#failover failed: #{e.message}" if defined?(Legion::Logging)
+      Legion::Logging.debug "Region#failover failed: #{e.message}"
       nil
     end
 
     def peers
-      return [] unless defined?(Legion::Settings)
-
       Legion::Settings.dig(:region, :peers) || []
     rescue StandardError => e
-      Legion::Logging.debug "Region#peers failed: #{e.message}" if defined?(Legion::Logging)
+      Legion::Logging.debug "Region#peers failed: #{e.message}"
       []
     end
 
     def detect_from_metadata
       detect_aws_region || detect_azure_region
     rescue StandardError => e
-      Legion::Logging.debug "Region#detect_from_metadata failed: #{e.message}" if defined?(Legion::Logging)
+      Legion::Logging.debug "Region#detect_from_metadata failed: #{e.message}"
       nil
     end
 
@@ -105,7 +99,7 @@ module Legion
     rescue *EXPECTED_METADATA_ERRORS
       nil
     rescue StandardError => e
-      Legion::Logging.debug "Region#detect_aws_region failed: #{e.message}" if defined?(Legion::Logging)
+      Legion::Logging.debug "Region#detect_aws_region failed: #{e.message}"
       nil
     end
 
@@ -121,7 +115,7 @@ module Legion
     rescue *EXPECTED_METADATA_ERRORS
       nil
     rescue StandardError => e
-      Legion::Logging.debug "Region#detect_azure_region failed: #{e.message}" if defined?(Legion::Logging)
+      Legion::Logging.debug "Region#detect_azure_region failed: #{e.message}"
       nil
     end
 

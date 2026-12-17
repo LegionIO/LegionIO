@@ -25,19 +25,19 @@ module Legion
             body = parse_request_body
 
             if body[:pattern_type].to_s.strip.empty?
-              Legion::Logging.warn 'API POST /api/tbi/patterns/export returned 422: pattern_type is required' if defined?(Legion::Logging)
+              Legion::Logging.warn 'API POST /api/tbi/patterns/export returned 422: pattern_type is required'
               halt 422, json_error('missing_field', 'pattern_type is required', status_code: 422)
             end
             if body[:description].to_s.strip.empty?
-              Legion::Logging.warn 'API POST /api/tbi/patterns/export returned 422: description is required' if defined?(Legion::Logging)
+              Legion::Logging.warn 'API POST /api/tbi/patterns/export returned 422: description is required'
               halt 422, json_error('missing_field', 'description is required', status_code: 422)
             end
             if body[:pattern_data].to_s.strip.empty?
-              Legion::Logging.warn 'API POST /api/tbi/patterns/export returned 422: pattern_data is required' if defined?(Legion::Logging)
+              Legion::Logging.warn 'API POST /api/tbi/patterns/export returned 422: pattern_data is required'
               halt 422, json_error('missing_field', 'pattern_data is required', status_code: 422)
             end
             if body[:tier].to_s.strip.empty?
-              Legion::Logging.warn 'API POST /api/tbi/patterns/export returned 422: tier is required' if defined?(Legion::Logging)
+              Legion::Logging.warn 'API POST /api/tbi/patterns/export returned 422: tier is required'
               halt 422, json_error('missing_field', 'tier is required', status_code: 422)
             end
 
@@ -75,10 +75,10 @@ module Legion
               success_rate:     success_rate,
               source_hash:      anonymous_data[:source_hash]
             )
-            Legion::Logging.info "API: exported TBI pattern id=#{record.id} tier=#{record.tier}" if defined?(Legion::Logging)
+            Legion::Logging.info "API: exported TBI pattern id=#{record.id} tier=#{record.tier}"
             json_response(record.values, status_code: 201)
           rescue StandardError => e
-            Legion::Logging.error "API POST /api/tbi/patterns/export: #{e.class} — #{e.message}" if defined?(Legion::Logging)
+            Legion::Logging.error "API POST /api/tbi/patterns/export: #{e.class} — #{e.message}"
             json_error('export_error', e.message, status_code: 500)
           end
         end
@@ -95,7 +95,7 @@ module Legion
 
             json_response(record.values)
           rescue StandardError => e
-            Legion::Logging.error "API GET /api/tbi/patterns/#{params[:id]}: #{e.class} — #{e.message}" if defined?(Legion::Logging)
+            Legion::Logging.error "API GET /api/tbi/patterns/#{params[:id]}: #{e.class} — #{e.message}"
             json_error('fetch_error', e.message, status_code: 500)
           end
         end
@@ -109,7 +109,7 @@ module Legion
             dataset = dataset.where(pattern_type: params[:type]) if params[:type]
             json_collection(dataset)
           rescue StandardError => e
-            Legion::Logging.error "API GET /api/tbi/patterns: #{e.class} — #{e.message}" if defined?(Legion::Logging)
+            Legion::Logging.error "API GET /api/tbi/patterns: #{e.class} — #{e.message}"
             json_error('list_error', e.message, status_code: 500)
           end
         end
@@ -138,10 +138,10 @@ module Legion
               success_rate:     success_rate,
               quality_score:    quality_score
             )
-            Legion::Logging.info "API: rescored TBI pattern id=#{record.id} quality=#{quality_score}" if defined?(Legion::Logging)
+            Legion::Logging.info "API: rescored TBI pattern id=#{record.id} quality=#{quality_score}"
             json_response(record.values)
           rescue StandardError => e
-            Legion::Logging.error "API PATCH /api/tbi/patterns/#{params[:id]}/score: #{e.class} — #{e.message}" if defined?(Legion::Logging)
+            Legion::Logging.error "API PATCH /api/tbi/patterns/#{params[:id]}/score: #{e.class} — #{e.message}"
             json_error('score_error', e.message, status_code: 500)
           end
         end

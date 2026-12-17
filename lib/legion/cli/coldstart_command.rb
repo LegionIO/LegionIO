@@ -138,7 +138,7 @@ module Legion
           parsed = ::JSON.parse(response.body, symbolize_names: true)
           parsed[:data]
         rescue Errno::ECONNREFUSED, Errno::EADDRNOTAVAIL, SocketError, Net::OpenTimeout => e
-          Legion::Logging.debug("Coldstart#try_api_ingest daemon not reachable: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.debug("Coldstart#try_api_ingest daemon not reachable: #{e.message}")
           nil
         end
 
@@ -148,7 +148,7 @@ module Legion
           api_settings = Legion::Settings[:api]
           (api_settings.is_a?(Hash) && api_settings[:port]) || 4567
         rescue StandardError => e
-          Legion::Logging.warn("Coldstart#api_port_from_settings failed: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.warn("Coldstart#api_port_from_settings failed: #{e.message}")
           4567
         end
 
@@ -166,7 +166,7 @@ module Legion
           begin
             require 'legion/extensions/agentic/memory/trace'
           rescue LoadError
-            Legion::Logging.debug('lex-agentic-memory not available, traces will be parsed but not stored') if defined?(Legion::Logging)
+            Legion::Logging.debug('lex-agentic-memory not available, traces will be parsed but not stored')
           end
 
           require 'legion/extensions/coldstart'

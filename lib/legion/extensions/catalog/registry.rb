@@ -98,7 +98,7 @@ module Legion
           callbacks.each do |cb|
             cb.call
           rescue StandardError => e
-            Legion::Logging.warn("Catalog::Registry on_change error: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.warn("Catalog::Registry on_change error: #{e.message}")
           end
         end
 

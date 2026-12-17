@@ -40,7 +40,7 @@ module Legion
 
           Legion::JSON.load(response.body)
         rescue StandardError => e
-          Legion::Logging.warn("Dashboard::DataFetcher#fetch failed for #{path}: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.warn("Dashboard::DataFetcher#fetch failed for #{path}: #{e.message}")
           nil
         end
       end

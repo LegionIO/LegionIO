@@ -136,7 +136,7 @@ module Legion
           Legion::Cache.shutdown if @cache_ready
           Legion::Crypt.shutdown if @crypt_ready
         rescue StandardError => e
-          Legion::Logging.warn("Connection#shutdown cleanup failed: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.warn("Connection#shutdown cleanup failed: #{e.message}")
         end
 
         private

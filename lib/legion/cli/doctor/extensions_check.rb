@@ -38,8 +38,6 @@ module Legion
         private
 
         def configured_extensions
-          return [] unless defined?(Legion::Settings)
-
           exts = Legion::Settings[:extensions]
           return [] unless exts.is_a?(Hash) || exts.is_a?(Array)
 
@@ -49,7 +47,7 @@ module Legion
             exts.keys.map(&:to_s).reject { |key| LOADER_CONFIG_KEYS.include?(key) }
           end
         rescue StandardError => e
-          Legion::Logging.warn("ExtensionsCheck#configured_extensions failed: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.warn("ExtensionsCheck#configured_extensions failed: #{e.message}")
           []
         end
 

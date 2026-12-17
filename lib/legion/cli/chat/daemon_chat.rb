@@ -253,7 +253,7 @@ module Legion
         end
 
         def resolve_identity
-          if defined?(Legion::Crypt) && Legion::Crypt.respond_to?(:kerberos_principal)
+          if Legion::Crypt.respond_to?(:kerberos_principal)
             principal = Legion::Crypt.kerberos_principal
             return principal if principal
           end

@@ -9,14 +9,6 @@ module Legion
         end
 
         def run
-          unless defined?(Legion::Settings)
-            return Result.new(
-              name:    name,
-              status:  :pass,
-              message: 'Settings not loaded'
-            )
-          end
-
           explicit_mode = Legion::Settings.dig(:process, :mode) || Legion::Settings[:mode]
 
           if explicit_mode

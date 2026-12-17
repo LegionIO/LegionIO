@@ -49,13 +49,13 @@ module Legion
 
     class << self
       def search(query, limit: 50)
-        Legion::Logging.info "[TraceSearch] query: #{query.inspect} limit=#{limit}" if defined?(Legion::Logging)
+        Legion::Logging.info "[TraceSearch] query: #{query.inspect} limit=#{limit}"
         parsed = generate_filter(query)
         return { results: [], error: 'no filter generated' } unless parsed
 
         execute_filter(parsed, limit)
       rescue StandardError => e
-        Legion::Logging.error "[TraceSearch] search failed: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.error "[TraceSearch] search failed: #{e.message}"
         { results: [], error: e.message }
       end
 
@@ -70,7 +70,7 @@ module Legion
           schema:   FILTER_SCHEMA,
           caller:   { source: 'cli', command: 'trace' }
         )
-        Legion::Logging.error "[TraceSearch] LLM filter generation failed for query: #{query.inspect}" if !result[:valid] && defined?(Legion::Logging)
+        Legion::Logging.error "[TraceSearch] LLM filter generation failed for query: #{query.inspect}" unless result[:valid]
         result[:data] if result[:valid]
       rescue StandardError => e
         handle_exception(e, level: :debug, handled: true, operation: 'trace_search.generate_filter') if respond_to?(:handle_exception)
@@ -136,7 +136,7 @@ module Legion
 
         compute_summary(parsed)
       rescue StandardError => e
-        Legion::Logging.error("[TraceSearch] summarize failed: #{e.message}") if defined?(Legion::Logging)
+        Legion::Logging.error("[TraceSearch] summarize failed: #{e.message}")
         { error: e.message }
       end
 
@@ -200,7 +200,7 @@ module Legion
 
         build_anomaly_report(recent, baseline, threshold)
       rescue StandardError => e
-        Legion::Logging.error("[TraceSearch] detect_anomalies failed: #{e.message}") if defined?(Legion::Logging)
+        Legion::Logging.error("[TraceSearch] detect_anomalies failed: #{e.message}")
         { error: e.message }
       end
 
@@ -220,7 +220,7 @@ module Legion
 
         { buckets: data, hours: hours, bucket_count: buckets, bucket_minutes: bucket_seconds / 60 }
       rescue StandardError => e
-        Legion::Logging.error("[TraceSearch] trend failed: #{e.message}") if defined?(Legion::Logging)
+        Legion::Logging.error("[TraceSearch] trend failed: #{e.message}")
         { error: e.message }
       end
 

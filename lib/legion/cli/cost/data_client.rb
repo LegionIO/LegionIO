@@ -41,7 +41,7 @@ module Legion
 
           Legion::JSON.load(response.body)
         rescue StandardError => e
-          Legion::Logging.warn("CostData::Client#fetch failed for #{path}: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.warn("CostData::Client#fetch failed for #{path}: #{e.message}")
           nil
         end
 

@@ -70,8 +70,6 @@ module Legion
         end
 
         def crypt_available?
-          return false unless defined?(Legion::Crypt)
-
           unless @warned || vault_connected?
             log_warn('Vault not connected — secret operations may fail')
             @warned = true
@@ -80,16 +78,15 @@ module Legion
         end
 
         def vault_connected?
-          return Legion::Crypt.vault_connected? if defined?(Legion::Crypt) && Legion::Crypt.respond_to?(:vault_connected?)
+          return Legion::Crypt.vault_connected? if Legion::Crypt.respond_to?(:vault_connected?)
 
-          defined?(Legion::Settings) &&
-            Legion::Settings[:crypt]&.dig(:vault, :connected) == true
+          Legion::Settings[:crypt]&.dig(:vault, :connected) == true
         rescue StandardError
           false
         end
 
         def log_warn(msg)
-          Legion::Logging.warn("[Secret] #{msg}") if defined?(Legion::Logging)
+          Legion::Logging.warn("[Secret] #{msg}")
         end
       end
 
@@ -104,7 +101,7 @@ module Legion
             @resolved_identity = nil
             @identity_source = nil
 
-            kerberos_principal = (Legion::Crypt.kerberos_principal if defined?(Legion::Crypt) && Legion::Crypt.respond_to?(:kerberos_principal))
+            kerberos_principal = (Legion::Crypt.kerberos_principal if Legion::Crypt.respond_to?(:kerberos_principal))
             process_principal = kerberos_principal ? nil : identity_process_principal
             @identity_source = if kerberos_principal
                                  :kerberos
@@ -129,7 +126,7 @@ module Legion
             principal = Legion::Identity::Process.canonical_name
             principal unless principal.nil? || principal.empty? || principal == 'anonymous'
           rescue StandardError => e
-            Legion::Logging.warn("[Secret] identity resolution failed: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.warn("[Secret] identity resolution failed: #{e.message}")
             nil
           end
         end

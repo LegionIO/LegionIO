@@ -25,7 +25,7 @@ module Legion
                                                      result: result)
           { success: true, job_id: job_id, absorber: absorber_class.name, result: result }
         rescue StandardError => e
-          Legion::Logging.error("AbsorberDispatch failed: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.error("AbsorberDispatch failed: #{e.message}")
           publish_event("absorb.failed.#{job_id}", job_id: job_id, error: e.message)
           { success: false, job_id: job_id, error: e.message }
         end
@@ -50,7 +50,7 @@ module Legion
 
           message_class.new(routing_key: routing_key, **payload).publish
         rescue StandardError => e
-          Legion::Logging.warn("AbsorberDispatch publish failed: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.warn("AbsorberDispatch publish failed: #{e.message}")
         end
       end
     end

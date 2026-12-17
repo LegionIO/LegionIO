@@ -16,8 +16,8 @@ module Legion
         @pool.post do
           block.call
         rescue StandardError => e
-          Legion::Logging.error "[Dispatch::Local] #{e.message}" if defined?(Legion::Logging)
-          Legion::Logging.debug e.backtrace&.first(5) if defined?(Legion::Logging)
+          Legion::Logging.error "[Dispatch::Local] #{e.message}"
+          Legion::Logging.debug e.backtrace&.first(5)
         end
       end
 

@@ -130,7 +130,7 @@ module Legion
 
           Legion::Settings.resolve_secrets!
         rescue StandardError => e
-          Legion::Logging.warn("Check#run secret resolution failed: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.warn("Check#run secret resolution failed: #{e.message}")
         end
 
         def run_check(name, options)
@@ -154,7 +154,7 @@ module Legion
           require 'legion/crypt'
           Legion::Crypt.start
           vault_addr = ENV.fetch('VAULT_ADDR', nil)
-          connected = defined?(Legion::Crypt) && Legion::Crypt.respond_to?(:vault_connected?) && Legion::Crypt.vault_connected?
+          connected = Legion::Crypt.respond_to?(:vault_connected?) && Legion::Crypt.vault_connected?
           connected ? "Vault #{vault_addr || 'connected'}" : 'no Vault'
         end
 
@@ -291,7 +291,7 @@ module Legion
         def api_running?
           defined?(Legion::API) && Legion::API.running?
         rescue StandardError => e
-          Legion::Logging.debug("Check#api_running? failed: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.debug("Check#api_running? failed: #{e.message}")
           false
         end
 
@@ -299,7 +299,7 @@ module Legion
           started.reverse_each do |name|
             send(:"shutdown_#{name}")
           rescue StandardError => e
-            Legion::Logging.warn("Check#shutdown failed for #{name}: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.warn("Check#shutdown failed for #{name}: #{e.message}")
           end
         end
 

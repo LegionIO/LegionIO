@@ -75,7 +75,7 @@ module Legion
               args = Legion::JSON.load(v[:args])
               out.detail(args)
             rescue StandardError => e
-              Legion::Logging.debug("TaskCommand#show args parse failed: #{e.message}") if defined?(Legion::Logging)
+              Legion::Logging.debug("TaskCommand#show args parse failed: #{e.message}")
               puts "  #{v[:args]}"
             end
           end
@@ -209,7 +209,7 @@ module Legion
 
           time.strftime('%Y-%m-%d %H:%M:%S')
         rescue StandardError => e
-          Legion::Logging.debug("TaskCommand#format_time failed: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.debug("TaskCommand#format_time failed: #{e.message}")
           time.to_s
         end
 
@@ -276,7 +276,7 @@ module Legion
           function_args = begin
             Legion::JSON.load(trigger_function.values[:args])
           rescue StandardError => e
-            Legion::Logging.warn("TaskCommand#resolve_target failed to parse function args: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.warn("TaskCommand#resolve_target failed to parse function args: #{e.message}")
             {}
           end
 

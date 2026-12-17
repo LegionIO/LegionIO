@@ -41,7 +41,7 @@ module Legion
         @rules.each do |rule|
           next unless event_matches?(event_name, rule.event_pattern)
 
-          Legion::Logging.debug "[Alerts] evaluating rule=#{rule.name} for event=#{event_name}" if defined?(Legion::Logging)
+          Legion::Logging.debug "[Alerts] evaluating rule=#{rule.name} for event=#{event_name}"
           next unless condition_met?(rule, event_name)
           next if in_cooldown?(rule)
 
@@ -83,14 +83,14 @@ module Legion
         alert = { rule: rule.name, event: event_name, severity: rule.severity,
                   payload: payload, fired_at: Time.now.utc }
 
-        Legion::Logging.info "[Alerts] alert fired: rule=#{rule.name} event=#{event_name} severity=#{rule.severity}" if defined?(Legion::Logging)
+        Legion::Logging.info "[Alerts] alert fired: rule=#{rule.name} event=#{event_name} severity=#{rule.severity}"
 
         (rule.channels || []).each do |channel|
           case channel.to_sym
           when :events
             Legion::Events.emit('alert.fired', **alert.except(:event), trigger_event: event_name) if defined?(Legion::Events)
           when :log
-            Legion::Logging.warn "[Alerts] #{rule.name}: #{event_name} (#{rule.severity})" if defined?(Legion::Logging)
+            Legion::Logging.warn "[Alerts] #{rule.name}: #{event_name} (#{rule.severity})"
           when :webhook
             Legion::Webhooks.dispatch('alert.fired', alert) if defined?(Legion::Webhooks)
           end
@@ -103,7 +103,7 @@ module Legion
         rules = load_rules
         @engine = Engine.new(rules: rules)
         register_listener
-        Legion::Logging.debug "Alerts: #{rules.size} rules loaded" if defined?(Legion::Logging)
+        Legion::Logging.debug "Alerts: #{rules.size} rules loaded"
       end
 
       attr_reader :engine
@@ -118,7 +118,7 @@ module Legion
         custom = begin
           Legion::Settings[:alerts][:rules]
         rescue StandardError => e
-          Legion::Logging.debug "Alerts#load_rules failed to read settings: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.debug "Alerts#load_rules failed to read settings: #{e.message}"
           nil
         end
         custom && !custom.empty? ? custom : DEFAULT_RULES

@@ -31,7 +31,7 @@ module Legion
             else format_status
             end
           rescue StandardError => e
-            Legion::Logging.warn("BudgetStatus#execute failed: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.warn("BudgetStatus#execute failed: #{e.message}")
             "Error checking budget: #{e.message}"
           end
 

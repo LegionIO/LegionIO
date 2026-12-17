@@ -30,7 +30,7 @@ module Legion
           rescue Errno::ECONNREFUSED
             format('Legion daemon not running (cannot connect to API on port %d).', api_port)
           rescue StandardError => e
-            Legion::Logging.warn("SystemStatus#execute failed: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.warn("SystemStatus#execute failed: #{e.message}")
             "Error checking system status: #{e.message}"
           end
 
@@ -39,7 +39,7 @@ module Legion
           rescue Errno::ECONNREFUSED
             raise
           rescue StandardError => e
-            Legion::Logging.debug("SystemStatus#fetch_health failed: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.debug("SystemStatus#fetch_health failed: #{e.message}")
             nil
           end
 
@@ -48,7 +48,7 @@ module Legion
           rescue Errno::ECONNREFUSED
             raise
           rescue StandardError => e
-            Legion::Logging.debug("SystemStatus#fetch_ready failed: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.debug("SystemStatus#fetch_ready failed: #{e.message}")
             nil
           end
 
@@ -108,8 +108,6 @@ module Legion
           end
 
           def self.api_port
-            return DEFAULT_PORT unless defined?(Legion::Settings)
-
             Legion::Settings[:api]&.dig(:port) || DEFAULT_PORT
           rescue StandardError
             DEFAULT_PORT

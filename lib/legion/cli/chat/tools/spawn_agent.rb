@@ -34,14 +34,14 @@ module Legion
               "Subagent #{result[:id]} started: #{task}"
             end
           rescue StandardError => e
-            Legion::Logging.warn("SpawnAgent#execute failed: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.warn("SpawnAgent#execute failed: #{e.message}")
             "Error spawning subagent: #{e.message}"
           end
 
           def self.notify_complete(agent_id, result)
             # Result is available via Subagent.running or injected by the REPL loop
             output = result[:output] || result[:error] || 'No output'
-            Legion::Logging.info("SpawnAgent#notify_complete: subagent #{agent_id} complete: #{output.lines.first&.strip}") if defined?(Legion::Logging)
+            Legion::Logging.info("SpawnAgent#notify_complete: subagent #{agent_id} complete: #{output.lines.first&.strip}")
           end
         end
       end

@@ -20,7 +20,7 @@ module Legion
           created_at:     Time.now.utc.iso8601
         ).publish
       rescue StandardError => e
-        Legion::Logging.error "[Audit] publish failed event_type=#{event_type} resource=#{resource}: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.error "[Audit] publish failed event_type=#{event_type} resource=#{resource}: #{e.message}"
       end
 
       def recent_for(principal_id:, window: 3600, event_type: nil, status: nil)
@@ -82,7 +82,7 @@ module Legion
       def node_name
         Legion::Settings[:client][:hostname]
       rescue StandardError => e
-        Legion::Logging.debug "Audit#node_name failed to read hostname: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.debug "Audit#node_name failed to read hostname: #{e.message}"
         'unknown'
       end
     end

@@ -12,7 +12,7 @@ module Legion
 
             resolve_from_data(status: status, limit: limit)
           rescue StandardError => e
-            Legion::Logging.warn "GraphQL::Tasks#resolve failed: #{e.message}" if defined?(Legion::Logging)
+            Legion::Logging.warn "GraphQL::Tasks#resolve failed: #{e.message}"
             []
           end
 
@@ -24,7 +24,7 @@ module Legion
             dataset = dataset.limit(limit)          if limit
             dataset.all.map { |t| task_hash(t.values) }
           rescue StandardError => e
-            Legion::Logging.warn "GraphQL::Tasks#resolve_from_data failed: #{e.message}" if defined?(Legion::Logging)
+            Legion::Logging.warn "GraphQL::Tasks#resolve_from_data failed: #{e.message}"
             []
           end
 

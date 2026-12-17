@@ -571,14 +571,6 @@ RSpec.describe Legion::Service do
         expect { service.shutdown }.not_to raise_error
       end
     end
-
-    context 'when Legion::Crypt is not defined' do
-      before { hide_const('Legion::Crypt') }
-
-      it 'does not raise' do
-        expect { service.shutdown }.not_to raise_error
-      end
-    end
   end
 
   # ---------------------------------------------------------------------------

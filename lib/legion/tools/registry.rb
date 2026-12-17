@@ -18,12 +18,10 @@ module Legion
             other  = bucket == :deferred ? @always : @deferred
 
             if target.any? { |t| t.tool_name == name } || other.any? { |t| t.tool_name == name }
-              if defined?(Legion::Logging)
-                Legion::Logging.warn(
-                  "[Tools::Registry] duplicate registration rejected: #{name} " \
-                  "(attempted by #{tool_class.name || tool_class.inspect})"
-                )
-              end
+              Legion::Logging.warn(
+                "[Tools::Registry] duplicate registration rejected: #{name} " \
+                "(attempted by #{tool_class.name || tool_class.inspect})"
+              )
               return false
             end
 

@@ -37,7 +37,7 @@ module Legion
         Dir.glob(File.join(@cache_dir, 'lex-*.json')).map do |path|
           ::JSON.parse(File.read(path))
         rescue StandardError => e
-          Legion::Logging.warn("LexCliManifest#all_manifests failed to parse #{path}: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.warn("LexCliManifest#all_manifests failed to parse #{path}: #{e.message}")
           nil
         end.compact
       end

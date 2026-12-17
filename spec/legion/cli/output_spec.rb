@@ -21,21 +21,6 @@ RSpec.describe Legion::CLI::Output do
       end
     end
 
-    context 'when Legion::JSON is not available' do
-      before do
-        hide_const('Legion::JSON') if defined?(Legion::JSON)
-      rescue TypeError
-        # hide_const may not work if constant is not defined; that is fine
-      end
-
-      it 'falls back to JSON.pretty_generate' do
-        data = { key: 'value' }
-        result = described_class.encode_json(data)
-        parsed = JSON.parse(result)
-        expect(parsed['key']).to eq('value')
-      end
-    end
-
     context 'when Legion::JSON is defined but does not respond to :dump' do
       before do
         stub_const('Legion::JSON', Module.new)

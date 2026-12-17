@@ -135,7 +135,7 @@ module Legion
           { matched: tool.tool_name, status: 'resolved', source: 'llm',
             note: 'Daemon not running; cannot execute. Start with: legion start' }
         rescue StandardError => e
-          Legion::Logging.debug("DoCommand#try_llm_classify failed: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.debug("DoCommand#try_llm_classify failed: #{e.message}")
           nil
         end
 
