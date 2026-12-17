@@ -1,6 +1,5 @@
 # frozen_string_literal: true
 
-require 'English'
 require 'json'
 require 'fileutils'
 require 'open3'
@@ -120,11 +119,11 @@ module Legion
           out.header(message)
         end
 
-        # Wraps backtick execution, returning [output, success_bool].
+        # Capture a program and literal arguments, including stderr.
         # Extracted as a method so specs can stub it cleanly.
-        def shell_capture(cmd)
-          output = `#{cmd} 2>&1`
-          [output, $CHILD_STATUS.success?]
+        def shell_capture(*cmd)
+          output, status = Open3.capture2e(cmd.first, *cmd.drop(1))
+          [output, status.success?]
         end
 
         # -----------------------------------------------------------------------
@@ -158,7 +157,7 @@ module Legion
         end
 
         def check_brew(out, warns)
-          _, success = shell_capture('brew --version')
+          _, success = shell_capture('brew', '--version')
           if success
             out.success('Homebrew available') unless options[:json]
             { status: :ok }
@@ -176,7 +175,7 @@ module Legion
         end
 
         def check_legionio_binary(out, warns)
-          _, success = shell_capture('legionio version')
+          _, success = shell_capture('legionio', 'version')
           if success
             out.success('legionio binary works') unless options[:json]
             { status: :ok }
@@ -293,7 +292,7 @@ module Legion
 
         def install_single_gem(name, gem_bin, out)
           puts "  Installing #{name}..." unless options[:json]
-          output, success = shell_capture("#{gem_bin} install #{name} --no-document --source https://rubygems.org/")
+          output, success = shell_capture(gem_bin, 'install', name, '--no-document', '--source', 'https://rubygems.org/')
           if success
             out.success("  #{name} installed") unless options[:json]
             { name: name, status: 'installed' }
@@ -391,7 +390,7 @@ module Legion
         end
 
         def run_brew_service(service, out)
-          output, success = shell_capture("brew services start #{service}")
+          output, success = shell_capture('brew', 'services', 'start', service)
           unless success
             out.warn("#{service} failed to start: #{output.strip.lines.last&.strip}") unless options[:json]
             return false
