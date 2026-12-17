@@ -1,6 +1,5 @@
 # frozen_string_literal: true
 
-require 'English'
 require 'securerandom'
 
 module Legion
@@ -51,13 +50,16 @@ module Legion
             status: 'timeout',
             error:  { code: 504, message: "Sync dispatch timed out after #{timeout}s" }
           )
+        # Cleanup failure must never replace the dispatch result: the reply queue is
+        # exclusive + auto-delete and is torn down with the channel regardless, so a
+        # delete failure on the success path would only mask a valid reply as 500.
+        # An in-flight error from the begin block propagates untouched — the rescue
+        # below only swallows the cleanup failure, not the dispatch failure.
         ensure
-          original_error = $ERROR_INFO
           begin
             reply_queue&.delete
           rescue StandardError => e
             Legion::Logging.warn "[SyncDispatch] reply queue cleanup failed: #{e.class}: #{e.message}"
-            raise unless original_error
           end
         end
       end

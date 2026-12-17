@@ -7,7 +7,7 @@
 - Enforce the shared runner/extension remote-invocation policy for HTTP dispatch, including locally loaded runners; function-level prohibitions remain unconditional
 - Preserve raw runner return values and error details (class, message, backtrace) through runner, ingress, sync dispatch, and API routes; return explicit numeric HTTP statuses for failed, blocked, exceptional, and timed-out tasks
 - Route local runner execution through the same outcome contract without creating task records or publishing subtasks
-- Coerce Symbol function names to strings for Sequel task preflight lookups; log sync-dispatch cleanup failures instead of swallowing them
+- Coerce Symbol function names to strings for Sequel task preflight lookups; log sync-dispatch cleanup failures without masking the dispatch result
 - Consume the event names actually emitted (task.completed/task.failed, rbac.denied) in alerts, metrics, and chat notifications; keep the alert.fired envelope name and record its cause as trigger_event
 - Register safety gauges once, refresh them on the gauge cycle, and clear expired or restarted gauges on reset
 - Report LLM provider availability from one inventory snapshot in /api/stats
