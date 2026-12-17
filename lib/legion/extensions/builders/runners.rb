@@ -25,7 +25,7 @@ module Legion
             loaded_runner = Kernel.const_get(runner_class)
             loaded_runner.extend(Legion::Extensions::Definitions) unless loaded_runner.respond_to?(:definition)
             ensure_lex_helpers(loaded_runner, runner_class)
-            Legion::Logging.debug "[Runners] registered: #{runner_class}" if defined?(Legion::Logging)
+            Legion::Logging.debug "[Runners] registered: #{runner_class}"
             @runners[runner_name.to_sym] = build_runner_entry(runner_name, runner_class, loaded_runner, file)
             populate_runner_methods(runner_name, loaded_runner)
           end
@@ -88,7 +88,7 @@ module Legion
           return if runner_module.ancestors.include?(lex_mod)
 
           runner_module.include(lex_mod)
-          Legion::Logging.info "[Runners] auto-included Helpers::Lex into #{runner_class}" if defined?(Legion::Logging)
+          Legion::Logging.info "[Runners] auto-included Helpers::Lex into #{runner_class}"
         end
       end
     end

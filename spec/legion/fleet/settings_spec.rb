@@ -202,12 +202,5 @@ RSpec.describe Legion::Fleet::Settings do
         Legion::Fleet::Settings.apply!
       end
     end
-
-    context 'when Legion::Settings is not defined' do
-      it 'returns without error' do
-        hide_const('Legion::Settings')
-        expect { Legion::Fleet::Settings.apply! }.not_to raise_error
-      end
-    end
   end
 end

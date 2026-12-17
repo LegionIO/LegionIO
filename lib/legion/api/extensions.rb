@@ -164,7 +164,7 @@ module Legion
           rescue Legion::Ingress::InvalidRunnerClass => e
             json_error('invalid_runner', e.message, status_code: 422)
           rescue StandardError => e
-            Legion::Logging.error "API POST /api/extension_catalog invoke: #{e.class} - #{e.message}" if defined?(Legion::Logging)
+            Legion::Logging.error "API POST /api/extension_catalog invoke: #{e.class} - #{e.message}"
             json_error('execution_error', e.message, status_code: 500)
           end
         end

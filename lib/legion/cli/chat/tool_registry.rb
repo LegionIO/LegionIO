@@ -98,7 +98,7 @@ module Legion
           require 'legion/cli/chat/extension_tool_loader'
           builtin_tools + ExtensionToolLoader.discover
         rescue LoadError => e
-          Legion::Logging.debug("ToolRegistry#all_tools ExtensionToolLoader not available: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.debug("ToolRegistry#all_tools ExtensionToolLoader not available: #{e.message}")
           builtin_tools
         end
       end

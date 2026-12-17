@@ -121,7 +121,7 @@ module Legion
         def model_id
           @chat.model&.id
         rescue StandardError => e
-          Legion::Logging.debug("Session#model_id failed: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.debug("Session#model_id failed: #{e.message}")
           'unknown'
         end
 

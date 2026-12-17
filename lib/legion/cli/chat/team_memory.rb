@@ -26,7 +26,7 @@ module Legion
               is_inference:     false
             )
           rescue StandardError => e
-            Legion::Logging.debug "[TeamMemory] sync_add failed: #{e.message}" if defined?(Legion::Logging)
+            Legion::Logging.debug "[TeamMemory] sync_add failed: #{e.message}"
           end
 
           def retrieve
@@ -45,7 +45,7 @@ module Legion
             )
 
             unless results.is_a?(Hash) && results[:success] == true
-              Legion::Logging.debug('[TeamMemory] retrieve returned no successful entries') if defined?(Legion::Logging)
+              Legion::Logging.debug('[TeamMemory] retrieve returned no successful entries')
               return []
             end
 
@@ -56,7 +56,7 @@ module Legion
                    .compact
                    .reject(&:empty?)
           rescue StandardError => e
-            Legion::Logging.debug "[TeamMemory] retrieve failed: #{e.message}" if defined?(Legion::Logging)
+            Legion::Logging.debug "[TeamMemory] retrieve failed: #{e.message}"
             []
           end
 

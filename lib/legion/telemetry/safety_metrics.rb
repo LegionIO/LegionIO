@@ -149,7 +149,7 @@ module Legion
       def safety_enabled?
         Legion::Settings.dig(:telemetry, :safety, :enabled)
       rescue StandardError => e
-        Legion::Logging.debug "SafetyMetrics#safety_enabled? failed: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.debug "SafetyMetrics#safety_enabled? failed: #{e.message}"
         false
       end
 
@@ -188,7 +188,7 @@ module Legion
           @prometheus_probes = 0
         end
       rescue StandardError => e
-        Legion::Logging.debug "SafetyMetrics#register_prometheus_metrics failed: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.debug "SafetyMetrics#register_prometheus_metrics failed: #{e.message}"
         nil
       end
 
@@ -214,7 +214,7 @@ module Legion
           @prometheus_probes = probes
         end
       rescue StandardError => e
-        Legion::Logging.debug "SafetyMetrics#refresh_prometheus_metrics failed: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.debug "SafetyMetrics#refresh_prometheus_metrics failed: #{e.message}"
         nil
       end
 

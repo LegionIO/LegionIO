@@ -352,7 +352,7 @@ module Legion
             Connection.ensure_settings(resolve_secrets: false)
             ext_settings = Legion::Settings[:extensions] || {}
           rescue StandardError => e
-            Legion::Logging.warn("LexCommand#discover_all settings load failed: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.warn("LexCommand#discover_all settings load failed: #{e.message}")
             ext_settings = {}
           end
 
@@ -411,7 +411,7 @@ module Legion
 
           Dir.glob("#{runner_dir}/*.rb").map { |f| File.basename(f, '.rb') }
         rescue StandardError => e
-          Legion::Logging.warn("LexCommand#extract_runners failed for #{spec.name}: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.warn("LexCommand#extract_runners failed for #{spec.name}: #{e.message}")
           []
         end
 
@@ -425,7 +425,7 @@ module Legion
             { name: basename, type: guess_actor_type(f) }
           end
         rescue StandardError => e
-          Legion::Logging.warn("LexCommand#extract_actors failed for #{spec.name}: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.warn("LexCommand#extract_actors failed for #{spec.name}: #{e.message}")
           []
         end
 
@@ -445,7 +445,7 @@ module Legion
             'unknown'
           end
         rescue StandardError => e
-          Legion::Logging.debug("LexCommand#guess_actor_type failed for #{file_path}: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.debug("LexCommand#guess_actor_type failed for #{file_path}: #{e.message}")
           'unknown'
         end
 

@@ -122,7 +122,7 @@ module Legion
           @composite.set(updated)
           Legion::Identity::Process.bind!(provider, updated) if defined?(Legion::Identity::Process)
 
-          if defined?(Legion::Settings) && Legion::Settings.respond_to?(:loader) && Legion::Settings.loader.respond_to?(:settings)
+          if Legion::Settings.respond_to?(:loader) && Legion::Settings.loader.respond_to?(:settings)
             Legion::Settings.loader.settings[:client] ||= {}
             Legion::Settings.loader.settings[:client][:name] = Legion::Identity::Process.queue_prefix
           end
@@ -266,12 +266,7 @@ module Legion
           path = File.expand_path('~/.legionio/settings/identity.json')
           return nil unless File.file?(path)
 
-          data = if defined?(Legion::JSON)
-                   Legion::JSON.load(File.read(path))
-                 else
-                   require 'json'
-                   ::JSON.parse(File.read(path), symbolize_names: true)
-                 end
+          data = Legion::JSON.load(File.read(path))
           canonical = data[:canonical_name] || data['canonical_name']
           return nil if canonical.to_s.strip.empty?
 
@@ -394,7 +389,7 @@ module Legion
           log.debug("bind_and_persist: binding provider=#{winning_provider.provider_name} trust=#{trust_level}")
           Legion::Identity::Process.bind!(winning_provider, composite) if defined?(Legion::Identity::Process)
 
-          if defined?(Legion::Settings) && Legion::Settings.respond_to?(:loader) && Legion::Settings.loader.respond_to?(:settings)
+          if Legion::Settings.respond_to?(:loader) && Legion::Settings.loader.respond_to?(:settings)
             Legion::Settings.loader.settings[:client] ||= {}
             Legion::Settings.loader.settings[:client][:name] = Legion::Identity::Process.queue_prefix
             log.debug("bind_and_persist: client name set to #{Legion::Identity::Process.queue_prefix}")
@@ -517,19 +512,14 @@ module Legion
           FileUtils.mkdir_p(dir)
           path = File.join(dir, 'identity.json')
           payload = { canonical_name: canonical_name, kind: kind }
-          json = if defined?(Legion::JSON)
-                   Legion::JSON.dump(payload)
-                 else
-                   require 'json'
-                   ::JSON.generate(payload)
-                 end
+          json = Legion::JSON.dump(payload)
           File.write(path, json)
         rescue StandardError => e
           log.warn("identity.json write failed: #{e.message}")
         end
 
         def handle_canonical_change(old_canonical, new_canonical, _composite)
-          if defined?(Legion::Settings) && Legion::Settings.respond_to?(:loader)
+          if Legion::Settings.respond_to?(:loader)
             settings = Legion::Settings.loader.settings
             settings[:client] ||= {}
             settings[:client][:name] = new_canonical

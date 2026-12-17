@@ -114,7 +114,7 @@ module Legion
           .group_and_count(:lifecycle_state)
           .each { |row| @metrics[:active_workers].set(row[:count], labels: { lifecycle_state: row[:lifecycle_state] }) }
       rescue StandardError => e
-        Legion::Logging.debug "Metrics#refresh_active_workers failed: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.debug "Metrics#refresh_active_workers failed: #{e.message}"
         nil
       end
 

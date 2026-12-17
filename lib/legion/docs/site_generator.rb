@@ -5,13 +5,13 @@ require 'fileutils'
 begin
   require 'kramdown'
 rescue LoadError => e
-  Legion::Logging.debug "SiteGenerator: kramdown not available, plain-text fallback will be used: #{e.message}" if defined?(Legion::Logging)
+  Legion::Logging.debug "SiteGenerator: kramdown not available, plain-text fallback will be used: #{e.message}"
 end
 
 begin
   require 'rouge'
 rescue LoadError => e
-  Legion::Logging.debug "SiteGenerator: rouge not available, syntax highlighting skipped: #{e.message}" if defined?(Legion::Logging)
+  Legion::Logging.debug "SiteGenerator: rouge not available, syntax highlighting skipped: #{e.message}"
 end
 
 module Legion
@@ -213,7 +213,7 @@ module Legion
         end
         cmds.sort_by { |c| c[:name] }
       rescue StandardError => e
-        Legion::Logging.debug "SiteGenerator#introspect_thor_commands failed: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.debug "SiteGenerator#introspect_thor_commands failed: #{e.message}"
         []
       end
 
@@ -256,7 +256,7 @@ module Legion
         specs.map { |s| { name: s.name, version: s.version.to_s } }
              .sort_by { |e| e[:name] }
       rescue StandardError, LoadError => e
-        Legion::Logging.debug "SiteGenerator#discover_extensions failed: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.debug "SiteGenerator#discover_extensions failed: #{e.message}"
         []
       end
 

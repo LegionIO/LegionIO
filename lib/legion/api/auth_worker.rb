@@ -103,8 +103,6 @@ module Legion
         end
 
         def self.resolve_entra_settings
-          return {} unless defined?(Legion::Settings)
-
           identity = Legion::Settings[:identity]
           entra = identity.is_a?(Hash) ? identity[:entra] : nil
           return entra if entra.is_a?(Hash)
@@ -115,7 +113,7 @@ module Legion
 
           {}
         rescue StandardError => e
-          Legion::Logging.debug "AuthWorker#resolve_entra_settings failed: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.debug "AuthWorker#resolve_entra_settings failed: #{e.message}"
           {}
         end
 

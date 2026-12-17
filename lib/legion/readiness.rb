@@ -17,30 +17,30 @@ module Legion
 
       def mark_ready(component)
         @status_mutex.synchronize { @status[component.to_sym] = true }
-        Legion::Logging.info "[Readiness] #{component} is ready" if defined?(Legion::Logging)
+        Legion::Logging.info "[Readiness] #{component} is ready"
       end
 
       def mark_not_ready(component)
         @status_mutex.synchronize { @status[component.to_sym] = false }
-        Legion::Logging.debug "[Readiness] #{component} is not ready" if defined?(Legion::Logging)
+        Legion::Logging.debug "[Readiness] #{component} is not ready"
       end
 
       def mark_skipped(component)
         @status_mutex.synchronize { @status[component.to_sym] = :skipped }
-        Legion::Logging.debug "[Readiness] #{component} skipped (optional)" if defined?(Legion::Logging)
+        Legion::Logging.debug "[Readiness] #{component} skipped (optional)"
       end
 
       def ready?(component = nil)
         if component
           result = @status_mutex.synchronize { [true, :skipped].include?(@status[component.to_sym]) }
-          Legion::Logging.warn "[Readiness] #{component} is not ready" if !result && defined?(Legion::Logging)
+          Legion::Logging.warn "[Readiness] #{component} is not ready" unless result
           return result
         end
 
         not_ready = @status_mutex.synchronize do
           COMPONENTS.reject { |c| [true, :skipped].include?(@status[c]) }
         end
-        not_ready.each { |c| Legion::Logging.warn "[Readiness] #{c} is not ready" } if !not_ready.empty? && defined?(Legion::Logging)
+        not_ready.each { |c| Legion::Logging.warn "[Readiness] #{c} is not ready" } unless not_ready.empty?
         not_ready.empty?
       end
 

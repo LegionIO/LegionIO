@@ -104,20 +104,16 @@ module Legion
         end
 
         def load_global_auto_approve
-          return [] unless defined?(Legion::Settings)
-
           Legion::Settings.dig(:permissions, :auto_approve) || []
         rescue StandardError => e
-          Legion::Logging.debug "Permissions#load_global_auto_approve failed: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.debug "Permissions#load_global_auto_approve failed: #{e.message}"
           []
         end
 
         def load_lex_auto_approve(lex_name)
-          return [] unless defined?(Legion::Settings)
-
           Legion::Settings.dig(lex_name.tr('-', '_').to_sym, :permissions, :auto_approve) || []
         rescue StandardError => e
-          Legion::Logging.debug "Permissions#load_lex_auto_approve failed for #{lex_name}: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.debug "Permissions#load_lex_auto_approve failed for #{lex_name}: #{e.message}"
           []
         end
 
@@ -135,7 +131,7 @@ module Legion
                          approved: approved, created_at: Time.now, updated_at: Time.now)
           end
         rescue StandardError => e
-          Legion::Logging.warn "Permissions#persist_approval failed for #{lex_name} #{path}: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.warn "Permissions#persist_approval failed for #{lex_name} #{path}: #{e.message}"
           nil
         end
       end

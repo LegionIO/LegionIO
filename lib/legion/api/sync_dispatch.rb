@@ -27,7 +27,7 @@ module Legion
 
         perform_dispatch(exchange_name, routing_key, payload, envelope, timeout)
       rescue StandardError => e
-        Legion::Logging.error "[SyncDispatch] #{e.class}: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.error "[SyncDispatch] #{e.class}: #{e.message}"
         envelope.merge(
           status: 'failed',
           error:  { code: 500, message: e.message }
@@ -56,7 +56,7 @@ module Legion
           begin
             reply_queue&.delete
           rescue StandardError => e
-            Legion::Logging.warn "[SyncDispatch] reply queue cleanup failed: #{e.class}: #{e.message}" if defined?(Legion::Logging)
+            Legion::Logging.warn "[SyncDispatch] reply queue cleanup failed: #{e.class}: #{e.message}"
             raise unless original_error
           end
         end

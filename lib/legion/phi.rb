@@ -109,7 +109,7 @@ module Legion
 
       configured.map { |p| Regexp.new(p, Regexp::IGNORECASE) }
     rescue StandardError => e
-      Legion::Logging.warn "Phi#phi_patterns failed to compile configured patterns: #{e.message}" if defined?(Legion::Logging)
+      Legion::Logging.warn "Phi#phi_patterns failed to compile configured patterns: #{e.message}"
       compiled_defaults
     end
 
@@ -118,11 +118,9 @@ module Legion
     end
 
     def settings_patterns
-      return nil unless defined?(Legion::Settings)
-
       Legion::Settings.dig(:phi, :field_patterns)
     rescue StandardError => e
-      Legion::Logging.debug "Phi#settings_patterns failed: #{e.message}" if defined?(Legion::Logging)
+      Legion::Logging.debug "Phi#settings_patterns failed: #{e.message}"
       nil
     end
 

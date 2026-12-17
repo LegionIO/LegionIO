@@ -127,7 +127,7 @@ module Legion
           end
 
           def log_debug(msg)
-            Legion::Logging.debug("ContextManager: #{msg}") if defined?(Legion::Logging)
+            Legion::Logging.debug("ContextManager: #{msg}")
           end
         end
       end

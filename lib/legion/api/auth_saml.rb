@@ -24,15 +24,13 @@ module Legion
         end
 
         def self.resolve_saml_config
-          return {} unless defined?(Legion::Settings)
-
           auth = Legion::Settings[:auth]
           saml = auth.is_a?(Hash) ? auth[:saml] : nil
           return saml if saml.is_a?(Hash)
 
           {}
         rescue StandardError => e
-          Legion::Logging.debug "AuthSaml#resolve_saml_config failed: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.debug "AuthSaml#resolve_saml_config failed: #{e.message}"
           {}
         end
 
@@ -164,7 +162,7 @@ module Legion
               v = attrs.multi(n)
               return Array(v) if v
             rescue StandardError => e
-              Legion::Logging.debug "AuthSaml#multi_attr failed for attr=#{n}: #{e.message}" if defined?(Legion::Logging)
+              Legion::Logging.debug "AuthSaml#multi_attr failed for attr=#{n}: #{e.message}"
               nil
             end
             []
@@ -173,7 +171,7 @@ module Legion
           def safe_attr(attrs, name)
             attrs[name]
           rescue StandardError => e
-            Legion::Logging.debug "AuthSaml#safe_attr failed for name=#{name}: #{e.message}" if defined?(Legion::Logging)
+            Legion::Logging.debug "AuthSaml#safe_attr failed for name=#{name}: #{e.message}"
             nil
           end
 

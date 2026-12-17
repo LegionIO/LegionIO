@@ -4,7 +4,7 @@ module Legion
   module Runner
     module Status
       def self.update(task_id:, status: 'task.completed', **)
-        Legion::Logging.debug "[Status] transition task_id=#{task_id} -> #{status}" if defined?(Legion::Logging)
+        Legion::Logging.debug "[Status] transition task_id=#{task_id} -> #{status}"
         return if status.nil?
 
         if Legion::Settings[:data][:connected]
@@ -38,7 +38,7 @@ module Legion
       end
 
       def self.generate_task_id(runner_class:, function:, status: 'task.queued', **opts)
-        Legion::Logging.debug "[Status] generate_task_id: #{runner_class}##{function} status=#{status}" if defined?(Legion::Logging)
+        Legion::Logging.debug "[Status] generate_task_id: #{runner_class}##{function} status=#{status}"
         return nil unless Legion::Settings[:data][:connected]
 
         runner = Legion::Data::Model::Runner.where(namespace: runner_class.to_s).first

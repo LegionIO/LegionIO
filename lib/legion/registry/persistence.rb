@@ -10,7 +10,7 @@ module Legion
 
           Legion::Data.connection.table_exists?(:extensions_registry)
         rescue StandardError => e
-          Legion::Logging.debug "Registry::Persistence#data_available? check failed: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.debug "Registry::Persistence#data_available? check failed: #{e.message}"
           false
         end
 
@@ -48,7 +48,7 @@ module Legion
 
           true
         rescue StandardError => e
-          Legion::Logging.warn("Registry::Persistence failed to persist #{entry.name}: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.warn("Registry::Persistence failed to persist #{entry.name}: #{e.message}")
           false
         end
 

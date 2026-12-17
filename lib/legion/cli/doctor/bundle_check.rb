@@ -28,7 +28,7 @@ module Legion
             )
           end
         rescue Errno::ENOENT => e
-          Legion::Logging.warn("BundleCheck#run bundler not found: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.warn("BundleCheck#run bundler not found: #{e.message}")
           Result.new(
             name:         name,
             status:       :fail,

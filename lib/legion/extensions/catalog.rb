@@ -93,9 +93,9 @@ module Legion
               end
             end
           end
-          Legion::Logging.info "Catalog persisted #{pending.size} transitions" if defined?(Legion::Logging)
+          Legion::Logging.info "Catalog persisted #{pending.size} transitions"
         rescue StandardError => e
-          Legion::Logging.warn { "Catalog flush failed: #{e.class}: #{e.message}" } if defined?(Legion::Logging)
+          Legion::Logging.warn { "Catalog flush failed: #{e.class}: #{e.message}" }
         end
 
         private
@@ -119,7 +119,7 @@ module Legion
                                             content_type: 'application/json', persistent: true)
         rescue StandardError => e
           @catalog_exchange = nil
-          Legion::Logging.warn { "Catalog publish failed for #{lex_name}=#{new_state}: #{e.class}: #{e.message}" } if defined?(Legion::Logging)
+          Legion::Logging.warn { "Catalog publish failed for #{lex_name}=#{new_state}: #{e.class}: #{e.message}" }
         end
 
         def catalog_exchange
@@ -160,7 +160,7 @@ module Legion
 
           available
         rescue StandardError => e
-          Legion::Logging.warn { "Catalog table availability check failed: #{e.class}: #{e.message}" } if defined?(Legion::Logging)
+          Legion::Logging.warn { "Catalog table availability check failed: #{e.class}: #{e.message}" }
           false
         end
 
@@ -180,7 +180,7 @@ module Legion
 
           Legion::Data::Local.register_migrations(name: :extension_catalog, path: path)
         rescue StandardError => e
-          Legion::Logging.warn { "Catalog migration registration failed: #{e.class}: #{e.message}" } if defined?(Legion::Logging)
+          Legion::Logging.warn { "Catalog migration registration failed: #{e.class}: #{e.message}" }
         end
 
         def extension_catalog_migrations_path
@@ -191,7 +191,7 @@ module Legion
           return false if @warned_missing_extension_catalog
 
           @warned_missing_extension_catalog = true
-          Legion::Logging.warn('Catalog persist skipped: extension_catalog table is missing in Legion::Data::Local') if defined?(Legion::Logging)
+          Legion::Logging.warn('Catalog persist skipped: extension_catalog table is missing in Legion::Data::Local')
           false
         end
       end

@@ -128,7 +128,7 @@ module Legion
       end
 
       def log_info(msg)
-        Legion::Logging.info("[Audit::Archiver] #{msg}") if defined?(Legion::Logging)
+        Legion::Logging.info("[Audit::Archiver] #{msg}")
       end
     end
   end

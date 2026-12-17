@@ -13,15 +13,13 @@ module Legion
         end
 
         def self.resolve_entra_settings
-          return {} unless defined?(Legion::Settings)
-
           rbac = Legion::Settings[:rbac]
           entra = rbac.is_a?(Hash) ? rbac[:entra] : nil
           return entra if entra.is_a?(Hash)
 
           {}
         rescue StandardError => e
-          Legion::Logging.debug "AuthHuman#resolve_entra_settings failed: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.debug "AuthHuman#resolve_entra_settings failed: #{e.message}"
           {}
         end
 
@@ -39,7 +37,7 @@ module Legion
 
           Legion::JSON.load(response.body)
         rescue StandardError => e
-          Legion::Logging.warn "AuthHuman#exchange_code failed: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.warn "AuthHuman#exchange_code failed: #{e.message}"
           nil
         end
 

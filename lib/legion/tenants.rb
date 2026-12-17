@@ -21,7 +21,7 @@ module Legion
       def find(tenant_id)
         Legion::Data.connection[:tenants].where(tenant_id: tenant_id).first
       rescue StandardError => e
-        Legion::Logging.debug("Tenants#find failed: #{e.message}") if defined?(Legion::Logging)
+        Legion::Logging.debug("Tenants#find failed: #{e.message}")
         nil
       end
 

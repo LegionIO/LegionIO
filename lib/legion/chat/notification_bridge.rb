@@ -71,7 +71,7 @@ module Legion
         custom = begin
           Legion::Settings.dig(:chat, :notifications, :patterns)
         rescue StandardError => e
-          Legion::Logging.debug "NotificationBridge#load_patterns failed to read settings: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.debug "NotificationBridge#load_patterns failed to read settings: #{e.message}"
           nil
         end
         return DEFAULT_PATTERNS unless custom
