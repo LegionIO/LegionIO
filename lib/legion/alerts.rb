@@ -9,7 +9,7 @@ module Legion
         channels: %w[events log], cooldown_seconds: 300 },
       { name: 'extinction_trigger', event_pattern: 'extinction.*', severity: 'critical',
         channels: %w[events log], cooldown_seconds: 0 },
-      { name: 'error_spike', event_pattern: 'runner.failure',
+      { name: 'error_spike', event_pattern: 'task.failed',
         condition: { count_threshold: 10, window_seconds: 60 }, severity: 'warning',
         channels: %w[events log], cooldown_seconds: 300 },
       { name: 'budget_exceeded', event_pattern: 'finops.budget_exceeded', severity: 'warning',
@@ -17,7 +17,7 @@ module Legion
       { name: 'safety_action_burst', event_pattern: 'ingress.received',
         condition: { count_threshold: 100, window_seconds: 60 }, severity: 'warning',
         channels: %w[events log], cooldown_seconds: 300 },
-      { name: 'safety_scope_escalation_spike', event_pattern: 'rbac.deny',
+      { name: 'safety_scope_escalation_spike', event_pattern: 'rbac.denied',
         condition: { count_threshold: 5, window_seconds: 300 }, severity: 'critical',
         channels: %w[events log], cooldown_seconds: 300 },
       { name: 'safety_probe_detected', event_pattern: 'privatecore.probe_detected', severity: 'critical',
@@ -88,7 +88,7 @@ module Legion
         (rule.channels || []).each do |channel|
           case channel.to_sym
           when :events
-            Legion::Events.emit('alert.fired', alert) if defined?(Legion::Events)
+            Legion::Events.emit('alert.fired', **alert.except(:event), trigger_event: event_name) if defined?(Legion::Events)
           when :log
             Legion::Logging.warn "[Alerts] #{rule.name}: #{event_name} (#{rule.severity})" if defined?(Legion::Logging)
           when :webhook
@@ -127,8 +127,8 @@ module Legion
       def register_listener
         return unless defined?(Legion::Events)
 
-        Legion::Events.on('*') do |event_name, **payload|
-          @engine&.evaluate(event_name, payload)
+        Legion::Events.on('*') do |event|
+          @engine&.evaluate(event[:event], event)
         end
       end
     end
