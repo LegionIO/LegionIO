@@ -48,6 +48,23 @@ RSpec.describe Legion::Runner::Status do
         described_class.generate_task_id(runner_class: 'Legion::Extensions::MyRunner', function: 'run')
       end
 
+      it 'coerces Symbol function names to string literals for Sequel lookup and executes task insert' do
+        runner = double('runner', values: { id: 7 })
+        function_record = double('function', values: { id: 11 })
+        runner_relation = double('runner_relation', first: runner)
+        function_relation = double('function_relation', first: function_record)
+        task_model = Legion::Data::Model::Task
+
+        allow(Legion::Data::Model::Runner).to receive(:where).and_return(runner_relation)
+        expect(Legion::Data::Model::Function).to receive(:where)
+          .with(runner_id: 7, name: 'run').and_return(function_relation)
+        expect(task_model).to receive(:insert).with(hash_including(status: 'task.queued', function_id: 11)).and_return(42)
+
+        result = described_class.generate_task_id(runner_class: 'Legion::Extensions::MyRunner', function: :run)
+
+        expect(result).to include(success: true, task_id: 42, function_id: 11)
+      end
+
       it 'returns nil when runner is not found' do
         result = described_class.generate_task_id(runner_class: 'Legion::Extensions::MyRunner', function: 'run')
         expect(result).to be_nil

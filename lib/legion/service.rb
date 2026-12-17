@@ -467,6 +467,9 @@ module Legion
             component_name: route_entry[:runner_name],
             method_name:    route_entry[:function].to_s,
             runner_class:   route_entry[:runner_class],
+            runner_module:  route_entry[:runner_module],
+            extension:      route_entry[:extension],
+            settings_path:  route_entry[:settings_path],
             definition:     route_entry[:definition]
           )
           count += 1

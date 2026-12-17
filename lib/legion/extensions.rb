@@ -679,7 +679,9 @@ module Legion
         1
       end
 
-      def resolve_remote_invocable(extension_name, opts = {})
+      public
+
+      def resolve_remote_invocable(extension_name:, **opts)
         ext_settings = extension_settings_for_actor(extension_name, opts[:settings_path])
         runner_name = opts[:actor_name]&.to_sym
 
@@ -705,6 +707,8 @@ module Legion
         # 5. Default
         true
       end
+
+      private
 
       def dispatch_local_actors(actors)
         require 'legion/dispatch'

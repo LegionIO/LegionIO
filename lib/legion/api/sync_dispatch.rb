@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'English'
 require 'securerandom'
 
 module Legion
@@ -51,7 +52,13 @@ module Legion
             error:  { code: 504, message: "Sync dispatch timed out after #{timeout}s" }
           )
         ensure
-          reply_queue&.delete rescue nil # rubocop:disable Style/RescueModifier
+          original_error = $ERROR_INFO
+          begin
+            reply_queue&.delete
+          rescue StandardError => e
+            Legion::Logging.warn "[SyncDispatch] reply queue cleanup failed: #{e.class}: #{e.message}" if defined?(Legion::Logging)
+            raise unless original_error
+          end
         end
       end
 
