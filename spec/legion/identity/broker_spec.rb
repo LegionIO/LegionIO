@@ -452,6 +452,87 @@ RSpec.describe Legion::Identity::Broker do
         results.each { |r| expect(r).to include('stale').or include('concurrent') }
       end
     end
+
+    context 'single-flight: concurrent calls on an empty cache' do
+      it 'shares one fetch result without polling' do
+        started = Queue.new
+        release = Queue.new
+        fetch_count = Concurrent::AtomicFixnum.new(0)
+        allow(Legion::Identity::Process).to receive(:identity_hash) do
+          fetch_count.increment
+          started << true
+          release.pop
+          { groups: ['concurrent'] }
+        end
+
+        threads = Array.new(5) { Thread.new { described_class.groups } }
+        started.pop
+        release << true
+
+        expect(threads.map(&:value)).to all(eq(['concurrent']))
+        expect(fetch_count.value).to eq(1)
+      end
+    end
+
+    context 'when the single-flight fetch fails' do
+      it 'clears the request state and permits a later retry' do
+        fetch_count = Concurrent::AtomicFixnum.new(0)
+        allow(Legion::Identity::Process).to receive(:identity_hash) do
+          raise 'temporary identity failure' if fetch_count.increment == 1
+
+          { groups: ['recovered'] }
+        end
+
+        expect { described_class.groups }.to raise_error(RuntimeError, 'temporary identity failure')
+        expect(described_class.groups).to eq(['recovered'])
+        expect(fetch_count.value).to eq(2)
+      end
+
+      it 'propagates the fetch failure to both the owner and a concurrent empty-cache waiter' do
+        started = Concurrent::Event.new
+        release = Concurrent::Event.new
+        waiter_joined = Concurrent::Event.new
+        allow(described_class).to receive(:fetch_groups) do
+          started.set
+          release.wait
+          raise IOError, 'identity groups unavailable'
+        end
+        request = proc { expect { described_class.groups }.to raise_error(IOError, 'identity groups unavailable') }
+        threads = [Thread.new(&request)]
+        expect(started.wait(2)).to be true
+
+        mutex = described_class.instance_variable_get(:@groups_mutex)
+        allow(mutex).to receive(:synchronize).and_wrap_original do |method, &block|
+          result = method.call(&block)
+          waiter_joined.set if Thread.current[:group_fetch_waiter]
+          result
+        end
+        threads << Thread.new do
+          Thread.current[:group_fetch_waiter] = true
+          request.call
+        end
+        expect(waiter_joined.wait(2)).to be true
+        release.set
+
+        threads.each { |thread| expect(thread.join(2)).to eq(thread) }
+        expect(described_class).to have_received(:fetch_groups).once
+      ensure
+        release&.set
+        threads&.each do |thread|
+          thread.kill if thread.alive?
+          thread.join(2)
+        end
+      end
+    end
+
+    it 'does not deadlock when the fetch owner recursively accesses groups' do
+      allow(described_class).to receive(:fetch_groups) do
+        expect(described_class.groups).to eq([])
+        ['recursive']
+      end
+
+      expect(described_class.groups).to eq(['recursive'])
+    end
   end
 
   # ---------------------------------------------------------------------------
@@ -591,10 +672,10 @@ RSpec.describe Legion::Identity::Broker do
       expect(described_class.groups).to eq(%w[after])
     end
 
-    it 'resets the in-progress flag to false' do
+    it 'clears the in-flight request state' do
       described_class.reset!
-      flag = described_class.instance_variable_get(:@groups_fetch_in_progress)
-      expect(flag.true?).to be(false)
+
+      expect(described_class.instance_variable_get(:@groups_fetch)).to be_nil
     end
   end
 
