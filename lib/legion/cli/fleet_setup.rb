@@ -113,7 +113,7 @@ module Legion
 
         gems.each do |name|
           formatter.spacer unless options[:json]
-          formatter.output.puts "  Installing #{name}..." unless options[:json]
+          formatter.info("  Installing #{name}...") unless options[:json]
           output, status = Open3.capture2e(gem_bin, 'install', name, '--no-document')
           if status.success?
             installed += 1

@@ -16,6 +16,7 @@
 - Log identity broker shutdown and lease-renewal failures through structured logging instead of swallowing them or writing to process streams
 - Remove the digital-worker consent sync that invoked a nonexistent consent runner; the registry remains the consent-policy owner
 - Preserve literal subprocess arguments for Python discovery, package management, Git directories, and editor launches
+- Fix NoMethodError crash in `legion fleet setup` gem-install progress output (Formatter has no `output` method)
 - Run authored YAML `type: script` commands through /bin/sh for complete glob and multiline semantics, keeping invocation values on stdin
 - Preserve interrupts raised during Chat/Plan formatter initialization instead of routing them into connection and session cleanup that has not started
 - Accumulate per-model usage in daemon chat responses and use the namespaced Legion::LLM::Call::DaemonClient
