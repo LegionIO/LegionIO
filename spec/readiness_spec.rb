@@ -128,6 +128,16 @@ RSpec.describe Legion::Readiness do
       expect(described_class.ready?(:settings)).to eq(false)
       expect(described_class.ready?(:cache)).to eq(false)
     end
+
+    it 'clears the existing status map without replacing its publication' do
+      status = described_class.status
+      described_class.mark_ready(:settings)
+
+      described_class.reset
+
+      expect(described_class.status).to equal(status)
+      expect(described_class.ready?(:settings)).to be false
+    end
   end
 
   describe '.to_h' do
