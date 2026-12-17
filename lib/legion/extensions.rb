@@ -626,7 +626,7 @@ module Legion
           ext_name = actor_hash[:extension_name]
           size = resolve_subscription_worker_count(actor_hash)
 
-          unless resolve_remote_invocable(ext_name, actor_hash)
+          unless resolve_remote_invocable(**actor_hash)
             @local_tasks.push(actor_hash)
             next
           end

@@ -105,4 +105,50 @@ RSpec.describe Legion::Extensions do
       expect(described_class.local_tasks).to be_an(Array)
     end
   end
+
+  describe '.hook_subscription_actors_pooled' do
+    let(:disabled_extension) { Module.new { def self.remote_invocable? = false } }
+    let(:enabled_extension) { Module.new { def self.remote_invocable? = true } }
+
+    def actor_hash(extension:)
+      { extension_name: :test_ext, actor_name: 'test_sub', settings_path: nil,
+        actor_class: Class.new, extension: extension }
+    end
+
+    before do
+      allow(Legion::Settings).to receive(:dig).and_return(nil)
+      Legion::Extensions.instance_variable_set(:@local_tasks, Concurrent::Array.new)
+      Legion::Extensions.instance_variable_set(:@subscription_tasks, Concurrent::Array.new)
+      Legion::Extensions.instance_variable_set(:@running_instances, Concurrent::Array.new)
+    end
+
+    after do
+      pool = Legion::Extensions.instance_variable_get(:@subscription_pool)
+      pool&.shutdown
+      pool&.wait_for_termination(5)
+    end
+
+    it 'routes a non-remotely-invocable actor to local tasks' do
+      hash = actor_hash(extension: disabled_extension)
+
+      expect { described_class.send(:hook_subscription_actors_pooled, [hash]) }.not_to raise_error
+      expect(Legion::Extensions.instance_variable_get(:@local_tasks)).to include(hash)
+      expect(Legion::Extensions.instance_variable_get(:@subscription_tasks)).to be_empty
+    end
+
+    it 'spawns and activates a remotely-invocable actor on the pool' do
+      spawned = []
+      activated = []
+      actor_class = Class.new do
+        define_method(:initialize) { spawned << self }
+        define_method(:activate) { activated << self }
+      end
+      hash = actor_hash(extension: enabled_extension).merge(actor_class: actor_class)
+
+      expect { described_class.send(:hook_subscription_actors_pooled, [hash]) }.not_to raise_error
+      expect(spawned.size).to eq(1)
+      expect(activated).to eq(spawned)
+      expect(Legion::Extensions.instance_variable_get(:@running_instances)).to include(spawned.first)
+    end
+  end
 end
