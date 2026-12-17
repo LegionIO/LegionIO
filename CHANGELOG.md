@@ -1,5 +1,36 @@
 # Legion Changelog
 
+## [1.9.53] - 2026-12-16
+### Fixed
+- Require the configured client_id as the JWT audience for the Entra token exchange, human login callback, and worker token exchange; distinguish unconfigured-audience 500s from invalid-credential 401s
+- Map SAML group claims through the RBAC claims mapper with string-keyed group maps and the configured default role
+- Enforce the shared runner/extension remote-invocation policy for HTTP dispatch, including locally loaded runners; function-level prohibitions remain unconditional
+- Preserve raw runner return values and error details (class, message, backtrace) through runner, ingress, sync dispatch, and API routes; return explicit numeric HTTP statuses for failed, blocked, exceptional, and timed-out tasks
+- Route local runner execution through the same outcome contract without creating task records or publishing subtasks
+- Coerce Symbol function names to strings for Sequel task preflight lookups; log sync-dispatch cleanup failures instead of swallowing them
+- Consume the event names actually emitted (task.completed/task.failed, rbac.denied) in alerts, metrics, and chat notifications; keep the alert.fired envelope name and record its cause as trigger_event
+- Register safety gauges once, refresh them on the gauge cycle, and clear expired or restarted gauges on reset
+- Report LLM provider availability from one inventory snapshot in /api/stats
+- Resolve implicit secret access against the current trusted process identity (verified/authenticated canonical name), keeping Kerberos precedence and shared namespaces
+- Share one in-flight result across concurrent identity group fetches, preserving stale-cache access and propagating fetch failures to all waiters
+- Log identity broker shutdown and lease-renewal failures through structured logging instead of swallowing them or writing to process streams
+- Remove the digital-worker consent sync that invoked a nonexistent consent runner; the registry remains the consent-policy owner
+- Preserve literal subprocess arguments for Python discovery, package management, Git directories, and editor launches
+- Run authored YAML `type: script` commands through /bin/sh for complete glob and multiline semantics, keeping invocation values on stdin
+- Preserve interrupts raised during Chat/Plan formatter initialization instead of routing them into connection and session cleanup that has not started
+- Accumulate per-model usage in daemon chat responses and use the namespaced Legion::LLM::Call::DaemonClient
+- Read the Apollo team-memory response envelope ({success, entries}) instead of a bare entry array
+- Migrate chat status tools to the current legion-llm APIs: Inventory.snapshot/instances/models, Metering::Recorder, Scheduling::Batch, and Quality::ShadowEval; model comparison reads configured pricing from settings
+- Make Readiness status updates atomic under concurrent boot and reload transitions
+
+### Removed
+- Remove the obsolete arbitrage and escalation chat tools whose backing LLM features no longer exist
+
+### Dependencies
+- Require `legion-crypt >= 1.6.2` for audience-enforced JWKS verification
+- Require `legion-llm >= 0.16.41` for the current inventory, metering, scheduling, and daemon-client contracts
+- Require `legion-rbac >= 0.3.5` in the test group for the SAML claims mapper
+
 ## [1.9.52] - 2026-08-07
 ### Fixed
 - `/api/stats` + `legion llm status` now report routing on and read circuit state from Inventory SSOT; removed dead `Discovery::System/Ollama` guards and retargeted CLI discovery at `Inventory::Discovery::System`
