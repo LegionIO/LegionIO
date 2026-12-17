@@ -137,14 +137,15 @@ module Legion
         end
 
         def self.map_roles(groups)
-          if defined?(Legion::Rbac::ClaimsMapper) && Legion::Rbac::ClaimsMapper.respond_to?(:groups_to_roles)
-            cfg          = resolve_saml_config
-            group_map    = cfg[:group_map] || {}
-            default_role = cfg[:default_role] || 'worker'
-            Legion::Rbac::ClaimsMapper.groups_to_roles(groups, group_map: group_map, default_role: default_role)
-          else
-            ['worker']
-          end
+          cfg          = resolve_saml_config
+          default_role = cfg[:default_role] || 'worker'
+          return [default_role] unless defined?(Legion::Rbac::EntraClaimsMapper) &&
+                                       Legion::Rbac::EntraClaimsMapper.respond_to?(:map_claims)
+
+          Legion::Rbac::EntraClaimsMapper.map_claims(
+            { groups: groups },
+            group_map: (cfg[:group_map] || {}).transform_keys(&:to_s), default_role: default_role
+          )[:roles]
         end
 
         class << self
