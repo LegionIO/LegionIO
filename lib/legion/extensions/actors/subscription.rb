@@ -320,12 +320,17 @@ module Legion
           headers[RetryPolicy::RETRY_COUNT_HEADER] = new_count
 
           exchange = @queue.channel.default_exchange
+          # Carry the original AMQP identity over so idempotency, reply routing,
+          # and broker tracking can tie the retry to the original delivery.
           exchange.publish(
             payload,
             routing_key:      @queue.name,
             headers:          headers,
             content_type:     metadata&.content_type,
             content_encoding: metadata&.content_encoding,
+            message_id:       metadata&.message_id,
+            correlation_id:   metadata&.correlation_id,
+            reply_to:         metadata&.reply_to,
             persistent:       true
           )
           true

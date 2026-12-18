@@ -21,6 +21,7 @@
 - Deliver the full message as kwargs to local runner execution, matching main, and stop local execution from writing task state
 - Reference the namespaced Legion::LLM::Call::DaemonClient in the chat CLI
 - Require legion/json and legion/settings on the CLI and standalone Service entry paths, fixing NameErrors in legionio version --json and Kerberos auth
+- Carry the original message_id, correlation_id, and reply_to across subscription retry republish
 - Run authored YAML `type: script` commands through /bin/sh for complete glob and multiline semantics, keeping invocation values on stdin
 - Preserve interrupts raised during Chat/Plan formatter initialization instead of routing them into connection and session cleanup that has not started
 - Accumulate per-model usage in daemon chat responses and use the namespaced Legion::LLM::Call::DaemonClient
