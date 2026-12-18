@@ -17,12 +17,17 @@ module Legion
       def self.update_rmq(task_id:, status: 'task.completed', **)
         return if status.nil?
 
+        # Explicit begin so `retry` re-runs only the publish — a method-level
+        # retry would re-execute `retries = 0` and loop forever (#267).
         retries = 0
-        Legion::Transport::Messages::TaskUpdate.new(task_id: task_id, status: status, **).publish
-      rescue StandardError => e
-        retries += 1
-        Legion::Logging.log_exception(e, level: :fatal, payload_summary: "[Status] update_rmq failed (attempt #{retries}/3)", component_type: :runner)
-        retry if retries < 3
+        begin
+          Legion::Transport::Messages::TaskUpdate.new(task_id: task_id, status: status, **).publish
+        rescue StandardError => e
+          retries += 1
+          Legion::Logging.log_exception(e, level: :fatal, payload_summary: "[Status] update_rmq failed (attempt #{retries}/3)", component_type: :runner)
+          retry if retries < 3
+          raise
+        end
       end
 
       def self.update_db(task_id:, status: 'task.completed', **)

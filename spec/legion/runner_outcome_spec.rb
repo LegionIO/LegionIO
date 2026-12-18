@@ -99,16 +99,18 @@ RSpec.describe Legion::Runner do
     end
   end
 
+  # [canonical status, raw status preserved in the result body, success]
   {
-    blocked_result:  ['task.blocked', false],
-    timeout_result:  ['timeout', false],
-    numeric_failure: [503, false]
+    blocked_result:  ['task.blocked', 'task.blocked', false],
+    timeout_result:  ['task.expired', 'timeout', false],
+    numeric_failure: ['task.failed', 503, false]
   }.each do |function, expected|
     it "preserves the explicit #{function} outcome" do
       result = described_class.run(runner_class: RunnerOutcomeSpec::Runner, function: function,
                                    generate_task: false, check_subtask: false)
 
-      expect(result).to include(success: expected[1], status: expected[0])
+      expect(result).to include(success: expected[2], status: expected[0])
+      expect(result[:result][:status]).to eq(expected[1])
       expect(result[:result]).to include(error: hash_including(:message))
       expect(Legion::Events).to have_received(:emit).with('task.failed', hash_including(status: expected[0]))
     end
