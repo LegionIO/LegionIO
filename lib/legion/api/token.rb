@@ -22,7 +22,7 @@ module Legion
       end
 
       def self.signing_key
-        return Legion::Crypt.cluster_secret if defined?(Legion::Crypt) && Legion::Crypt.respond_to?(:cluster_secret)
+        return Legion::Crypt.cluster_secret if Legion::Crypt.respond_to?(:cluster_secret)
 
         raise 'no signing key available - Legion::Crypt not initialized'
       end

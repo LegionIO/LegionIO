@@ -103,21 +103,21 @@ RSpec.describe Legion::Python do
 
   describe '.find_system_python3' do
     it 'returns the first executable candidate' do
-      allow(described_class).to receive(:`).with('command -v python3 2>/dev/null').and_return('')
+      allow(ENV).to receive(:fetch).with('PATH', '').and_return('')
       allow(File).to receive(:executable?).and_return(false)
       allow(File).to receive(:executable?).with('/opt/homebrew/bin/python3').and_return(true)
       expect(described_class.find_system_python3).to eq('/opt/homebrew/bin/python3')
     end
 
     it 'prefers PATH python over hardcoded candidates' do
-      allow(described_class).to receive(:`).with('command -v python3 2>/dev/null').and_return("/custom/bin/python3\n")
+      allow(ENV).to receive(:fetch).with('PATH', '').and_return('/custom/bin')
       allow(File).to receive(:executable?).and_return(false)
       allow(File).to receive(:executable?).with('/custom/bin/python3').and_return(true)
       expect(described_class.find_system_python3).to eq('/custom/bin/python3')
     end
 
     it 'returns nil when no python3 is found' do
-      allow(described_class).to receive(:`).with('command -v python3 2>/dev/null').and_return('')
+      allow(ENV).to receive(:fetch).with('PATH', '').and_return('')
       allow(File).to receive(:executable?).and_return(false)
       expect(described_class.find_system_python3).to be_nil
     end

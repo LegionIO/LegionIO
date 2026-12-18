@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/runner/outcome'
+
 module Legion
   class API < Sinatra::Base
     module Routes
@@ -38,9 +40,10 @@ module Legion
               source: 'api', check_subtask: body.fetch(:check_subtask, true),
               generate_task: body.fetch(:generate_task, true)
             )
-            Legion::Logging.info "API: created task #{result[:task_id]} via #{runner_class}##{function}"
-            json_response(result, status_code: 201)
-          rescue NameError => e
+            Legion::Logging.info "API: task invocation #{runner_class}##{function} status=#{result[:status]} task_id=#{result[:task_id]}"
+            status_code = Legion::Runner::Outcome.http_status(result: result, success_status: 201)
+            json_response(result, status_code: status_code)
+          rescue Legion::Ingress::InvalidRunnerClass => e
             Legion::Logging.warn "API POST /api/tasks returned 422: #{e.message}"
             json_error('invalid_runner', e.message, status_code: 422)
           rescue StandardError => e

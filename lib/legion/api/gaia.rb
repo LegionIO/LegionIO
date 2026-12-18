@@ -101,7 +101,7 @@ module Legion
 
           Legion::Gaia.channel_registry.adapter_for(:teams)
         rescue StandardError => e
-          Legion::Logging.warn "Gaia#teams_adapter failed: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.warn "Gaia#teams_adapter failed: #{e.message}"
           nil
         end
 

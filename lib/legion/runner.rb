@@ -1,5 +1,8 @@
 # frozen_string_literal: true
 
+require 'English'
+require 'legion/exception'
+require 'legion/runner/outcome'
 require_relative 'runner/log'
 require_relative 'runner/status'
 require_relative 'context'
@@ -8,46 +11,48 @@ require 'legion/transport/messages/check_subtask'
 
 module Legion
   module Runner
-    def self.run(runner_class:, function:, task_id: nil, args: nil, check_subtask: true, generate_task: true, parent_id: nil, master_id: nil, catch_exceptions: false, **opts) # rubocop:disable Layout/LineLength, Metrics/CyclomaticComplexity, Metrics/ParameterLists, Metrics/MethodLength, Metrics/PerceivedComplexity
+    def self.run(runner_class:, function:, task_id: nil, args: nil, check_subtask: true, generate_task: true, parent_id: nil, master_id: nil, catch_exceptions: false, **opts) # rubocop:disable Layout/LineLength, Metrics/ParameterLists
       started_at = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
       lex_tag = derive_lex_tag(runner_class)
       rlog = runner_logger(lex_tag)
-      rlog.info "[Runner] start: #{runner_class}##{function} task_id=#{task_id}"
-      runner_class = Kernel.const_get(runner_class) if runner_class.is_a? String
-
-      if task_id.nil? && generate_task
-        task_gen = Legion::Runner::Status.generate_task_id(
-          function: function,
-          runner_class: runner_class,
-          parent_id: parent_id, master_id: master_id, task_id: task_id, **opts
-        )
-        task_id = task_gen[:task_id] unless task_gen.nil?
-      end
-
-      args = opts if args.nil?
-      args[:task_id] = task_id unless task_id.nil?
-      args[:master_id] = master_id unless master_id.nil?
-      args[:parent_id] = parent_id unless parent_id.nil?
-
-      # result = Fiber.new { Fiber.yield runner_class.send(function, **args) }
-      raise 'No Function defined' if function.nil?
-
+      status = 'task.exception'
       result = nil
-      status = nil
-      Legion::Context.with_task_context(opts.merge(task_id: task_id, function: function, runner_class: runner_class.to_s)) do
-        result = if runner_class.respond_to?(:with_log_context)
-                   runner_class.with_log_context(function) { runner_class.send(function, **args) }
-                 else
-                   runner_class.send(function, **args)
-                 end
+      task_context = opts.merge(task_id: task_id, function: function, runner_class: runner_class)
+      begin
+        rlog.info "[Runner] start: #{runner_class}##{function} task_id=#{task_id}"
+        runner_class = Kernel.const_get(runner_class) if runner_class.is_a? String
+        task_context[:runner_class] = runner_class.to_s
+
+        if task_id.nil? && generate_task
+          task_id = Legion::Runner::Status.generate_task_id(
+            function: function,
+            runner_class: runner_class,
+            parent_id: parent_id, master_id: master_id, task_id: task_id, **opts
+          )&.dig(:task_id)
+          task_context[:task_id] = task_id
+        end
+
+        args = opts if args.nil?
+        args[:task_id] = task_id unless task_id.nil?
+        args[:master_id] = master_id unless master_id.nil?
+        args[:parent_id] = parent_id unless parent_id.nil?
+
+        raise 'No Function defined' if function.nil?
+
+        result = Legion::Context.with_task_context(task_context) do
+          if runner_class.respond_to?(:with_log_context)
+            runner_class.with_log_context(function) { runner_class.send(function, **args) }
+          else
+            runner_class.send(function, **args)
+          end
+        end
+        status = Legion::Runner::Outcome.status(result: result)
       rescue Legion::Exception::HandledTask => e
         rlog.debug "[Runner] HandledTask raised in #{runner_class}##{function}: #{e.message}"
-        status = 'task.exception'
-        result = { error: {} }
+        result = { success: false, status: status, error: { class: e.class.name, message: e.message, backtrace: e.backtrace } }
       rescue StandardError => e
         rlog.error "[Runner] exception in #{runner_class}##{function}: #{e.message}"
-        status = 'task.exception'
-        result = { success: false, status: status, error: { message: e.message, backtrace: e.backtrace } }
+        result = { success: false, status: status, error: { class: e.class.name, message: e.message, backtrace: e.backtrace } }
         if runner_class.respond_to?(:handle_runner_exception)
           begin
             runner_class.handle_runner_exception(e,
@@ -60,45 +65,35 @@ module Legion
                                                  check_subtask: check_subtask)
           rescue Legion::Exception::HandledTask => handled
             rlog.debug "[Runner] HandledTask raised while handling exception in #{runner_class}##{function}: #{handled.message}"
+          rescue StandardError => handler_error
+            rlog.error "[Runner] exception handler failed: #{handler_error.class}: #{handler_error.message}"
           end
         end
-        raise e unless catch_exceptions
-      end
-    ensure
-      status = 'task.completed' if status.nil?
-      duration_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started_at) * 1000).round
-      rlog.info "[Runner] complete: #{runner_class}##{function} status=#{status} duration_ms=#{duration_ms}"
-      Legion::Events.emit("task.#{status == 'task.completed' ? 'completed' : 'failed'}",
-                          task_id: task_id, runner_class: runner_class.to_s, function: function, status: status)
-      Legion::Runner::Status.update(task_id: task_id, status: status) unless task_id.nil?
-      if check_subtask && status == 'task.completed'
-        Legion::Transport::Messages::CheckSubtask.new(runner_class:  runner_class,
-                                                      function:      function,
-                                                      result:        result,
-                                                      original_args: args,
-                                                      task_id:       task_id,
-                                                      master_id:     master_id,
-                                                      **opts).publish
-      end
-      if defined?(Legion::Audit)
+        raise unless catch_exceptions
+      ensure
+        original_error = $ERROR_INFO
         begin
-          error_message = status == 'task.exception' ? result&.dig(:error, :message) : nil
-          Legion::Audit.record(
-            event_type:     'runner_execution',
-            principal_id:   opts[:principal_id] || opts[:worker_id] || 'system',
-            principal_type: opts[:principal_type] || 'system',
-            action:         'execute',
-            resource:       "#{runner_class}/#{function}",
-            source:         opts[:source] || 'unknown',
-            status:         status == 'task.completed' ? 'success' : 'failure',
-            duration_ms:    duration_ms,
-            detail:         { task_id: task_id, error: error_message }
-          )
+          duration_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started_at) * 1000).round
+          rlog.info "[Runner] complete: #{runner_class}##{function} status=#{status} duration_ms=#{duration_ms}"
+          Legion::Events.emit("task.#{status == 'task.completed' ? 'completed' : 'failed'}",
+                              task_id: task_id, runner_class: runner_class.to_s, function: function, status: status)
+          Legion::Runner::Status.update(task_id: task_id, status: status) unless task_id.nil?
+          if check_subtask && status == 'task.completed'
+            Legion::Transport::Messages::CheckSubtask.new(runner_class:  runner_class,
+                                                          function:      function,
+                                                          result:        result,
+                                                          original_args: args,
+                                                          task_id:       task_id,
+                                                          master_id:     master_id,
+                                                          **opts).publish
+          end
+          runner_record_audit(task_context: task_context, status: status, result: result, duration_ms: duration_ms, rlog: rlog) if defined?(Legion::Audit)
         rescue StandardError => e
-          rlog.debug("Audit in runner.run failed: #{e.message}")
+          rlog.error "[Runner] outcome reporting failed: #{e.class}: #{e.message}"
+          raise unless original_error
         end
       end
-      return { success: true, status: status, result: result, task_id: task_id } # rubocop:disable Lint/EnsureReturn
+      { success: status == 'task.completed', status: status, result: result, task_id: task_id }
     end
 
     def self.derive_lex_tag(runner_class)
@@ -116,5 +111,24 @@ module Legion
       @runner_loggers ||= {}
       @runner_loggers[tag] ||= Legion::Logging::Logger.new(lex: tag)
     end
+
+    def self.runner_record_audit(task_context:, status:, result:, duration_ms:, rlog:)
+      error_message = status == 'task.exception' ? result&.dig(:error, :message) : nil
+      Legion::Audit.record(
+        event_type:     'runner_execution',
+        principal_id:   task_context[:principal_id] || task_context[:worker_id] || 'system',
+        principal_type: task_context[:principal_type] || 'system',
+        action:         'execute',
+        resource:       "#{task_context[:runner_class]}/#{task_context[:function]}",
+        source:         task_context[:source] || 'unknown',
+        status:         status == 'task.completed' ? 'success' : 'failure',
+        duration_ms:    duration_ms,
+        detail:         { task_id: task_context[:task_id], error: error_message }
+      )
+    rescue StandardError => e
+      rlog.debug("Audit in runner.run failed: #{e.message}")
+    end
+
+    private_class_method :runner_record_audit
   end
 end

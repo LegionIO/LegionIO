@@ -24,15 +24,13 @@ module Legion
         end
 
         def self.resolve_saml_config
-          return {} unless defined?(Legion::Settings)
-
           auth = Legion::Settings[:auth]
           saml = auth.is_a?(Hash) ? auth[:saml] : nil
           return saml if saml.is_a?(Hash)
 
           {}
         rescue StandardError => e
-          Legion::Logging.debug "AuthSaml#resolve_saml_config failed: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.debug "AuthSaml#resolve_saml_config failed: #{e.message}"
           {}
         end
 
@@ -137,14 +135,15 @@ module Legion
         end
 
         def self.map_roles(groups)
-          if defined?(Legion::Rbac::ClaimsMapper) && Legion::Rbac::ClaimsMapper.respond_to?(:groups_to_roles)
-            cfg          = resolve_saml_config
-            group_map    = cfg[:group_map] || {}
-            default_role = cfg[:default_role] || 'worker'
-            Legion::Rbac::ClaimsMapper.groups_to_roles(groups, group_map: group_map, default_role: default_role)
-          else
-            ['worker']
-          end
+          cfg          = resolve_saml_config
+          default_role = cfg[:default_role] || 'worker'
+          return [default_role] unless defined?(Legion::Rbac::EntraClaimsMapper) &&
+                                       Legion::Rbac::EntraClaimsMapper.respond_to?(:map_claims)
+
+          Legion::Rbac::EntraClaimsMapper.map_claims(
+            { groups: groups },
+            group_map: (cfg[:group_map] || {}).transform_keys(&:to_s), default_role: default_role
+          )[:roles]
         end
 
         class << self
@@ -163,7 +162,7 @@ module Legion
               v = attrs.multi(n)
               return Array(v) if v
             rescue StandardError => e
-              Legion::Logging.debug "AuthSaml#multi_attr failed for attr=#{n}: #{e.message}" if defined?(Legion::Logging)
+              Legion::Logging.debug "AuthSaml#multi_attr failed for attr=#{n}: #{e.message}"
               nil
             end
             []
@@ -172,7 +171,7 @@ module Legion
           def safe_attr(attrs, name)
             attrs[name]
           rescue StandardError => e
-            Legion::Logging.debug "AuthSaml#safe_attr failed for name=#{name}: #{e.message}" if defined?(Legion::Logging)
+            Legion::Logging.debug "AuthSaml#safe_attr failed for name=#{name}: #{e.message}"
             nil
           end
 

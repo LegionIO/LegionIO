@@ -32,7 +32,7 @@ module Legion
           rescue LoadError
             'Trace search unavailable (legion-llm or legion-data not loaded).'
           rescue StandardError => e
-            Legion::Logging.warn("SummarizeTraces#execute failed: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.warn("SummarizeTraces#execute failed: #{e.message}")
             "Error summarizing traces: #{e.message}"
           end
 

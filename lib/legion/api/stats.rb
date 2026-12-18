@@ -139,23 +139,17 @@ module Legion
             info[:default_provider] = s[:default_provider]
             info[:pipeline_enabled] = s[:pipeline_enabled] == true
 
-            if defined?(Legion::LLM::Router) # legit optional-gem guard (standards §6): legion-llm may be absent
+            if defined?(Legion::LLM::Router) && defined?(Legion::LLM::Inventory)
+              snapshot = Legion::LLM::Inventory.snapshot
               info[:routing_enabled] = true
-              info[:provider_health] = Legion::LLM::Inventory.lanes.each_with_object({}) do |lane, h|
-                key = "#{lane[:provider_family]}/#{lane[:instance_id]}"
-                h[key] = { circuit: lane.dig(:health, :circuit_state)&.to_s }
-              rescue StandardError => e
-                handle_exception(e, level: :warn, operation: 'api.stats.provider_health', lane: lane[:id])
-                next # skip the malformed lane, but the failure is logged + published, not swallowed
+              info[:provider_health] = Legion::LLM::Inventory.instances(snapshot: snapshot).each_with_object({}) do |instance, health|
+                key = "#{instance[:provider_family]}/#{instance[:instance_id]}"
+                health[key] = { availability: instance[:availability].to_s }
               end
             else
               info[:routing_enabled] = false
             end
 
-            if defined?(Legion::LLM::ConversationStore)
-              store = Legion::LLM::ConversationStore
-              info[:conversations] = store.respond_to?(:size) ? store.size : nil
-            end
             info
           rescue StandardError => e
             handle_exception(e, level: :warn, operation: 'api.stats.collect_llm')

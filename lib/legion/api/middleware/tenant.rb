@@ -16,7 +16,7 @@ module Legion
 
           tenant_id = extract_tenant(env)
           if tenant_id
-            Legion::Logging.debug "API tenant: resolved tenant_id=#{tenant_id} for #{env['REQUEST_METHOD']} #{env['PATH_INFO']}" if defined?(Legion::Logging)
+            Legion::Logging.debug "API tenant: resolved tenant_id=#{tenant_id} for #{env['REQUEST_METHOD']} #{env['PATH_INFO']}"
             Legion::TenantContext.set(tenant_id)
           end
           @app.call(env)

@@ -30,7 +30,7 @@ module Legion
             dataset = dataset.limit(limit)                   if limit
             dataset.all.map { |w| worker_hash(w.values) }
           rescue StandardError => e
-            Legion::Logging.warn "GraphQL::Workers#resolve_from_data failed: #{e.message}" if defined?(Legion::Logging)
+            Legion::Logging.warn "GraphQL::Workers#resolve_from_data failed: #{e.message}"
             []
           end
 
@@ -56,7 +56,7 @@ module Legion
             worker = Legion::Data::Model::DigitalWorker.first(id: id.to_i)
             worker ? worker_hash(worker.values) : nil
           rescue StandardError => e
-            Legion::Logging.warn "GraphQL::Workers#find_from_data failed for id=#{id}: #{e.message}" if defined?(Legion::Logging)
+            Legion::Logging.warn "GraphQL::Workers#find_from_data failed for id=#{id}: #{e.message}"
             nil
           end
 

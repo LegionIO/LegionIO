@@ -40,7 +40,7 @@ module Legion
               env['legion.owner_msid']  = claims[:sub] || claims[:owner_msid]
               return @app.call(env)
             end
-            Legion::Logging.warn "API auth failure: invalid or expired JWT token for #{env['REQUEST_METHOD']} #{env['PATH_INFO']}" if defined?(Legion::Logging)
+            Legion::Logging.warn "API auth failure: invalid or expired JWT token for #{env['REQUEST_METHOD']} #{env['PATH_INFO']}"
             return unauthorized('invalid or expired token')
           end
 
@@ -55,11 +55,11 @@ module Legion
               env['legion.owner_msid']  = key_meta[:owner_msid]
               return @app.call(env)
             end
-            Legion::Logging.warn "API auth failure: invalid API key for #{env['REQUEST_METHOD']} #{env['PATH_INFO']}" if defined?(Legion::Logging)
+            Legion::Logging.warn "API auth failure: invalid API key for #{env['REQUEST_METHOD']} #{env['PATH_INFO']}"
             return unauthorized('invalid API key')
           end
 
-          Legion::Logging.warn "API auth failure: missing Authorization header for #{env['REQUEST_METHOD']} #{env['PATH_INFO']}" if defined?(Legion::Logging)
+          Legion::Logging.warn "API auth failure: missing Authorization header for #{env['REQUEST_METHOD']} #{env['PATH_INFO']}"
           unauthorized('missing Authorization header')
         end
 
@@ -111,7 +111,7 @@ module Legion
 
           { claims: claims, output_token: auth_result[:output_token] }
         rescue StandardError => e
-          Legion::Logging.warn "Auth#verify_negotiate failed: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.warn "Auth#verify_negotiate failed: #{e.message}"
           nil
         end
 
@@ -121,20 +121,16 @@ module Legion
         end
 
         def kerberos_role_map
-          return {} unless defined?(Legion::Settings)
-
           Legion::Settings.dig(:kerberos, :role_map) || {}
         rescue StandardError => e
-          Legion::Logging.debug "Auth#kerberos_role_map failed: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.debug "Auth#kerberos_role_map failed: #{e.message}"
           {}
         end
 
         def kerberos_fallback
-          return :entra unless defined?(Legion::Settings)
-
           Legion::Settings.dig(:kerberos, :fallback) || :entra
         rescue StandardError => e
-          Legion::Logging.debug "Auth#kerberos_fallback failed: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.debug "Auth#kerberos_fallback failed: #{e.message}"
           :entra
         end
 
@@ -162,12 +158,12 @@ module Legion
 
           Legion::Crypt::JWT.verify(token, verification_key: key)
         rescue Legion::Crypt::JWT::Error => e
-          Legion::Logging.debug "Auth#verify_token failed: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.debug "Auth#verify_token failed: #{e.message}"
           nil
         end
 
         def default_signing_key
-          return Legion::Crypt.cluster_secret if defined?(Legion::Crypt) && Legion::Crypt.respond_to?(:cluster_secret)
+          return Legion::Crypt.cluster_secret if Legion::Crypt.respond_to?(:cluster_secret)
 
           nil
         end
@@ -176,7 +172,7 @@ module Legion
           body = Legion::JSON.dump({ error: { code: 401, message: message }, meta: { timestamp: Time.now.utc.iso8601 } })
           [401, { 'content-type' => 'application/json' }, [body]]
         rescue StandardError => e
-          Legion::Logging.warn "Auth#unauthorized JSON serialization failed: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.warn "Auth#unauthorized JSON serialization failed: #{e.message}"
           [401, { 'content-type' => 'application/json' }, ["{\"error\":{\"code\":401,\"message\":\"#{message}\"}}"]]
         end
       end

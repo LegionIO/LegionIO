@@ -58,7 +58,7 @@ module Legion
       end
 
       def settings_dig(*keys)
-        return nil unless defined?(Legion::Settings) && Legion::Settings.respond_to?(:[])
+        return nil unless Legion::Settings.respond_to?(:[])
 
         result = Legion::Settings
         keys.each do |k|

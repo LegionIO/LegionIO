@@ -25,38 +25,22 @@ module Legion
           end
 
           def self.load_pricing
-            base = cost_tracker_pricing
-            return base unless base.empty?
+            pricing = Legion::Settings.dig(:llm, :pricing)
+            return {} unless pricing.is_a?(Hash)
 
-            default_pricing
-          end
-
-          def self.cost_tracker_pricing
-            return {} unless defined?(Legion::LLM::CostTracker)
-
-            Legion::LLM::CostTracker::DEFAULT_PRICING.transform_values do |v|
-              { input: v[:input], output: v[:output] }
+            pricing.transform_values do |value|
+              { input: value[:input], output: value[:output] }
             end
           rescue StandardError => e
-            Legion::Logging.debug("ModelComparison#cost_tracker_pricing failed: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.debug("ModelComparison#load_pricing failed: #{e.message}")
             {}
-          end
-
-          def self.default_pricing
-            {
-              'claude-sonnet-4-6' => { input: 3.0,  output: 15.0 },
-              'claude-haiku-4-5'  => { input: 0.80, output: 4.0  },
-              'claude-opus-4-6'   => { input: 15.0, output: 75.0 },
-              'gpt-4o'            => { input: 2.50, output: 10.0 },
-              'gpt-4o-mini'       => { input: 0.15, output: 0.60 }
-            }
           end
 
           def self.filter_models(pricing, models_str)
             return pricing if models_str.nil? || models_str.strip.empty?
 
             names = models_str.split(',').map(&:strip).map(&:downcase)
-            pricing.select { |k, _| names.any? { |n| k.downcase.include?(n) } }
+            pricing.select { |k, _| names.any? { |n| k.to_s.downcase.include?(n) } }
           end
 
           def self.format_comparison(selected, tokens)

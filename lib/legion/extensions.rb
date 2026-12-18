@@ -72,7 +72,7 @@ module Legion
         @running_instances&.each do |instance|
           instance.cancel if instance.respond_to?(:cancel)
         rescue StandardError => e
-          Legion::Logging.debug "Extension shutdown cancel failed: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.debug "Extension shutdown cancel failed: #{e.message}"
         end
 
         # Wait for in-flight work to drain, up to deadline
@@ -97,7 +97,7 @@ module Legion
         # Force-close any channels still open after deadline
         elapsed = Time.now - shutdown_start
         if elapsed >= deadline
-          Legion::Logging.warn "Shutdown deadline (#{deadline}s) reached, force-closing remaining actors" if defined?(Legion::Logging)
+          Legion::Logging.warn "Shutdown deadline (#{deadline}s) reached, force-closing remaining actors"
           @running_instances&.each do |inst|
             queue = inst.instance_variable_get(:@queue)
             queue&.channel&.close if queue&.channel.respond_to?(:close) && queue.channel.open?
@@ -105,7 +105,7 @@ module Legion
             timer&.kill if timer.respond_to?(:kill)
             inst.instance_variable_set(:@loop, false) if inst.instance_variable_defined?(:@loop)
           rescue StandardError => e
-            Legion::Logging.debug "Force-close failed: #{e.message}" if defined?(Legion::Logging)
+            Legion::Logging.debug "Force-close failed: #{e.message}"
           end
         end
 
@@ -161,9 +161,9 @@ module Legion
           timer = inst.instance_variable_get(:@timer)
           timer&.shutdown if timer.respond_to?(:shutdown)
         rescue StandardError => e
-          Legion::Logging.error "pause_actors: #{e.class}: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.error "pause_actors: #{e.class}: #{e.message}"
         end
-        Legion::Logging.warn 'All actors paused' if defined?(Legion::Logging)
+        Legion::Logging.warn 'All actors paused'
       end
 
       def load_phase_extensions(phase_num, entries)
@@ -354,7 +354,7 @@ module Legion
             worker.update(updated_at: Time.now) if worker.updated_at
           end
         rescue StandardError => e
-          Legion::Logging.debug "Extensions#load_extension failed to register digital worker for #{ext_name}: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.debug "Extensions#load_extension failed to register digital worker for #{ext_name}: #{e.message}"
           nil
         end
         register_extension_handle(entry[:gem_name], spec: entry[:spec], state: :loaded, loaded_at: Time.now,
@@ -532,7 +532,7 @@ module Legion
 
           autobuild_one_submodule(extension, submod, const_name, has_logger)
         rescue StandardError => e
-          Legion::Logging.warn "autobuild_submodules: failed for #{extension}::#{const_name} — #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.warn "autobuild_submodules: failed for #{extension}::#{const_name} — #{e.message}"
         end
       end
 
@@ -580,7 +580,7 @@ module Legion
         manifest.write_manifest(gem_name: gem_name, gem_version: gem_version,
                                 alias_name: alias_name, commands: commands)
       rescue StandardError => e
-        Legion::Logging.debug "LexCliManifest write failed for #{gem_name}: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.debug "LexCliManifest write failed for #{gem_name}: #{e.message}"
       end
 
       def build_manifest_commands(extension)
@@ -609,7 +609,7 @@ module Legion
 
         raw.split(',').map(&:strip)
       rescue Gem::MissingSpecError => e
-        Legion::Logging.debug "Extensions#read_gemspec_capabilities could not find spec for #{gem_name}: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.debug "Extensions#read_gemspec_capabilities could not find spec for #{gem_name}: #{e.message}"
         []
       end
 
@@ -626,7 +626,7 @@ module Legion
           ext_name = actor_hash[:extension_name]
           size = resolve_subscription_worker_count(actor_hash)
 
-          unless resolve_remote_invocable(ext_name, actor_hash)
+          unless resolve_remote_invocable(**actor_hash)
             @local_tasks.push(actor_hash)
             next
           end
@@ -639,7 +639,7 @@ module Legion
               instance.prepare if instance.respond_to?(:prepare)
               entry[:instance] = instance
             rescue StandardError => e
-              Legion::Logging.error "Subscription prepare failed for #{ext_name}: #{e.message}" if defined?(Legion::Logging)
+              Legion::Logging.error "Subscription prepare failed for #{ext_name}: #{e.message}"
             end
           end
 
@@ -659,7 +659,7 @@ module Legion
             @running_instances << entry[:instance]
           rescue StandardError => e
             ext_name = entry[:actor_hash][:extension_name]
-            Legion::Logging.error "[Subscription] activate failed for #{ext_name}: #{e.message}" if defined?(Legion::Logging)
+            Legion::Logging.error "[Subscription] activate failed for #{ext_name}: #{e.message}"
           end
         end
       end
@@ -679,7 +679,9 @@ module Legion
         1
       end
 
-      def resolve_remote_invocable(extension_name, opts = {})
+      public
+
+      def resolve_remote_invocable(extension_name:, **opts)
         ext_settings = extension_settings_for_actor(extension_name, opts[:settings_path])
         runner_name = opts[:actor_name]&.to_sym
 
@@ -706,6 +708,8 @@ module Legion
         true
       end
 
+      private
+
       def dispatch_local_actors(actors)
         require 'legion/dispatch'
 
@@ -719,7 +723,7 @@ module Legion
             runner_mod = begin
               Kernel.const_get(runner_str)
             rescue NameError
-              Legion::Logging.warn "[LocalDispatch] runner not found for #{ext_name}: #{runner_str}" if defined?(Legion::Logging)
+              Legion::Logging.warn "[LocalDispatch] runner not found for #{ext_name}: #{runner_str}"
               next
             end
           end
@@ -728,7 +732,7 @@ module Legion
           actor_hash[:running_class] = actor_hash[:actor_class]
           @running_instances&.push(actor_hash[:actor_class])
 
-          Legion::Logging.info "[LocalDispatch] registered: #{ext_name}/#{actor_hash[:actor_name]}" if defined?(Legion::Logging)
+          Legion::Logging.info "[LocalDispatch] registered: #{ext_name}/#{actor_hash[:actor_name]}"
         end
       end
 
@@ -744,7 +748,7 @@ module Legion
 
           mod
         rescue StandardError => e
-          Legion::Logging.warn("[Extensions] loaded_extension_modules: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.warn("[Extensions] loaded_extension_modules: #{e.message}")
           nil
         end
       end
@@ -895,7 +899,7 @@ module Legion
         configured_prefixes = begin
           Array(::Legion::Settings.dig(:extensions, :reserved_prefixes))
         rescue StandardError => e
-          Legion::Logging.debug "Extensions#check_reserved_words failed to read reserved_prefixes: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.debug "Extensions#check_reserved_words failed to read reserved_prefixes: #{e.message}"
           []
         end
         reserved_prefixes = configured_prefixes.empty? ? %w[core ai agentic gaia identity] : configured_prefixes
@@ -903,7 +907,7 @@ module Legion
         configured_words = begin
           Array(::Legion::Settings.dig(:extensions, :reserved_words))
         rescue StandardError => e
-          Legion::Logging.debug "Extensions#check_reserved_words failed to read reserved_words: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.debug "Extensions#check_reserved_words failed to read reserved_words: #{e.message}"
           []
         end
         reserved_words = configured_words.empty? ? %w[transport cache crypt data settings json logging llm rbac legion] : configured_words
@@ -1023,7 +1027,7 @@ module Legion
           definitions.each { |d| d[:_runner_module] = generate_yaml_runner(d) }
           definitions
         rescue LoadError => e
-          Legion::Logging.debug "Extensions#load_yaml_agents failed to load agent loader: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.debug "Extensions#load_yaml_agents failed to load agent loader: #{e.message}"
           []
         end
       end
@@ -1103,7 +1107,7 @@ module Legion
         default = File.expand_path('~/.legionio/agents')
         Dir.exist?(default) ? default : nil
       rescue StandardError => e
-        Legion::Logging.debug "Extensions#default_agents_directory failed: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.debug "Extensions#default_agents_directory failed: #{e.message}"
         nil
       end
 
@@ -1131,8 +1135,10 @@ module Legion
             command = func[:command]
             mod.define_method(method_name) do |**kwargs|
               require 'open3'
-              input = defined?(Legion::JSON) ? Legion::JSON.dump(kwargs) : ::JSON.dump(kwargs)
-              stdout, stderr, status = Open3.capture3(command, stdin_data: input)
+              input = Legion::JSON.dump(kwargs)
+              # Authored shell syntax retains shell expansion; invocation values
+              # remain JSON on stdin and are never interpolated into this command.
+              stdout, stderr, status = Open3.capture3('/bin/sh', '-c', command, stdin_data: input)
               { success: status.success?, stdout: stdout, stderr: stderr, exit_code: status.exitstatus }
             end
           when 'http'
@@ -1140,7 +1146,7 @@ module Legion
             mod.define_method(method_name) do |**kwargs|
               require 'net/http'
               uri = URI(url)
-              body = defined?(Legion::JSON) ? Legion::JSON.dump(kwargs) : ::JSON.dump(kwargs)
+              body = Legion::JSON.dump(kwargs)
               response = Net::HTTP.post(uri, body, 'Content-Type' => 'application/json')
               { success: response.is_a?(Net::HTTPSuccess), status: response.code.to_i, body: response.body }
             end

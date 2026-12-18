@@ -49,6 +49,7 @@ group :test do
   gem 'faraday'
   gem 'faraday-net_http'
   gem 'graphql'
+  gem 'legion-rbac', '>= 0.3.5'
   gem 'lex-codegen'
   gem 'lex-eval'
   gem 'rack-test'

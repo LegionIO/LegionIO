@@ -54,7 +54,7 @@ module Legion
 
           File.truncate(path, 0)
         rescue StandardError => e
-          Legion::Logging.warn("Start#clear_log_file failed: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.warn("Start#clear_log_file failed: #{e.message}")
           nil
         end
       end

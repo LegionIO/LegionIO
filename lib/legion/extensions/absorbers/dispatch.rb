@@ -73,8 +73,6 @@ module Legion
         end
 
         def max_depth_setting
-          return 5 unless defined?(Legion::Settings)
-
           Legion::Settings[:absorbers]&.dig(:max_depth) || 5
         end
 

@@ -8,7 +8,7 @@ module Legion
     module Output
       # Use Legion::JSON if available, fall back to stdlib
       def self.encode_json(data)
-        if defined?(Legion::JSON) && Legion::JSON.respond_to?(:dump)
+        if Legion::JSON.respond_to?(:dump)
           Legion::JSON.dump(data)
         else
           JSON.pretty_generate(data)

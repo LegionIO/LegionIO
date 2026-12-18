@@ -126,7 +126,7 @@ module Legion
           parsed   = ::JSON.parse(response.body, symbolize_names: true)
           parsed[:data] || parsed
         rescue StandardError => e
-          Legion::Logging.warn("GaiaCommand#api_get failed: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.warn("GaiaCommand#api_get failed: #{e.message}")
           nil
         end
 
@@ -136,7 +136,7 @@ module Legion
           api_settings = Legion::Settings[:api]
           (api_settings.is_a?(Hash) && api_settings[:port]) || 4567
         rescue StandardError => e
-          Legion::Logging.warn("GaiaCommand#api_port failed: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.warn("GaiaCommand#api_port failed: #{e.message}")
           4567
         end
 

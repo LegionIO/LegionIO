@@ -20,8 +20,6 @@ module Legion
         private
 
         def read_cache_config
-          return [nil, nil, nil] unless defined?(Legion::Settings)
-
           cache = Legion::Settings[:cache]
           return [nil, nil, nil] unless cache.is_a?(Hash)
 
@@ -32,7 +30,7 @@ module Legion
           port = cache_port(backend, cache)
           [backend, host.to_s, port]
         rescue StandardError => e
-          Legion::Logging.warn("CacheCheck#read_cache_config failed: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.warn("CacheCheck#read_cache_config failed: #{e.message}")
           [nil, nil, nil]
         end
 

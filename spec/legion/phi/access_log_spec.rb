@@ -18,18 +18,6 @@ RSpec.describe Legion::Phi::AccessLog do
   # .log_access
   # ---------------------------------------------------------------------------
   describe '.log_access' do
-    context 'when neither Legion::Audit nor Legion::Logging is defined' do
-      before do
-        hide_const('Legion::Audit')
-        hide_const('Legion::Logging')
-      end
-
-      it 'returns true without raising' do
-        expect { described_class.log_access(**valid_params) }.not_to raise_error
-        expect(described_class.log_access(**valid_params)).to be true
-      end
-    end
-
     context 'when Legion::Audit is defined' do
       before do
         stub_const('Legion::Audit', Module.new)

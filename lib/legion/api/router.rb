@@ -48,6 +48,9 @@ module Legion
           component_name: component_name.to_s,
           method_name:    method_name.to_s,
           runner_class:   opts[:runner_class],
+          runner_module:  opts[:runner_module] || opts[:runner_class],
+          extension:      opts[:extension],
+          settings_path:  opts[:settings_path],
           definition:     opts[:definition]
         }
       end

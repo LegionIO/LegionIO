@@ -46,7 +46,7 @@ module Legion
                        false
                      end
       rescue StandardError => e
-        Legion::Logging.warn "Leader#attempt_election failed: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.warn "Leader#attempt_election failed: #{e.message}"
         @is_leader = false
       end
 

@@ -93,11 +93,11 @@ module Legion
             Legion::Readiness.mark_ready(key) if defined?(Legion::Readiness)
             booted << instance
           rescue Timeout::Error => e
-            Legion::Logging.error "Provider :#{key} boot timed out (#{timeout}s)" if defined?(Legion::Logging)
+            Legion::Logging.error "Provider :#{key} boot timed out (#{timeout}s)"
             shutdown!(booted)
             raise Provider::MissingDependencyError, "provider :#{key} timed out during boot: #{e.message}"
           rescue StandardError => e
-            Legion::Logging.error "Provider :#{key} boot failed: #{e.message}" if defined?(Legion::Logging)
+            Legion::Logging.error "Provider :#{key} boot failed: #{e.message}"
             shutdown!(booted)
             raise
           end
@@ -109,7 +109,7 @@ module Legion
             instance.shutdown
             Legion::Readiness.mark_not_ready(instance.name) if defined?(Legion::Readiness)
           rescue StandardError => e
-            Legion::Logging.warn "Provider shutdown error for #{instance.name}: #{e.message}" if defined?(Legion::Logging)
+            Legion::Logging.warn "Provider shutdown error for #{instance.name}: #{e.message}"
           end
         end
 

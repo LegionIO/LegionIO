@@ -2,12 +2,9 @@
 
 require 'securerandom'
 require 'legion/cli/chat_command'
+require 'legion/cli/error'
 
-begin
-  require 'legion/llm/call/daemon_client'
-rescue LoadError
-  # legion-llm not yet loaded; DaemonClient must be defined before DaemonChat#ask is called.
-end
+require 'legion/llm/call/daemon_client'
 
 module Legion
   module CLI
@@ -23,7 +20,23 @@ module Legion
       class DaemonChat
         # Minimal response-like object returned from ask.
         # Responds to the same interface Session#send_message reads.
-        Response = Struct.new(:content, :input_tokens, :output_tokens, :model)
+        Response = Struct.new(:content, :model, :model_usage) do
+          def input_tokens
+            model_usage&.sum { |_model, usage| usage[:input_tokens] } || 0
+          end
+
+          def output_tokens
+            model_usage&.sum { |_model, usage| usage[:output_tokens] } || 0
+          end
+
+          def tokens
+            { input_tokens: input_tokens, output_tokens: output_tokens, by_model: model_usage }
+          end
+
+          def routing
+            { model: model&.id }
+          end
+        end
 
         # Minimal model object responding to .id (used by Session#model_id).
         ModelInfo = Struct.new(:id) do
@@ -96,6 +109,7 @@ module Legion
         # Returns a Response object compatible with Session#send_message.
         def ask(message, &on_chunk)
           @messages << { role: 'user', content: message }
+          model_usage = Hash.new { |usage, model| usage[model] = { input_tokens: 0, output_tokens: 0, requests: 0 } }
 
           loop do
             result = call_daemon_inference
@@ -104,13 +118,17 @@ module Legion
             raise CLI::Error, 'Daemon is unavailable' if result[:status] == :unavailable
 
             data = extract_data(result)
+            usage = model_usage[(data[:model] || @model.id).to_s]
+            usage[:input_tokens] += data[:input_tokens].to_i
+            usage[:output_tokens] += data[:output_tokens].to_i
+            usage[:requests] += 1
 
             if data[:tool_calls]&.any?
               execute_tool_calls(data[:tool_calls], data[:content])
             else
               on_chunk&.call(Response.new(content: data[:content]))
               @messages << { role: 'assistant', content: data[:content] }
-              return build_response(data)
+              return build_response(data, model_usage: model_usage)
             end
           end
         end
@@ -118,7 +136,7 @@ module Legion
         private
 
         def call_daemon_inference
-          Legion::LLM::DaemonClient.inference(
+          Legion::LLM::Call::DaemonClient.inference(
             messages:        build_messages,
             tools:           build_tool_schemas,
             model:           @model.id,
@@ -235,7 +253,7 @@ module Legion
         end
 
         def resolve_identity
-          if defined?(Legion::Crypt) && Legion::Crypt.respond_to?(:kerberos_principal)
+          if Legion::Crypt.respond_to?(:kerberos_principal)
             principal = Legion::Crypt.kerberos_principal
             return principal if principal
           end
@@ -246,12 +264,11 @@ module Legion
           ENV.fetch('USER', 'unknown')
         end
 
-        def build_response(data)
+        def build_response(data, model_usage:)
           Response.new(
-            content:       data[:content],
-            input_tokens:  data[:input_tokens],
-            output_tokens: data[:output_tokens],
-            model:         ModelInfo.new(id: data[:model] || @model.id)
+            content:     data[:content],
+            model:       ModelInfo.new(id: data[:model] || @model.id),
+            model_usage: model_usage
           )
         end
       end

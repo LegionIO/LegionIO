@@ -91,7 +91,7 @@ module Legion
               []
             end
           rescue StandardError => e
-            Legion::Logging.warn "Fleet#fleet_pending_approvals: #{e.message}" if defined?(Legion::Logging)
+            Legion::Logging.warn "Fleet#fleet_pending_approvals: #{e.message}"
             []
           end
 

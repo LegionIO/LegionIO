@@ -2,6 +2,7 @@
 
 require 'timeout'
 require 'legion/logging'
+require 'legion/settings'
 require_relative 'readiness'
 require_relative 'mode'
 require_relative 'process_role'
@@ -16,7 +17,7 @@ module Legion
       private
 
       def resolve_logger_settings
-        raw_logging = (Legion::Settings[:logging] if defined?(Legion::Settings) && Legion::Settings.respond_to?(:[]))
+        raw_logging = (Legion::Settings[:logging] if Legion::Settings.respond_to?(:[]))
         raw_logging.is_a?(Hash) ? raw_logging : Legion::Logging::Settings.default
       end
     end
@@ -189,7 +190,7 @@ module Legion
 
       # Pre-warm MCP server in background; async embedding build
       Thread.new do
-        require 'legion/mcp' if defined?(Legion::Settings) && !defined?(Legion::MCP)
+        require 'legion/mcp' unless defined?(Legion::MCP)
         Legion::MCP.server if defined?(Legion::MCP) && Legion::MCP.respond_to?(:server)
         Legion::MCP::Server.populate_embedding_index if defined?(Legion::MCP::Server) && Legion::MCP::Server.respond_to?(:populate_embedding_index)
       rescue StandardError => e
@@ -212,7 +213,7 @@ module Legion
         log.info 'Starting in lite mode (zero infrastructure)'
         Legion::Settings.set_prop(:dev, true)
         require 'legion/transport/local'
-        require 'legion/crypt/mock_vault' if defined?(Legion::Crypt)
+        require 'legion/crypt/mock_vault'
         return
       end
 
@@ -467,6 +468,9 @@ module Legion
             component_name: route_entry[:runner_name],
             method_name:    route_entry[:function].to_s,
             runner_class:   route_entry[:runner_class],
+            runner_module:  route_entry[:runner_module],
+            extension:      route_entry[:extension],
+            settings_path:  route_entry[:settings_path],
             definition:     route_entry[:definition]
           )
           count += 1
@@ -587,8 +591,7 @@ module Legion
       # Phase 5: Swap from bootstrap RMQ credentials to identity-scoped credentials.
       # Gate on vault_connected? + dynamic_rmq_creds? — NOT on resolved? (fallback identity
       # still needs scoped creds via the mode-based role).
-      if defined?(Legion::Crypt) &&
-         Legion::Crypt.respond_to?(:vault_connected?) && Legion::Crypt.vault_connected? &&
+      if Legion::Crypt.respond_to?(:vault_connected?) && Legion::Crypt.vault_connected? &&
          Legion::Crypt.respond_to?(:dynamic_rmq_creds?) && Legion::Crypt.dynamic_rmq_creds? &&
          Legion::Crypt.respond_to?(:swap_to_identity_creds) &&
          !Legion::Mode.lite?
@@ -870,9 +873,9 @@ module Legion
       # Phase 5: Revoke bootstrap RMQ lease on clean shutdown (defense-in-depth;
       # lease expires naturally if process crashes before identity swap).
       shutdown_component('Crypt bootstrap lease') do
-        Legion::Crypt.revoke_bootstrap_lease if defined?(Legion::Crypt) && Legion::Crypt.respond_to?(:revoke_bootstrap_lease)
+        Legion::Crypt.revoke_bootstrap_lease if Legion::Crypt.respond_to?(:revoke_bootstrap_lease)
       end
-      shutdown_component('Crypt') { Legion::Crypt.shutdown if defined?(Legion::Crypt) }
+      shutdown_component('Crypt') { Legion::Crypt.shutdown }
       Legion::Readiness.mark_not_ready(:crypt)
 
       Legion::Settings[:client][:ready] = false
@@ -912,7 +915,7 @@ module Legion
       shutdown_component('Transport') { Legion::Transport::Connection.shutdown }
       Legion::Readiness.mark_not_ready(:transport)
 
-      shutdown_component('Crypt') { Legion::Crypt.shutdown if defined?(Legion::Crypt) }
+      shutdown_component('Crypt') { Legion::Crypt.shutdown }
       Legion::Readiness.mark_not_ready(:crypt)
 
       Legion::Readiness.wait_until_not_ready(:transport, :data, :cache, :crypt)
@@ -920,8 +923,8 @@ module Legion
       Legion::Settings.load(force: true, config_dirs: Legion::Settings::Loader.default_directories.select { |d| Dir.exist?(d) })
       Legion::Readiness.mark_ready(:settings)
 
-      Legion::Crypt.start if defined?(Legion::Crypt)
-      Legion::Readiness.mark_ready(:crypt) if defined?(Legion::Crypt)
+      Legion::Crypt.start
+      Legion::Readiness.mark_ready(:crypt)
       # Phase 5: fetch bootstrap RMQ creds after Vault reconnects on reload.
       fetch_phase5_bootstrap_creds unless Legion::Mode.lite?
 
@@ -986,7 +989,7 @@ module Legion
 
       register_core_tools
 
-      Legion::Crypt.cs if defined?(Legion::Crypt)
+      Legion::Crypt.cs
       setup_apm if @api_enabled
       setup_api if @api_enabled
       register_extension_routes_with_api_router if @api_enabled
@@ -1097,7 +1100,7 @@ module Legion
         $stdout.puts "[Legion] #{message}"
       end
     rescue StandardError => e
-      handle_exception(e, level: :debug, operation: 'service.log_privacy_mode_status') if defined?(Legion::Logging)
+      handle_exception(e, level: :debug, operation: 'service.log_privacy_mode_status')
       nil
     end
 
@@ -1169,7 +1172,6 @@ module Legion
     # Called after Crypt.start (boot) and after Crypt.start (reload).
     # Service owns the gate so Crypt.fetch_bootstrap_rmq_creds can be unconditional.
     def fetch_phase5_bootstrap_creds
-      return unless defined?(Legion::Crypt)
       return unless Legion::Crypt.respond_to?(:fetch_bootstrap_rmq_creds)
       return unless Legion::Crypt.respond_to?(:vault_connected?) && Legion::Crypt.vault_connected?
       return unless Legion::Crypt.respond_to?(:dynamic_rmq_creds?) && Legion::Crypt.dynamic_rmq_creds?
@@ -1211,14 +1213,14 @@ module Legion
       cli_level = nil if cli_level.respond_to?(:empty?) && cli_level.empty?
       return cli_level if cli_level
 
-      raw_logging = (Legion::Settings[:logging] if defined?(Legion::Settings) && Legion::Settings.respond_to?(:[]))
+      raw_logging = (Legion::Settings[:logging] if Legion::Settings.respond_to?(:[]))
 
       level = raw_logging[:level] if raw_logging.is_a?(Hash)
       level || Legion::Logging::Settings.default[:level] || 'info'
     end
 
     def resolve_logger_settings
-      raw_logging = (Legion::Settings[:logging] if defined?(Legion::Settings) && Legion::Settings.respond_to?(:[]))
+      raw_logging = (Legion::Settings[:logging] if Legion::Settings.respond_to?(:[]))
       raw_logging.is_a?(Hash) ? raw_logging : Legion::Logging::Settings.default
     end
 

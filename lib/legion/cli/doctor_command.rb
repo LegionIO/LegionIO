@@ -75,7 +75,7 @@ module Legion
         begin
           Connection.ensure_settings(resolve_secrets: false)
         rescue StandardError => e
-          Legion::Logging.debug("Doctor#diagnose settings load failed: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.debug("Doctor#diagnose settings load failed: #{e.message}")
         end
         results = run_all_checks
 
@@ -114,7 +114,7 @@ module Legion
           result = check_class.new.run
           inject_weight(result)
         rescue StandardError => e
-          Legion::Logging.error("DoctorCommand#run_all_checks unexpected error in #{check_class}: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.error("DoctorCommand#run_all_checks unexpected error in #{check_class}: #{e.message}")
           Doctor::Result.new(
             name:    check_class.new.name,
             status:  :fail,

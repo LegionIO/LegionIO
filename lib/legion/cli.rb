@@ -1,6 +1,10 @@
 # frozen_string_literal: true
 
 require 'thor'
+# gemspec dependencies are installed, not loaded: the CLI entry must require
+# the core constants the commands reference unconditionally (post-#266).
+require 'legion/json'
+require 'legion/settings'
 require 'legion/version'
 require 'legion/cli/error'
 require 'legion/cli/error_handler'
@@ -94,13 +98,13 @@ module Legion
       def self.start(given_args = ARGV, config = {})
         super(normalize_help_args(given_args), config)
       rescue Legion::CLI::Error => e
-        Legion::Logging.error("CLI::Main.start CLI error: #{e.message}") if defined?(Legion::Logging)
+        Legion::Logging.error("CLI::Main.start CLI error: #{e.message}")
         formatter = Output::Formatter.new(json: given_args.include?('--json'), color: !given_args.include?('--no-color'))
         ErrorHandler.format_error(e, formatter)
         ErrorForwarder.forward_error(e, command: given_args.join(' '))
         exit(1)
       rescue StandardError => e
-        Legion::Logging.error("CLI::Main.start unexpected error: #{e.message}") if defined?(Legion::Logging)
+        Legion::Logging.error("CLI::Main.start unexpected error: #{e.message}")
         wrapped = ErrorHandler.wrap(e)
         formatter = Output::Formatter.new(json: given_args.include?('--json'), color: !given_args.include?('--no-color'))
         ErrorHandler.format_error(wrapped, formatter)
@@ -387,10 +391,10 @@ module Legion
           out.error("Dream cycle failed: #{parsed.dig(:error, :message) || response.code}")
         end
       rescue Net::ReadTimeout => e
-        Legion::Logging.debug("CLI#dream read timeout (expected for background tasks): #{e.message}") if defined?(Legion::Logging)
+        Legion::Logging.debug("CLI#dream read timeout (expected for background tasks): #{e.message}")
         out.success('Dream cycle triggered on daemon (running in background)')
       rescue Errno::ECONNREFUSED => e
-        Legion::Logging.warn("CLI#dream daemon not running: #{e.message}") if defined?(Legion::Logging)
+        Legion::Logging.warn("CLI#dream daemon not running: #{e.message}")
         out.error(format('Daemon not running (connection refused on port %d)', port))
         raise SystemExit, 1
       end
@@ -417,7 +421,7 @@ module Legion
             spec = Gem::Specification.find_by_name(gem_name)
             components[short.to_sym] = spec.version.to_s
           rescue Gem::MissingSpecError => e
-            Legion::Logging.debug("CLI#installed_components gem #{gem_name} not installed: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.debug("CLI#installed_components gem #{gem_name} not installed: #{e.message}")
             components[short.to_sym] = '(not installed)'
           end
           components
@@ -443,7 +447,7 @@ module Legion
           api_settings = Legion::Settings[:api]
           (api_settings.is_a?(Hash) && api_settings[:port]) || 4567
         rescue StandardError => e
-          Legion::Logging.debug("CLI#api_port failed: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.debug("CLI#api_port failed: #{e.message}")
           4567
         end
 

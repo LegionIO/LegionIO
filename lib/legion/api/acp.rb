@@ -8,13 +8,13 @@ module Legion
           name = begin
             Legion::Settings[:client][:name]
           rescue StandardError => e
-            Legion::Logging.debug "Acp#build_agent_card failed to read client name: #{e.message}" if defined?(Legion::Logging)
+            Legion::Logging.debug "Acp#build_agent_card failed to read client name: #{e.message}"
             'legion'
           end
           port = begin
             settings.port || 4567
           rescue StandardError => e
-            Legion::Logging.debug "Acp#build_agent_card failed to read port: #{e.message}" if defined?(Legion::Logging)
+            Legion::Logging.debug "Acp#build_agent_card failed to read port: #{e.message}"
             4567
           end
           {
@@ -37,7 +37,7 @@ module Legion
             []
           end
         rescue StandardError => e
-          Legion::Logging.warn "Acp#discover_capabilities failed: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.warn "Acp#discover_capabilities failed: #{e.message}"
           []
         end
 
@@ -46,7 +46,7 @@ module Legion
 
           Legion::Data::Model::Task[id.to_i]&.values
         rescue StandardError => e
-          Legion::Logging.warn "Acp#find_task failed for id=#{id}: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.warn "Acp#find_task failed for id=#{id}: #{e.message}"
           nil
         end
 

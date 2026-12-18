@@ -26,7 +26,7 @@ module Legion
 
         perform_dispatch(exchange_name, routing_key, payload, envelope, timeout)
       rescue StandardError => e
-        Legion::Logging.error "[SyncDispatch] #{e.class}: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.error "[SyncDispatch] #{e.class}: #{e.message}"
         envelope.merge(
           status: 'failed',
           error:  { code: 500, message: e.message }
@@ -50,8 +50,17 @@ module Legion
             status: 'timeout',
             error:  { code: 504, message: "Sync dispatch timed out after #{timeout}s" }
           )
+        # Cleanup failure must never replace the dispatch result: the reply queue is
+        # exclusive + auto-delete and is torn down with the channel regardless, so a
+        # delete failure on the success path would only mask a valid reply as 500.
+        # An in-flight error from the begin block propagates untouched — the rescue
+        # below only swallows the cleanup failure, not the dispatch failure.
         ensure
-          reply_queue&.delete rescue nil # rubocop:disable Style/RescueModifier
+          begin
+            reply_queue&.delete
+          rescue StandardError => e
+            Legion::Logging.warn "[SyncDispatch] reply queue cleanup failed: #{e.class}: #{e.message}"
+          end
         end
       end
 

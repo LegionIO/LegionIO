@@ -17,7 +17,7 @@ module Legion
         setup_llm_reflection_hook
         Legion::Logging.info '[TaskOutcomeObserver] wired to task.completed and task.failed'
       rescue StandardError => e
-        Legion::Logging.warn "[TaskOutcomeObserver] setup failed: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.warn "[TaskOutcomeObserver] setup failed: #{e.message}"
       end
 
       def enabled?
@@ -43,7 +43,7 @@ module Legion
         record_learning(domain: domain, success: success)
         publish_lesson(runner: runner_class, function: function, success: success)
       rescue StandardError => e
-        Legion::Logging.warn "[TaskOutcomeObserver] handle_outcome error: #{e.class}: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.warn "[TaskOutcomeObserver] handle_outcome error: #{e.class}: #{e.message}"
       end
 
       def derive_domain(runner_class)
@@ -75,7 +75,7 @@ module Legion
 
         client.record_learning_episode(domain_id: domain_id, success: success)
       rescue StandardError => e
-        Legion::Logging.warn "[TaskOutcomeObserver] record_learning failed: #{e.class}: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.warn "[TaskOutcomeObserver] record_learning failed: #{e.class}: #{e.message}"
       end
 
       def publish_lesson(runner:, function:, success:, **_opts)
@@ -92,7 +92,7 @@ module Legion
           is_inference:     false
         )
       rescue StandardError => e
-        Legion::Logging.warn "[TaskOutcomeObserver] publish_lesson failed: #{e.class}: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.warn "[TaskOutcomeObserver] publish_lesson failed: #{e.class}: #{e.message}"
       end
 
       def setup_llm_reflection_hook
@@ -110,7 +110,7 @@ module Legion
         Legion::LLM::Hooks::Reflection.install
         Legion::Logging.info '[TaskOutcomeObserver] LLM reflection hook auto-installed'
       rescue StandardError => e
-        Legion::Logging.warn "[TaskOutcomeObserver] LLM reflection hook install failed: #{e.class}: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.warn "[TaskOutcomeObserver] LLM reflection hook install failed: #{e.class}: #{e.message}"
       end
 
       def meta_learning_client

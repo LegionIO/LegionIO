@@ -61,7 +61,7 @@ module Legion
           formatter = Rouge::Formatters::Terminal256.new(Rouge::Themes::Monokai.new)
           formatter.format(lexer.lex(code))
         rescue LoadError => e
-          Legion::Logging.debug "Notebook::Renderer#highlight rouge not available: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.debug "Notebook::Renderer#highlight rouge not available: #{e.message}"
           code
         end
       end

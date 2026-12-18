@@ -39,7 +39,7 @@ module Legion
             pid = File.read(path).strip.to_i
             !process_running?(pid)
           rescue StandardError => e
-            Legion::Logging.warn("PidCheck#stale_pid_files error checking #{path}: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.warn("PidCheck#stale_pid_files error checking #{path}: #{e.message}")
             false
           end
         end

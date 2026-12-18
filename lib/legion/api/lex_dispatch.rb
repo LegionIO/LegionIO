@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'securerandom'
+require 'legion/runner/outcome'
 
 module Legion
   class API < Sinatra::Base
@@ -89,7 +90,7 @@ module Legion
             body = request.body.read
             body.nil? || body.empty? ? {} : Legion::JSON.load(body)
           rescue StandardError => e
-            Legion::Logging.warn "[LexDispatch] invalid JSON body: #{e.message}" if defined?(Legion::Logging)
+            Legion::Logging.warn "[LexDispatch] invalid JSON body: #{e.message}"
             context.halt 400, Legion::JSON.dump({
                                                   task_id:         nil,
                                                   conversation_id: nil,
@@ -98,22 +99,23 @@ module Legion
                                                 })
           end
 
+          unless remote_invocation_allowed?(entry: entry)
+            context.halt 403, Legion::JSON.dump({
+                                                  task_id:         nil,
+                                                  conversation_id: nil,
+                                                  status:          'failed',
+                                                  error:           { code: 403, message: 'Method not remotely invocable' }
+                                                })
+          end
+
           # Remote dispatch: when the runner class is not loaded locally, forward via AMQP
           unless extension_loaded_locally?(entry)
-            if definition_blocks_remote?(entry)
-              context.halt 403, Legion::JSON.dump({
-                                                    task_id:         nil,
-                                                    conversation_id: nil,
-                                                    status:          'failed',
-                                                    error:           { code: 403, message: 'Method not remotely invocable' }
-                                                  })
-            end
-
             exchange_name = entry[:amqp_prefix].to_s.then { |p| p.empty? ? "lex.#{entry[:lex_name]}" : p }
             routing_key   = "#{exchange_name}.#{entry[:component_type]}.#{entry[:component_name]}.#{entry[:method_name]}"
 
             if request.env['HTTP_X_LEGION_SYNC'] == 'true'
               result = Legion::API::SyncDispatch.dispatch(exchange_name, routing_key, payload, envelope)
+              context.status Legion::Runner::Outcome.http_status(result: result)
               return Legion::JSON.dump(result)
             else
               unless defined?(Legion::Transport) &&
@@ -144,6 +146,7 @@ module Legion
             source:        'lex_dispatch',
             generate_task: true
           )
+          context.status Legion::Runner::Outcome.http_status(result: result)
 
           response_body = envelope.merge(
             status: result[:status],
@@ -204,13 +207,14 @@ module Legion
           false
         end
 
-        # Returns true when the definition-level flag explicitly disables remote dispatch.
-        # Extension-level gate (entry[:lex_name] module) takes precedence over definition flag.
-        def self.definition_blocks_remote?(entry)
-          defn = entry[:definition]
-          return false if defn.nil?
+        # HTTP invocation is remote even when its runner executes in this process.
+        def self.remote_invocation_allowed?(entry:)
+          return false if entry.dig(:definition, :remote_invocable) == false
 
-          defn[:remote_invocable] == false
+          Legion::Extensions.resolve_remote_invocable(
+            extension_name: entry[:lex_name], actor_name: entry[:component_name],
+            runner_class: entry[:runner_module], extension: entry[:extension], settings_path: entry[:settings_path]
+          )
         end
 
         # Publish an async AMQP message for remote dispatch (fire-and-forget).
@@ -224,7 +228,7 @@ module Legion
           message = Legion::JSON.dump(payload.merge(envelope))
           exchange.publish(message, routing_key: routing_key, content_type: 'application/json', persistent: true)
         rescue StandardError => e
-          Legion::Logging.warn "[LexDispatch] async AMQP publish failed: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.warn "[LexDispatch] async AMQP publish failed: #{e.message}"
           raise
         end
 
@@ -277,6 +281,7 @@ module Legion
             check_subtask: true,
             generate_task: true
           )
+          context.status Legion::Runner::Outcome.http_status(result: result)
 
           response_body = envelope.merge(
             status: result[:status],
@@ -288,7 +293,7 @@ module Legion
 
         class << self
           private :register_discovery, :register_dispatch, :dispatch_request, :parse_header_integer,
-                  :build_envelope, :extension_loaded_locally?, :definition_blocks_remote?, :dispatch_async_amqp,
+                  :build_envelope, :extension_loaded_locally?, :remote_invocation_allowed?, :dispatch_async_amqp,
                   :hook_base_subclass?, :dispatch_hook
         end
       end

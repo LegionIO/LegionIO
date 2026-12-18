@@ -31,7 +31,7 @@ module Legion
           rescue Errno::ECONNREFUSED
             'Legion daemon not running (cannot reach API).'
           rescue StandardError => e
-            Legion::Logging.warn("GenerateInsights#execute failed: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.warn("GenerateInsights#execute failed: #{e.message}")
             "Error generating insights: #{e.message}"
           end
 
@@ -163,26 +163,22 @@ module Legion
               s = Legion::LLM::Scheduling.status
               result.merge!(s)
             end
-            result[:batch] = Legion::LLM::Batch.status if defined?(Legion::LLM::Batch)
+            result[:batch] = Legion::LLM::Scheduling::Batch.status if defined?(Legion::LLM::Scheduling::Batch)
             result.empty? ? nil : result
           rescue StandardError => e
-            Legion::Logging.debug("GenerateInsights#scheduling_status failed: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.debug("GenerateInsights#scheduling_status failed: #{e.message}")
             nil
           end
 
           def self.llm_status
             result = {}
-            if defined?(Legion::LLM::EscalationTracker)
-              s = Legion::LLM::EscalationTracker.summary
-              result[:escalations] = s[:total_escalations]
-            end
-            if defined?(Legion::LLM::ShadowEval)
-              s = Legion::LLM::ShadowEval.summary
+            if defined?(Legion::LLM::Quality::ShadowEval)
+              s = Legion::LLM::Quality::ShadowEval.summary
               result[:shadow_evals] = s[:total_evaluations]
             end
             result.empty? ? nil : result
           rescue StandardError => e
-            Legion::Logging.debug("GenerateInsights#llm_status failed: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.debug("GenerateInsights#llm_status failed: #{e.message}")
             nil
           end
 
@@ -250,8 +246,6 @@ module Legion
           end
 
           def self.api_port
-            return DEFAULT_PORT unless defined?(Legion::Settings)
-
             Legion::Settings[:api]&.dig(:port) || DEFAULT_PORT
           rescue StandardError
             DEFAULT_PORT

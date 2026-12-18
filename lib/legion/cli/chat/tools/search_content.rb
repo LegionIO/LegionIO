@@ -36,11 +36,11 @@ module Legion
                     results << "#{relative}:#{i + 1}: #{line.rstrip}"
                   end
                 rescue ArgumentError => e
-                  Legion::Logging.debug("SearchContent#execute encoding error in #{file}: #{e.message}") if defined?(Legion::Logging)
+                  Legion::Logging.debug("SearchContent#execute encoding error in #{file}: #{e.message}")
                   next
                 end
               rescue StandardError => e
-                Legion::Logging.debug("SearchContent#execute skipping #{file}: #{e.message}") if defined?(Legion::Logging)
+                Legion::Logging.debug("SearchContent#execute skipping #{file}: #{e.message}")
                 next
               end
               break if results.length >= 50
@@ -50,10 +50,10 @@ module Legion
 
             "#{results.length} matches:\n#{results.join("\n")}"
           rescue RegexpError => e
-            Legion::Logging.warn("SearchContent#execute invalid regex #{pattern}: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.warn("SearchContent#execute invalid regex #{pattern}: #{e.message}")
             "Error: invalid regex: #{e.message}"
           rescue StandardError => e
-            Legion::Logging.warn("SearchContent#execute failed: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.warn("SearchContent#execute failed: #{e.message}")
             "Error searching: #{e.message}"
           end
         end

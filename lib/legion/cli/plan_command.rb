@@ -21,25 +21,27 @@ module Legion
       desc 'interactive', 'Start plan mode (read-only exploration)'
       def interactive
         out = formatter
-        setup_connection
+        begin
+          setup_connection
 
-        chat_obj = create_plan_chat
-        system_prompt = build_plan_prompt
+          chat_obj = create_plan_chat
+          system_prompt = build_plan_prompt
 
-        require 'legion/cli/chat/session'
-        @session = Chat::Session.new(chat: chat_obj, system_prompt: system_prompt)
+          require 'legion/cli/chat/session'
+          @session = Chat::Session.new(chat: chat_obj, system_prompt: system_prompt)
 
-        out.header("Legion Plan Mode (#{@session.model_id})")
-        puts out.dim('  Read-only exploration. No file writes or shell commands.')
-        puts out.dim('  Type /save to save plan, /quit to exit')
-        puts
+          out.header("Legion Plan Mode (#{@session.model_id})")
+          puts out.dim('  Read-only exploration. No file writes or shell commands.')
+          puts out.dim('  Type /save to save plan, /quit to exit')
+          puts
 
-        plan_repl(out)
-      rescue Interrupt
-        puts
-        puts out.dim('Interrupted.')
-      ensure
-        Connection.shutdown
+          plan_repl(out)
+        rescue Interrupt
+          puts
+          puts out.dim('Interrupted.')
+        ensure
+          Connection.shutdown
+        end
       end
       default_task :interactive
 
@@ -100,7 +102,7 @@ module Legion
           require 'legion/cli/chat/markdown_renderer'
           Chat::MarkdownRenderer.render(text, color: out.color_enabled)
         rescue LoadError => e
-          Legion::Logging.debug("PlanCommand#render_response markdown_renderer not available: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.debug("PlanCommand#render_response markdown_renderer not available: #{e.message}")
           text
         end
 

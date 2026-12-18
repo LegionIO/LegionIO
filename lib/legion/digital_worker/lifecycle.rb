@@ -55,10 +55,10 @@ module Legion
         allowed    = TRANSITIONS.fetch(from_state, [])
 
         unless allowed.include?(to_state)
-          Legion::Logging.warn "[Lifecycle] invalid transition #{from_state} -> #{to_state} for #{worker.worker_id}" if defined?(Legion::Logging)
+          Legion::Logging.warn "[Lifecycle] invalid transition #{from_state} -> #{to_state} for #{worker.worker_id}"
           raise InvalidTransition, "cannot transition from #{from_state} to #{to_state}"
         end
-        Legion::Logging.info "[Lifecycle] transition #{from_state} -> #{to_state} worker=#{worker.worker_id} by=#{by}" if defined?(Legion::Logging)
+        Legion::Logging.info "[Lifecycle] transition #{from_state} -> #{to_state} worker=#{worker.worker_id} by=#{by}"
 
         if defined?(Legion::Extensions::Governance::Runners::Governance)
           review = Legion::Extensions::Governance::Runners::Governance.review_transition(
@@ -103,7 +103,7 @@ module Legion
             Legion::Extensions::Agentic::Self::Identity::Helpers::VaultSecrets
               .delete_client_secret(worker_id: worker.worker_id)
           rescue StandardError => e
-            Legion::Logging.warn("Credential revocation failed for #{worker.worker_id}: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.warn("Credential revocation failed for #{worker.worker_id}: #{e.message}")
           end
         end
 
@@ -116,7 +116,6 @@ module Legion
           retired_by:      %w[retired terminated].include?(to_state) ? by : worker.retired_by,
           retired_reason:  reason || worker.retired_reason
         )
-        sync_consent_tier(worker, new_consent) if new_consent
 
         if defined?(Legion::Events)
           Legion::Events.emit('worker.lifecycle', {
@@ -144,7 +143,7 @@ module Legion
               detail:         { from_state: from_state, to_state: to_state, reason: reason }
             )
           rescue StandardError => e
-            Legion::Logging.debug("Audit in lifecycle.transition! failed: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.debug("Audit in lifecycle.transition! failed: #{e.message}")
           end
         end
 
@@ -170,18 +169,6 @@ module Legion
       def self.consent_tier(state)
         CONSENT_MAPPING.fetch(state, :consult)
       end
-
-      def self.sync_consent_tier(worker, tier)
-        return unless defined?(Legion::Extensions::Consent::Runners::Consent)
-
-        Legion::Extensions::Consent::Runners::Consent.update_tier(
-          worker_id: worker.worker_id,
-          tier:      tier.to_s
-        )
-      rescue StandardError => e
-        Legion::Logging.debug("[Lifecycle] consent sync failed for #{worker.worker_id}: #{e.message}") if defined?(Legion::Logging)
-      end
-      private_class_method :sync_consent_tier
     end
   end
 end

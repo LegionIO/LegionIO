@@ -40,7 +40,7 @@ module Legion
           rescue Errno::ECONNREFUSED
             'Legion daemon not running (cannot reach API).'
           rescue StandardError => e
-            Legion::Logging.warn("TriggerDream#execute failed: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.warn("TriggerDream#execute failed: #{e.message}")
             "Error: #{e.message}"
           end
 
@@ -53,7 +53,11 @@ module Legion
                                      generate_task: false
                                    })
             response = api_post('/api/tasks', body)
-            return "Dream cycle triggered. #{format_task_id(response)}" if response[:data]
+            result = response[:data]
+            if result.is_a?(Hash) && result[:success] == false
+              return "Dream trigger failed: #{result.dig(:error, :message) || result[:status] || 'unknown error'}"
+            end
+            return "Dream cycle triggered. #{format_task_id(response)}" if result
 
             "Dream trigger failed: #{response.dig(:error, :message) || 'unknown error'}"
           end
@@ -107,8 +111,6 @@ module Legion
           end
 
           def self.api_port
-            return DEFAULT_PORT unless defined?(Legion::Settings)
-
             Legion::Settings[:api]&.dig(:port) || DEFAULT_PORT
           rescue StandardError
             DEFAULT_PORT

@@ -435,7 +435,7 @@ module Legion
                                       updated_at: Time.now.utc.strftime('%Y-%m-%dT%H:%M:%SZ')
                                     ))
         rescue Errno::EPERM, Errno::EACCES, Errno::ENOENT => e
-          Legion::Logging.warn("SetupCommand#write_python_marker: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.warn("SetupCommand#write_python_marker: #{e.message}")
         end
 
         # -----------------------------------------------------------------------
@@ -540,7 +540,7 @@ module Legion
           File.write(marker, '') unless File.exist?(marker)
           update_packs_setting(pack_name)
         rescue StandardError => e
-          Legion::Logging.warn("Could not write pack marker: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.warn("Could not write pack marker: #{e.message}")
         end
 
         def update_packs_setting(pack_name)
@@ -559,7 +559,7 @@ module Legion
           data = { 'packs' => [pack_name.to_s] }
           File.write(settings_file, ::JSON.pretty_generate(data))
         rescue StandardError => e
-          Legion::Logging.warn("Could not update packs setting: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.warn("Could not update packs setting: #{e.message}")
         end
 
         def suggest_next_steps(out, pack_name)
@@ -710,7 +710,7 @@ module Legion
 
           ::JSON.parse(File.read(path))
         rescue ::JSON::ParserError => e
-          Legion::Logging.warn("SetupCommand#load_json_file invalid JSON in #{path}: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.warn("SetupCommand#load_json_file invalid JSON in #{path}: #{e.message}")
           {}
         end
 
@@ -733,7 +733,7 @@ module Legion
             data = ::JSON.parse(File.read(path))
             data.dig('mcpServers', 'legion') ? true : false
           rescue StandardError => e
-            Legion::Logging.debug("SetupCommand#check_claude_code failed: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.debug("SetupCommand#check_claude_code failed: #{e.message}")
             false
           end
           { name: 'Claude Code', path: path, configured: configured }
@@ -745,7 +745,7 @@ module Legion
             data = ::JSON.parse(File.read(path))
             data.dig('mcpServers', 'legion') ? true : false
           rescue StandardError => e
-            Legion::Logging.debug("SetupCommand#check_cursor failed: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.debug("SetupCommand#check_cursor failed: #{e.message}")
             false
           end
           { name: 'Cursor', path: path, configured: configured }
@@ -757,7 +757,7 @@ module Legion
             data = ::JSON.parse(File.read(path))
             data.dig('servers', 'legion') ? true : false
           rescue StandardError => e
-            Legion::Logging.debug("SetupCommand#check_vscode failed: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.debug("SetupCommand#check_vscode failed: #{e.message}")
             false
           end
           { name: 'VS Code', path: path, configured: configured }

@@ -252,7 +252,7 @@ module Legion
           require 'tty-prompt'
           true
         rescue LoadError => e
-          Legion::Logging.debug("DetectCommand#tty_prompt_available? tty-prompt not available: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.debug("DetectCommand#tty_prompt_available? tty-prompt not available: #{e.message}")
           false
         end
 

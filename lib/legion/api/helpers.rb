@@ -97,7 +97,7 @@ module Legion
 
         Legion::JSON.load(body).transform_keys(&:to_sym)
       rescue StandardError => e
-        Legion::Logging.warn "API#parse_request_body failed to parse JSON: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.warn "API#parse_request_body failed to parse JSON: #{e.message}"
         halt 400, json_error('invalid_json', 'request body is not valid JSON', status_code: 400)
       end
 
@@ -161,7 +161,7 @@ module Legion
                    .map { |klass| { name: klass.name } }
                    .sort_by { |h| h[:name].to_s }
       rescue NameError => e
-        Legion::Logging.debug "API#transport_subclasses failed for #{base_class}: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.debug "API#transport_subclasses failed for #{base_class}: #{e.message}"
         []
       end
 

@@ -80,7 +80,7 @@ module Legion
                                 })
           end
         rescue Lifecycle::InvalidTransition => e
-          Legion::Logging.debug("[OrphanDetection] skip #{worker.worker_id}: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.debug("[OrphanDetection] skip #{worker.worker_id}: #{e.message}")
         end
         orphans
       end

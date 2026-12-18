@@ -49,7 +49,7 @@ module Legion
 
           pass_result(venv_summary)
         rescue StandardError => e
-          Legion::Logging.error("PythonEnvCheck#run: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.error("PythonEnvCheck#run: #{e.message}")
           Result.new(
             name:         name,
             status:       :fail,
@@ -81,12 +81,14 @@ module Legion
         def venv_summary
           python_bin = Legion::Python.venv_python
           if File.executable?(python_bin)
-            version = `"#{python_bin}" --version 2>&1`.strip
+            output, = Open3.capture2e(python_bin, '--version')
+            version = output.strip
             "#{version} at #{Legion::Python::VENV_DIR}"
           else
             Legion::Python::VENV_DIR
           end
-        rescue StandardError
+        rescue StandardError => e
+          Legion::Logging.warn("PythonEnvCheck#venv_summary: #{e.message}")
           Legion::Python::VENV_DIR
         end
 

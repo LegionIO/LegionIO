@@ -26,6 +26,16 @@ RSpec.describe Legion::CLI::Chat::Tools::TriggerDream do
         expect(result).to include('runner not found')
       end
 
+      it 'reports the failure reason for a failed task envelope (422/403)' do
+        allow(tool).to receive(:api_post).and_return(
+          { data: { success: false, status: 'task.blocked', error: { code: 403, message: 'not remotely invocable' } } }
+        )
+
+        result = tool.call
+        expect(result).to include('Dream trigger failed')
+        expect(result).to include('not remotely invocable')
+      end
+
       it 'handles connection refused' do
         allow(tool).to receive(:api_post).and_raise(Errno::ECONNREFUSED)
 

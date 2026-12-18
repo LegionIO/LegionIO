@@ -53,7 +53,7 @@ module Legion
             results = ingest_entries(entries, domain)
             format_results(entries, results)
           rescue StandardError => e
-            Legion::Logging.warn("Reflect#execute failed: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.warn("Reflect#execute failed: #{e.message}")
             "Error during reflection: #{e.message}"
           end
 
@@ -138,8 +138,6 @@ module Legion
           end
 
           def self.api_port
-            return DEFAULT_PORT unless defined?(Legion::Settings)
-
             Legion::Settings[:api]&.dig(:port) || DEFAULT_PORT
           rescue StandardError
             DEFAULT_PORT

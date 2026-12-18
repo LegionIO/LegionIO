@@ -13,15 +13,13 @@ module Legion
         end
 
         def self.resolve_entra_settings
-          return {} unless defined?(Legion::Settings)
-
           rbac = Legion::Settings[:rbac]
           entra = rbac.is_a?(Hash) ? rbac[:entra] : nil
           return entra if entra.is_a?(Hash)
 
           {}
         rescue StandardError => e
-          Legion::Logging.debug "AuthHuman#resolve_entra_settings failed: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.debug "AuthHuman#resolve_entra_settings failed: #{e.message}"
           {}
         end
 
@@ -39,14 +37,14 @@ module Legion
 
           Legion::JSON.load(response.body)
         rescue StandardError => e
-          Legion::Logging.warn "AuthHuman#exchange_code failed: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.warn "AuthHuman#exchange_code failed: #{e.message}"
           nil
         end
 
         def self.register_authorize(app)
           app.get '/api/auth/authorize' do
             entra = Routes::AuthHuman.resolve_entra_settings
-            unless entra[:tenant_id] && entra[:client_id]
+            unless entra[:tenant_id] && entra[:client_id].is_a?(String) && !entra[:client_id].strip.empty?
               Legion::Logging.error 'API GET /api/auth/authorize returned 500: Entra OAuth settings are missing'
               halt 500, json_error('entra_not_configured', 'Entra OAuth settings are missing', status_code: 500)
             end
@@ -71,7 +69,8 @@ module Legion
         def self.register_callback(app)
           app.get '/api/auth/callback' do
             entra = Routes::AuthHuman.resolve_entra_settings
-            unless entra[:tenant_id] && entra[:client_id]
+            audience = entra[:client_id]
+            unless entra[:tenant_id] && audience.is_a?(String) && audience.match?(/\S/)
               Legion::Logging.error 'API GET /api/auth/callback returned 500: Entra OAuth settings are missing'
               halt 500, json_error('entra_not_configured', 'Entra OAuth settings are missing', status_code: 500)
             end
@@ -110,7 +109,9 @@ module Legion
             issuer = "https://login.microsoftonline.com/#{entra[:tenant_id]}/v2.0"
 
             begin
-              claims = Legion::Crypt::JWT.verify_with_jwks(id_token, jwks_url: jwks_url, issuers: [issuer])
+              claims = Legion::Crypt::JWT.verify_with_jwks(
+                id_token, jwks_url: jwks_url, issuers: [issuer], audience: audience
+              )
             rescue Legion::Crypt::JWT::Error => e
               Legion::Logging.warn "API GET /api/auth/callback returned 401: #{e.message}"
               halt 401, json_error('invalid_id_token', e.message, status_code: 401)

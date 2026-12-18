@@ -160,7 +160,7 @@ module Legion
           end
 
           def self.api_port
-            (defined?(Legion::Settings) && Legion::Settings[:api] && Legion::Settings[:api][:port]) || 4567
+            (Legion::Settings[:api] && Legion::Settings[:api][:port]) || 4567
           end
 
           def self.truncate(str, max)
