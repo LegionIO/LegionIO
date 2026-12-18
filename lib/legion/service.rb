@@ -2,6 +2,7 @@
 
 require 'timeout'
 require 'legion/logging'
+require 'legion/settings'
 require_relative 'readiness'
 require_relative 'mode'
 require_relative 'process_role'

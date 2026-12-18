@@ -1,6 +1,10 @@
 # frozen_string_literal: true
 
 require 'thor'
+# gemspec dependencies are installed, not loaded: the CLI entry must require
+# the core constants the commands reference unconditionally (post-#266).
+require 'legion/json'
+require 'legion/settings'
 require 'legion/version'
 require 'legion/cli/error'
 require 'legion/cli/error_handler'
