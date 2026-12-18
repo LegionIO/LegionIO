@@ -29,6 +29,19 @@ RSpec.describe Legion::CLI::Chat::Tools::ModelComparison do
       expect(result).not_to include('gpt-4o-mini')
     end
 
+    it 'filters disk-loaded (symbol-keyed) pricing without crashing' do
+      allow(Legion::Settings).to receive(:dig).with(:llm, :pricing).and_return(
+        {
+          'claude-sonnet-4-6': { input: 3.0, output: 15.0 },
+          'gpt-4o-mini':       { input: 0.15, output: 0.60 }
+        }
+      )
+
+      result = tool.call(models: 'claude')
+      expect(result).to include('claude-sonnet-4-6')
+      expect(result).not_to include('gpt-4o-mini')
+    end
+
     it 'returns no matching message for unknown model' do
       result = tool.call(models: 'nonexistent-model-xyz')
       expect(result).to eq('No matching models found.')
