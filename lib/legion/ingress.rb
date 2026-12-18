@@ -95,7 +95,8 @@ module Legion
           rc
         end
 
-        if local_runner?(rc)
+        local_dispatch = local_runner?(rc)
+        if local_dispatch
           Legion::Logging.debug "[Ingress] local execution without task creation: #{rc}.#{fn}"
           check_subtask = false
           generate_task = false
@@ -104,13 +105,27 @@ module Legion
         runner_block = lambda {
           ctx = message.merge(runner_class: rc.to_s, function: fn.to_s)
           Legion::Context.with_task_context(ctx) do
-            Legion::Runner.run(
-              **message,
-              runner_class:  resolved_rc,
-              function:      fn,
-              check_subtask: check_subtask,
-              generate_task: generate_task
-            )
+            if local_dispatch
+              # Local execution delivers the full message as kwargs (main's
+              # contract). The payload's task_id/args keys must not be consumed
+              # by Runner.run's control params, and local execution never
+              # creates or updates task records.
+              Legion::Runner.run(
+                runner_class:  resolved_rc,
+                function:      fn,
+                args:          message,
+                check_subtask: false,
+                generate_task: false
+              )
+            else
+              Legion::Runner.run(
+                **message,
+                runner_class:  resolved_rc,
+                function:      fn,
+                check_subtask: check_subtask,
+                generate_task: generate_task
+              )
+            end
           end
         }
 

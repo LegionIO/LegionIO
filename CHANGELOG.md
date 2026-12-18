@@ -18,6 +18,7 @@
 - Preserve literal subprocess arguments for Python discovery, package management, Git directories, and editor launches
 - Fix NoMethodError crash in `legion fleet setup` gem-install progress output (Formatter has no `output` method)
 - Canonicalize runner outcome statuses to the transport task-status set (timeout to task.expired, short statuses and non-2xx codes to task.failed); status updates no longer hang retrying non-canonical values
+- Deliver the full message as kwargs to local runner execution, matching main, and stop local execution from writing task state
 - Run authored YAML `type: script` commands through /bin/sh for complete glob and multiline semantics, keeping invocation values on stdin
 - Preserve interrupts raised during Chat/Plan formatter initialization instead of routing them into connection and session cleanup that has not started
 - Accumulate per-model usage in daemon chat responses and use the namespaced Legion::LLM::Call::DaemonClient
