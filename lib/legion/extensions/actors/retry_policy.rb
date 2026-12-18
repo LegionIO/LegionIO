@@ -23,7 +23,6 @@ module Legion
         end
 
         def retry_threshold
-          nil
           threshold = Legion::Settings.dig(:fleet, :poison_message_threshold)
           threshold ||= Legion::Settings.dig(:transport, :retry_threshold)
           threshold || DEFAULT_THRESHOLD
