@@ -100,6 +100,10 @@ module Legion
             return "API error: #{data[:error]}" if data[:error]
 
             result = data[:data] || data
+            if result.is_a?(Hash) && result[:success] == false
+              return "Task trigger failed: #{result.dig(:error, :message) || result[:status] || 'unknown error'}"
+            end
+
             "Task triggered successfully.\n  Task ID: #{result[:task_id]}\n  Runner: #{runner_class}\n  Function: #{function}"
           end
 

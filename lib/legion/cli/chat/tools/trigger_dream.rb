@@ -53,7 +53,11 @@ module Legion
                                      generate_task: false
                                    })
             response = api_post('/api/tasks', body)
-            return "Dream cycle triggered. #{format_task_id(response)}" if response[:data]
+            result = response[:data]
+            if result.is_a?(Hash) && result[:success] == false
+              return "Dream trigger failed: #{result.dig(:error, :message) || result[:status] || 'unknown error'}"
+            end
+            return "Dream cycle triggered. #{format_task_id(response)}" if result
 
             "Dream trigger failed: #{response.dig(:error, :message) || 'unknown error'}"
           end
