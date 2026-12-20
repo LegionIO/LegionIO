@@ -1,9 +1,16 @@
 # frozen_string_literal: true
 
+require 'legion/exception'
+require 'legion/logging/helper'
+require 'legion/crypt'
+require 'legion/api/middleware/request_logger'
+
 module Legion
   class API < Sinatra::Base
     module Middleware
       class Auth
+        include Legion::Logging::Helper
+
         SKIP_PATHS       = %w[/api/health /api/ready /api/openapi.json /metrics /api/auth/token /api/auth/worker-token
                               /api/auth/authorize /api/auth/callback /api/auth/negotiate].freeze
         # Match a skip path exactly or as a bounded sub-path (segment boundary),
@@ -14,33 +21,52 @@ module Legion
         NEGOTIATE_PATTERN = /\ANegotiate\s+(.+)\z/i
         API_KEY_HEADER = 'HTTP_X_API_KEY'
 
-        def initialize(app, opts = {})
+        # Rack passes the app and may supply its options as a positional hash.
+        def initialize(app, opts = {}, **overrides)
+          opts = opts.merge(overrides)
           @app        = app
           @enabled    = opts.fetch(:enabled, false)
           @signing_key = opts[:signing_key]
-          @api_keys = opts.fetch(:api_keys, {})
+          @api_keys = opts[:api_keys].is_a?(Hash) ? opts[:api_keys].transform_keys(&:to_s) : {}
         end
 
-        def call(env)
+        def call(env, **)
+          authenticate(env: env)
+        end
+
+        private
+
+        def authenticate(env:)
           return @app.call(env) unless @enabled
           return @app.call(env) if skip_path?(env['PATH_INFO'])
+
+          # The Bot Framework and Legion use the same bearer header. Only
+          # the registered, authenticated GAIA route may verify a bot token.
+          if teams_webhook?(env: env)
+            %w[legion.auth legion.auth_method legion.worker_id legion.owner_msid legion.principal legion.rbac_principal].each do |key|
+              env.delete(key)
+            end
+            return @app.call(env)
+          end
 
           # Try Negotiate/SPNEGO first (Kerberos)
           result = try_negotiate(env)
           return result if result
 
+          path = Legion::API::Middleware::RequestLogger.private_scope(path: env['PATH_INFO']) || env['PATH_INFO']
+
           # Try Bearer JWT first
           token = extract_token(env)
           if token
             claims = verify_token(token)
-            if claims
+            if claims && claims[:purpose] != 'oauth_state'
               env['legion.auth']        = claims
               env['legion.auth_method'] = 'jwt'
               env['legion.worker_id']   = claims[:worker_id]
               env['legion.owner_msid']  = claims[:sub] || claims[:owner_msid]
               return @app.call(env)
             end
-            Legion::Logging.warn "API auth failure: invalid or expired JWT token for #{env['REQUEST_METHOD']} #{env['PATH_INFO']}"
+            log.warn "API auth failure: invalid or expired JWT token for #{env['REQUEST_METHOD']} #{path}"
             return unauthorized('invalid or expired token')
           end
 
@@ -55,15 +81,23 @@ module Legion
               env['legion.owner_msid']  = key_meta[:owner_msid]
               return @app.call(env)
             end
-            Legion::Logging.warn "API auth failure: invalid API key for #{env['REQUEST_METHOD']} #{env['PATH_INFO']}"
+            log.warn "API auth failure: invalid API key for #{env['REQUEST_METHOD']} #{path}"
             return unauthorized('invalid API key')
           end
 
-          Legion::Logging.warn "API auth failure: missing Authorization header for #{env['REQUEST_METHOD']} #{env['PATH_INFO']}"
+          log.warn "API auth failure: missing Authorization header for #{env['REQUEST_METHOD']} #{path}"
           unauthorized('missing Authorization header')
         end
 
-        private
+        def teams_webhook?(env:)
+          return false unless env['REQUEST_METHOD'] == 'POST' && env['PATH_INFO'] == '/api/channels/teams/webhook'
+          return false if extract_token(env).to_s.strip.empty?
+
+          routes = Legion::API.router.library_routes['gaia']
+          return false unless routes&.name == 'Legion::Gaia::Routes' && routes.equal?(Legion::Gaia::Routes)
+
+          Legion::Gaia::Routes.authenticates_teams_webhook? == true
+        end
 
         def try_negotiate(env)
           negotiate_token = extract_negotiate_token(env)
@@ -110,11 +144,17 @@ module Legion
           )
 
           { claims: claims, output_token: auth_result[:output_token] }
+        rescue ArgumentError, IndexError, NameError, TypeError, FrozenError, RangeError, ZeroDivisionError
+          raise
         rescue StandardError => e
-          Legion::Logging.warn "Auth#verify_negotiate failed: #{e.message}"
+          # A provider may reject a negotiation with its own exception type.
+          Legion::Exception::PrivateError.isolate(error: e, message: 'Kerberos verification failed') do |failure|
+            handle_exception(failure, level: :warn, operation: :verify_negotiate, error_class: failure.error_class)
+          end
           nil
         end
 
+        # Kerberos and RBAC are optional integrations installed together.
         def kerberos_available?
           defined?(Legion::Extensions::Kerberos::Client) &&
             defined?(Legion::Rbac::KerberosClaimsMapper)
@@ -139,9 +179,8 @@ module Legion
         end
 
         def verify_api_key(key)
-          return nil unless @api_keys.is_a?(Hash)
-
-          @api_keys[key]
+          metadata = @api_keys[key]
+          metadata if metadata.is_a?(Hash)
         end
 
         def extract_token(env)
@@ -153,18 +192,14 @@ module Legion
         end
 
         def verify_token(token)
-          key = @signing_key || default_signing_key
-          return nil unless key
+          key = @signing_key || Legion::Crypt.cluster_secret
+          return nil if key.nil? || key.to_s.strip.empty?
 
           Legion::Crypt::JWT.verify(token, verification_key: key)
         rescue Legion::Crypt::JWT::Error => e
-          Legion::Logging.debug "Auth#verify_token failed: #{e.message}"
-          nil
-        end
-
-        def default_signing_key
-          return Legion::Crypt.cluster_secret if Legion::Crypt.respond_to?(:cluster_secret)
-
+          Legion::Exception::PrivateError.isolate(error: e, message: 'Invalid or expired token') do |failure|
+            handle_exception(failure, level: :warn, operation: :verify_token, error_class: failure.error_class)
+          end
           nil
         end
 

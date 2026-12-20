@@ -48,6 +48,17 @@ RSpec.describe Legion::TaskOutcomeObserver do
       expect { Legion::Events.emit('task.failed', **payload) }.not_to raise_error
     end
 
+    it 'excludes private goals and checks from generic learning and publication' do
+      task = { task_id: 'a', runner_class: 'Legion::Extensions::Node::Runners::Node', function: 'heartbeat' }
+      expect(described_class).not_to receive(:record_learning)
+      expect(described_class).not_to receive(:publish_lesson)
+      [{ gaia_private: true }, { 'metadata' => { 'access_scope' => 'private' } },
+       { context: { incognito: true } }, { source_channel: 'gaia' }, { 'source_channel' => ' GAIA ' },
+       { metadata: { access_scope: 'Team ' } }, { tags: ['partner:private'] }].each do |private_scope|
+        described_class.send(:handle_outcome, task.merge(private_scope), success: true)
+      end
+    end
+
     it 'ignores internal runner completions without task ids' do
       client = instance_double('meta_client', create_learning_domain: { id: 'dom-123' }, record_learning_episode: true)
       client_class = Class.new

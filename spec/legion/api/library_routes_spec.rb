@@ -1,6 +1,9 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'open3'
+require 'rbconfig'
+require 'tmpdir'
 require 'sinatra/base'
 require 'legion/api'
 
@@ -21,7 +24,37 @@ RSpec.describe Legion::API do
     expect(source).not_to include('register Routes::Apollo')
   end
 
+  it 'loads the standalone API before transport startup without mounting a private GAIA fallback' do
+    source = <<~RUBY
+      require 'legion/api'
+      require 'rack/mock'
+      host = Rack::MockRequest.new(Legion::API)
+      status = host.get('/api/gaia/status')
+      abort unless status.status == 503 && Legion::JSON.load(status.body).dig(:data, :started) == false
+      abort unless host.get('/api/gaia/ticks').status == 404
+    RUBY
+
+    Dir.mktmpdir('legion-api') do |home|
+      env = {
+        'HOME' => home, 'TMPDIR' => home, 'PATH' => "#{File.dirname(RbConfig.ruby)}:/usr/bin:/bin",
+        'BUNDLE_GEMFILE' => Bundler.default_gemfile.to_s, 'BUNDLE_LOCKFILE' => Bundler.default_lockfile.expand_path.to_s,
+        'BUNDLE_FROZEN' => 'true', 'LEGION_DNS_BOOTSTRAP' => 'false', 'LEGION_MODE' => 'lite', 'RACK_ENV' => 'test'
+      }
+      _, _, status = Open3.capture3(env, RbConfig.ruby, '-rbundler/setup', '-e', source, chdir: home, unsetenv_others: true)
+      expect(status).to be_success
+    end
+  end
+
   describe '.mount_library_routes' do
+    it 'uses the loaded GAIA owner routes when GAIA boots before the host API' do
+      gaia_routes = Module.new
+      stub_const('Legion::Gaia::Routes', gaia_routes)
+      allow(api_class).to receive(:register)
+      api_class.mount_library_routes('gaia', Legion::API::Routes::Gaia, 'Legion::Gaia::Routes')
+      expect(api_class.router.library_routes['gaia']).to eq(gaia_routes)
+      expect(api_class).to have_received(:register).with(gaia_routes)
+    end
+
     it 'prefers loaded library route modules and tracks them in discovery' do
       apollo_routes = Module.new
       stub_const('Legion::Apollo::Routes', apollo_routes)

@@ -1,8 +1,13 @@
 # frozen_string_literal: true
 
+require 'legion/exception'
+require 'legion/logging/helper'
+
 module Legion
   class API < Sinatra::Base
     module Helpers
+      include Legion::Logging::Helper
+
       def json_response(data, status_code: 200)
         content_type :json
         status status_code
@@ -91,13 +96,19 @@ module Legion
         halt 503, json_error('trace_search_unavailable', 'TraceSearch requires LLM subsystem', status_code: 503)
       end
 
-      def parse_request_body
+      def parse_request_body(**)
         body = request.body.read
         return {} if body.nil? || body.empty?
 
-        Legion::JSON.load(body).transform_keys(&:to_sym)
-      rescue StandardError => e
-        Legion::Logging.warn "API#parse_request_body failed to parse JSON: #{e.message}"
+        parsed = Legion::JSON.load(body)
+        return parsed if parsed.is_a?(Hash)
+
+        halt 400, json_error('invalid_json', 'request body must be a JSON object', status_code: 400)
+      rescue Legion::JSON::ParseError => e
+        # ParseError may hold the original request in its data and cause.
+        Legion::Exception::PrivateError.isolate(error: e, message: 'Invalid request JSON') do |failure|
+          handle_exception(failure, level: :warn, operation: :parse_request_body, error_class: failure.error_class)
+        end
         halt 400, json_error('invalid_json', 'request body is not valid JSON', status_code: 400)
       end
 
@@ -140,13 +151,14 @@ module Legion
         record
       end
 
-      def redact_hash(hash, sensitive_keys: %i[password secret token key cert private_key api_key])
+      def redact_hash(hash:, sensitive_keys: %i[password secret token key cert private_key api_key], **)
         return hash unless hash.is_a?(Hash)
 
         hash.each_with_object({}) do |(k, v), result|
           key_sym = k.to_sym
-          result[k] = if v.is_a?(Hash)
-                        redact_hash(v, sensitive_keys: sensitive_keys)
+          # API key maps carry credentials in their keys.
+          result[k] = if v.is_a?(Hash) && key_sym != :api_keys
+                        redact_hash(hash: v, sensitive_keys: sensitive_keys)
                       elsif sensitive_keys.any? { |s| key_sym.to_s.include?(s.to_s) }
                         '[REDACTED]'
                       else

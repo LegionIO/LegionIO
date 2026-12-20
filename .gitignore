@@ -8,6 +8,7 @@ Gemfile.lock
 /pkg/
 /spec/reports/
 /tmp/
+/.ci-dependencies/
 /legion/.idea/
 /.idea/
 *.key
@@ -34,3 +35,10 @@ docs/
 config/tls/
 # generated integration specs
 spec/integration/self_generate_spec.rb
+# Keep the local GAIA replays visible with global scripts/ exclusions.
+!/scripts/
+/scripts/*
+!/scripts/gaia_partner_smoke.rb
+!/scripts/gaia_conversation_smoke.rb
+!/scripts/gaia_initiative_smoke.rb
+!/scripts/gaia_rehearsal.rb

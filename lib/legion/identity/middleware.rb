@@ -1,14 +1,20 @@
 # frozen_string_literal: true
 
+require 'legion/logging/helper'
+require 'legion/identity/request'
+
 module Legion
   module Identity
     class Middleware
+      include Legion::Logging::Helper
+
       SKIP_PATHS     = %w[/api/health /api/ready /api/openapi.json /metrics].freeze
       LOOPBACK_BINDS = %w[127.0.0.1 ::1 localhost].freeze
 
-      def initialize(app, require_auth: false)
+      def initialize(app, require_auth: false, bind: nil)
         @app          = app
         @require_auth = require_auth
+        @bind = bind
       end
 
       def call(env)
@@ -87,7 +93,7 @@ module Legion
         groups = Array(claims[:groups])
         roles  = Array(claims[:roles])
 
-        # Enrich with group-derived RBAC roles when legion-rbac is loaded (including audit mode).
+        # The optional legion-rbac plugin supplies group-derived roles, including in audit mode.
         resolved_roles = if defined?(Legion::Rbac::GroupRoleMapper) &&
                             Legion::Rbac.respond_to?(:enabled?) &&
                             Legion::Rbac.enabled?
@@ -97,19 +103,27 @@ module Legion
                            roles
                          end
 
-        Identity::Request.from_auth_context({
-                                              sub:            principal_id,
-                                              name:           display_name,
-                                              kind:           determine_kind(claims, method),
-                                              groups:         groups,
-                                              resolved_roles: resolved_roles,
-                                              source:         method&.to_sym
-                                            })
+        # Auth has already authenticated the request. Retain existing login
+        # namespaces so tenants and Kerberos realms keep separate histories.
+        scope = case method.to_s
+                when 'jwt'
+                  ['jwt', claims[:iss], claims[:tid] || claims[:tenant_id], principal_id]
+                when 'kerberos'
+                  subject, realm = principal_id.to_s.split('@', 2)
+                  ['kerberos', 'kerberos', (realm || claims[:ad_fqdn]).to_s.downcase, subject]
+                end
+
+        Legion::Identity::Request.from_auth_context(
+          sub: principal_id, name: display_name, kind: determine_kind(claims, method),
+          groups: groups, resolved_roles: resolved_roles, source: method&.to_sym, principal_scope: scope
+        )
       end
 
       def determine_kind(claims, method)
-        return :service if claims[:scope] == 'worker' || claims[:worker_id]
-        return :human   if method == 'kerberos' || claims[:scope] == 'human'
+        return :service if claims[:scope] == 'worker' || claims[:worker_id] || method == 'api_key'
+        return :service if claims[:kind] && claims[:kind].to_s != 'human'
+        return :service if claims[:idtyp] == 'app' || claims[:human_verified] == false
+        return :service if claims.values_at(:owner_msid, :act, :actor, :purpose).any?
 
         :human
       end
@@ -119,8 +133,8 @@ module Legion
 
         if @system_principal&.canonical_name != attrs[:canonical_name] ||
            @system_principal&.kind != attrs[:kind] ||
-           @system_principal&.source != Identity::Request::SOURCE_NORMALIZATION.fetch(attrs[:source], attrs[:source])
-          @system_principal = Identity::Request.new(
+           @system_principal&.source != Legion::Identity::Request::SOURCE_NORMALIZATION.fetch(attrs[:source], attrs[:source])
+          @system_principal = Legion::Identity::Request.new(
             principal_id:   "system:#{attrs[:canonical_name]}",
             canonical_name: attrs[:canonical_name],
             kind:           attrs[:kind],
@@ -134,11 +148,15 @@ module Legion
       def system_identity_attributes
         process = defined?(Legion::Identity::Process) ? Legion::Identity::Process : nil
         canonical = process_value(process, :canonical_name)
-        canonical = 'system' if canonical.nil? || canonical.to_s.empty?
+        canonical = 'system' if canonical.to_s.strip.empty?
+        kind = process_value(process, :kind) || :service
+        # Never attribute a shared lite listener's requests to the daemon user.
+        kind = :service if @bind && !LOOPBACK_BINDS.include?(@bind)
+        kind = :service if %w[anonymous system unknown default].include?(canonical.to_s.strip.downcase)
 
         {
           canonical_name: canonical.to_s,
-          kind:           process_value(process, :kind) || :service,
+          kind:           kind,
           source:         process_value(process, :source) || :local
         }
       end

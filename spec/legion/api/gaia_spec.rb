@@ -37,6 +37,24 @@ RSpec.describe 'Gaia API routes' do
     test_app
   end
 
+  it 'leaves authenticated routes to the library when the host loads first' do
+    gaia = Module.new
+    stub_const('Legion::Gaia', gaia)
+    allow(gaia).to receive(:started?).and_return(true)
+    expect(gaia).not_to receive(:tick_history)
+    expect(gaia).not_to receive(:channel_registry)
+    get '/api/gaia/ticks'
+    expect(last_response.status).to eq(404)
+    post '/api/channels/teams/webhook', '{}'
+    expect(last_response.status).to eq(404)
+  end
+
+  it 'cannot shadow a scoped tick handler registered later' do
+    test_app.get('/api/gaia/ticks') { halt 401 }
+    get '/api/gaia/ticks'
+    expect(last_response.status).to eq(401)
+  end
+
   describe 'GET /api/gaia/status' do
     context 'when gaia is not started' do
       it 'returns 503' do

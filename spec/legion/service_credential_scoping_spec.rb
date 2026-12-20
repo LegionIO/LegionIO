@@ -120,6 +120,7 @@ RSpec.describe Legion::Service do
       allow(service_instance).to receive(:setup_cluster)
       allow(service_instance).to receive(:setup_llm)
       allow(service_instance).to receive(:setup_apollo)
+      allow(service_instance).to receive(:prewarm_mcp)
       allow(service_instance).to receive(:setup_gaia)
       allow(service_instance).to receive(:setup_telemetry)
       allow(service_instance).to receive(:setup_audit_archiver)
@@ -198,6 +199,7 @@ RSpec.describe Legion::Service do
       allow(service_instance).to receive(:setup_cluster)
       allow(service_instance).to receive(:setup_llm)
       allow(service_instance).to receive(:setup_apollo)
+      allow(service_instance).to receive(:prewarm_mcp)
       allow(service_instance).to receive(:setup_gaia)
       allow(service_instance).to receive(:setup_telemetry)
       allow(service_instance).to receive(:setup_audit_archiver)
@@ -506,7 +508,7 @@ RSpec.describe Legion::Service do
       allow(service).to receive(:shutdown_api)
       allow(service).to receive(:shutdown_apm)
       # Let shutdown_component yield its block so Legion::Crypt.shutdown is actually called
-      allow(service).to receive(:shutdown_component) { |_name, &blk| blk&.call }
+      allow(service).to receive(:shutdown_component) { |**, &blk| blk.call }
       allow(service).to receive(:teardown_logging_transport)
       allow(service).to receive(:shutdown_mtls_rotation)
       allow(service).to receive(:handle_exception)
@@ -545,13 +547,16 @@ RSpec.describe Legion::Service do
       stub_const('Legion::Cache', cache_mod)
     end
 
-    context 'when Crypt responds to revoke_bootstrap_lease' do
+    context 'when Crypt started' do
       before do
+        service.instance_variable_set(:@crypt_started, true)
         crypt = Module.new do
           def self.revoke_bootstrap_lease = nil
           def self.shutdown = nil
         end
         stub_const('Legion::Crypt', crypt)
+        stub_const('Legion::Crypt::JwksClient', Module.new)
+        allow(Legion::Crypt::JwksClient).to receive(:stop_background_refresh!)
       end
 
       it 'calls revoke_bootstrap_lease before shutting down Crypt' do
@@ -561,13 +566,16 @@ RSpec.describe Legion::Service do
       end
     end
 
-    context 'when Crypt does not respond to revoke_bootstrap_lease' do
+    context 'when the role never started Crypt' do
       before do
         crypt = Module.new { def self.shutdown = nil }
         stub_const('Legion::Crypt', crypt)
+        stub_const('Legion::Crypt::JwksClient', Module.new)
+        allow(Legion::Crypt::JwksClient).to receive(:stop_background_refresh!)
       end
 
-      it 'does not raise' do
+      it 'does not attempt to revoke a lease when no bootstrap was acquired' do
+        expect(Legion::Crypt).not_to receive(:revoke_bootstrap_lease)
         expect { service.shutdown }.not_to raise_error
       end
     end
@@ -597,6 +605,12 @@ RSpec.describe Legion::Service do
       # Stub Legion::Identity::Process to prevent double-leak from prior specs
       identity_process_stub = Module.new { def self.refresh_credentials = nil }
       stub_const('Legion::Identity::Process', identity_process_stub)
+
+      allow(service).to receive(:require).and_call_original
+      allow(service).to receive(:require).with('legion/cache').and_return(true)
+      allow(service).to receive(:require).with('legion/mcp').and_return(true)
+      stub_const('Legion::Transport::Connection', Module.new)
+      allow(Legion::Transport::Connection).to receive(:session_open?).and_return(false)
 
       # Stub Legion::Cache used in reload
       cache_stub = Module.new { def self.setup = nil }

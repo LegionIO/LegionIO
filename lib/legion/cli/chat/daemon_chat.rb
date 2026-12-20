@@ -1,7 +1,11 @@
 # frozen_string_literal: true
 
+require 'legion/exception'
+require 'legion/logging/helper'
+require 'legion/llm/settings'
 require 'securerandom'
 require 'legion/cli/chat_command'
+require 'legion/cli/connection'
 require 'legion/cli/error'
 
 require 'legion/llm/call/daemon_client'
@@ -18,6 +22,8 @@ module Legion
       # machine — the daemon returns tool_call requests and the client
       # executes them and loops.
       class DaemonChat
+        include Legion::Logging::Helper
+
         # Minimal response-like object returned from ask.
         # Responds to the same interface Session#send_message reads.
         Response = Struct.new(:content, :model, :model_usage) do
@@ -49,10 +55,10 @@ module Legion
         # an anonymous Struct class on every build_tool_result_object call.
         ToolResult = Struct.new(:content, :tool_call_id, :id)
 
-        attr_reader :model, :conversation_id, :caller_context
+        attr_reader :model, :conversation_id, :caller_context, :messages
 
-        def initialize(model: nil, provider: nil)
-          @model    = ModelInfo.new(id: model)
+        def initialize(model: nil, provider: nil, **)
+          @model    = Legion::CLI::Chat::DaemonChat::ModelInfo.new(id: model)
           @provider = provider
           @messages = []
           @tools    = []
@@ -60,7 +66,7 @@ module Legion
           @on_tool_call   = nil
           @on_tool_result = nil
           @conversation_id = SecureRandom.uuid
-          @caller_context  = build_caller
+          @caller_context  = { source: 'cli', client: 'legion-chat' }.freeze
         end
 
         # Sets the system prompt. Returns self for chaining.
@@ -77,8 +83,8 @@ module Legion
         end
 
         # Switches the active model. Returns self for chaining.
-        def with_model(model_id)
-          @model = ModelInfo.new(id: model_id)
+        def with_model(model_id:, **)
+          @model = Legion::CLI::Chat::DaemonChat::ModelInfo.new(id: model_id)
           self
         end
 
@@ -94,28 +100,42 @@ module Legion
 
         # Appends a message to the conversation history directly (used by
         # slash commands /fetch, /search, /agent, etc. that inject context).
-        def add_message(role:, content:)
-          @messages << { role: role.to_s, content: content }
+        def add_message(role:, content: nil, **fields)
+          # Only replay message fields. Restored history is never a source of
+          # credentials, author identity or trusted reply correlation.
+          @messages << fields.slice(:tool_calls, :tool_call_id, :name, :model_id).merge(role: role.to_s, content: content)
         end
 
         # Clears all conversation history (used by /clear slash command).
-        def reset_messages!
+        def reset_messages!(**)
           @messages = []
+          @conversation_id = SecureRandom.uuid
+        end
+
+        # RubyLLM-compatible adapters receive plain text, never a claim that
+        # this request came directly from a signed-in human.
+        def ask(message, **, &)
+          send_turn(message: message, &)
         end
 
         # Sends a message through the daemon inference loop.
         # Executes any tool_calls locally and loops until the LLM stops.
         # Yields response-like chunks for streaming display (Phase 1: single chunk).
         # Returns a Response object compatible with Session#send_message.
-        def ask(message, &on_chunk)
+        def send_turn(message:, **, &on_chunk)
+          max_rounds = Legion::Settings[:llm][:tools][:max_rounds]
+          raise ArgumentError, 'llm.tools.max_rounds must be a nonnegative integer' unless max_rounds.is_a?(Integer) && max_rounds >= 0
+
           @messages << { role: 'user', content: message }
           model_usage = Hash.new { |usage, model| usage[model] = { input_tokens: 0, output_tokens: 0, requests: 0 } }
 
-          loop do
+          (max_rounds + 1).times do |round|
             result = call_daemon_inference
 
-            raise CLI::Error, "Daemon inference error: #{result[:error]}" if result[:status] == :error
-            raise CLI::Error, 'Daemon is unavailable' if result[:status] == :unavailable
+            raise Legion::CLI::Error, 'Daemon inference error. Check the route and model permissions.' if result[:status] == :denied
+            raise Legion::CLI::Error, 'Daemon inference error. Request rejected.' if result[:status] == :error
+            raise Legion::CLI::Error, 'Daemon rate limit reached. Retry this turn later.' if result[:status] == :rate_limited
+            raise Legion::CLI::Error, 'Daemon is unavailable' if result[:status] == :unavailable
 
             data = extract_data(result)
             usage = model_usage[(data[:model] || @model.id).to_s]
@@ -124,9 +144,11 @@ module Legion
             usage[:requests] += 1
 
             if data[:tool_calls]&.any?
+              raise Legion::CLI::Error, 'Daemon tool round limit reached' if round >= max_rounds
+
               execute_tool_calls(data[:tool_calls], data[:content])
             else
-              on_chunk&.call(Response.new(content: data[:content]))
+              on_chunk&.call(Legion::CLI::Chat::DaemonChat::Response.new(content: data[:content]))
               @messages << { role: 'assistant', content: data[:content] }
               return build_response(data, model_usage: model_usage)
             end
@@ -191,9 +213,7 @@ module Legion
           @messages << { role: 'assistant', content: assistant_content, tool_calls: tool_calls }
 
           # Normalize all tool calls upfront so threads don't mutate shared state
-          normalized = tool_calls.map do |tc|
-            tc.respond_to?(:transform_keys) ? tc.transform_keys(&:to_sym) : tc
-          end
+          normalized = tool_calls.map { |tool_call| tool_call.transform_keys(&:to_sym) }
 
           # Fire on_tool_call callbacks immediately (serial — fast, just event emission)
           normalized.each do |tc|
@@ -202,7 +222,10 @@ module Legion
 
           # Execute all tools in parallel, preserving original order for message replay
           results = normalized.map do |tc|
-            Thread.new { [tc, run_tool(tc)] }
+            Thread.new do
+              Thread.current.report_on_exception = false
+              [tc, run_tool(tc)]
+            end
           end.map(&:value)
 
           # Collect results serially: fire callbacks and append messages in order
@@ -232,7 +255,7 @@ module Legion
         # tool call by ID (rather than falling back to name-based matching which
         # breaks when multiple tools of the same type run in parallel).
         def build_tool_result_object(text, tool_call_id = nil)
-          ToolResult.new(text.to_s, tool_call_id, tool_call_id)
+          Legion::CLI::Chat::DaemonChat::ToolResult.new(text.to_s, tool_call_id, tool_call_id)
         end
 
         def run_tool(tool_call)
@@ -243,31 +266,19 @@ module Legion
           return "Unknown tool: #{name}" unless tool_class
 
           tool_class.call(**arguments)
-        rescue StandardError => e
-          "Tool error (#{name}): #{e.message}"
-        end
-
-        def build_caller
-          identity = resolve_identity
-          { requested_by: { identity: identity, type: :human, credential: :local } }
-        end
-
-        def resolve_identity
-          if Legion::Crypt.respond_to?(:kerberos_principal)
-            principal = Legion::Crypt.kerberos_principal
-            return principal if principal
+        rescue FrozenError
+          raise
+        rescue Legion::CLI::Error, RuntimeError, SystemCallError, IOError => e
+          Legion::Exception::PrivateError.isolate(error: e, message: 'Local tool failed') do |failure|
+            handle_exception(failure, level: :warn, operation: :chat_tool, error_class: failure.error_class)
           end
-
-          require 'etc'
-          Etc.getlogin || ENV.fetch('USER', 'unknown')
-        rescue StandardError
-          ENV.fetch('USER', 'unknown')
+          'Local tool failed'
         end
 
         def build_response(data, model_usage:)
-          Response.new(
+          Legion::CLI::Chat::DaemonChat::Response.new(
             content:     data[:content],
-            model:       ModelInfo.new(id: data[:model] || @model.id),
+            model:       Legion::CLI::Chat::DaemonChat::ModelInfo.new(id: data[:model] || @model.id),
             model_usage: model_usage
           )
         end

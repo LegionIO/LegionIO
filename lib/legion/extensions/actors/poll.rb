@@ -1,8 +1,9 @@
 # frozen_string_literal: true
 
-require_relative 'base'
-require_relative 'fingerprint'
-require_relative 'dsl'
+require 'legion/extensions/actors/base'
+require 'legion/extensions/actors/fingerprint'
+require 'legion/extensions/actors/dsl'
+require 'legion/extensions/actors/timed'
 require 'time'
 
 module Legion
@@ -12,41 +13,24 @@ module Legion
         extend Legion::Extensions::Actors::Dsl
         include Legion::Extensions::Actors::Base
         include Legion::Extensions::Actors::Fingerprint
+        include Legion::Extensions::Actors::Timed
 
         define_dsl_accessor :time, default: 9
         define_dsl_accessor :timeout, default: 5
         define_dsl_accessor :run_now, default: true
         define_dsl_accessor :int_percentage_normalize, default: 0.00
 
-        def initialize
-          log.debug "Starting timer for #{self.class} with #{{ execution_interval: time, run_now: run_now?,
-check_subtask: check_subtask? }}"
-          @executing = Concurrent::AtomicBoolean.new(false)
-          @timer = Concurrent::TimerTask.new(execution_interval: time, run_now: run_now?) do
-            if @executing.make_true
-              begin
-                skip_or_run { poll_cycle }
-              rescue StandardError => e
-                handle_exception(e, level: :fatal)
-              ensure
-                @executing.make_false
-              end
-            else
-              Legion::Logging.debug "[Poll] skipped (previous still running): #{self.class}"
-            end
-          end
-          @timer.execute
-        rescue StandardError => e
-          handle_exception(e)
+        def initialize(**)
+          start_timer { skip_or_run { poll_cycle } }
         end
 
         def poll_cycle
           t1 = Time.now
           log.debug "Running #{self.class}"
-          old_result = Legion::Cache.get(cache_name)
+          old_result = cache_get(cache_name)
           log.debug "Cached value for #{self.class}: #{old_result}"
           results = Legion::JSON.load(Legion::JSON.dump(manual))
-          Legion::Cache.set(cache_name, results, time * 2)
+          cache_set(cache_name, results, ttl: time * 2)
 
           unless old_result.nil?
             results[:diff] = Hashdiff.diff(results, old_result, numeric_tolerance: 0.0, array_path: false) do |_path, obj1, obj2|
@@ -56,7 +40,7 @@ check_subtask: check_subtask? }}"
             end
             results[:changed] = results[:diff].any?
 
-            Legion::Logging.info results[:diff] if results[:changed]
+            log.info results[:diff] if results[:changed]
             Legion::Transport::Messages::CheckSubtask.new(runner_class: runner_class.to_s,
                                                           function:     runner_function,
                                                           result:       results,
@@ -68,8 +52,6 @@ check_subtask: check_subtask? }}"
           sleep(sleep_time) if sleep_time.positive?
           log.debug("#{self.class} result: #{results}")
           results
-        rescue StandardError => e
-          handle_exception(e, level: :fatal)
         end
 
         def cache_name
@@ -84,15 +66,8 @@ check_subtask: check_subtask? }}"
           run_now
         end
 
-        def action(_payload = {})
-          Legion::Logging.warn 'An extension is using the default block from Legion::Extensions::Runners::Every'
-        end
-
-        def cancel
-          Legion::Logging.debug 'Cancelling Legion Poller'
-          @timer.shutdown
-        rescue StandardError => e
-          handle_exception(e)
+        def action(**)
+          log.warn 'An extension is using the default block from Legion::Extensions::Runners::Poll'
         end
       end
     end

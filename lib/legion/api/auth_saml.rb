@@ -1,23 +1,28 @@
 # frozen_string_literal: true
 
+require 'legion/logging/helper'
+
 module Legion
   class API < Sinatra::Base
     module Routes
       module AuthSaml
-        def self.registered(app)
+        extend Legion::Logging::Helper
+
+        def self.registered(app, **)
           return unless saml_enabled?
 
           app.helpers do
-            define_method(:saml_settings) { Routes::AuthSaml.build_saml_settings }
+            define_method(:saml_settings) { Legion::API::Routes::AuthSaml.build_saml_settings }
           end
 
-          register_metadata(app)
-          register_login(app)
-          register_acs(app)
+          register_metadata(app: app)
+          register_login(app: app)
+          register_acs(app: app)
         end
 
-        def self.saml_enabled?
-          return false unless defined?(OneLogin::RubySaml)
+        # The OneLogin ruby-saml plugin is optional and selected by the host.
+        def self.saml_enabled?(**)
+          return false unless defined?(::OneLogin::RubySaml)
 
           cfg = resolve_saml_config
           cfg.is_a?(Hash) && cfg[:enabled]
@@ -34,10 +39,10 @@ module Legion
           {}
         end
 
-        def self.build_saml_settings
+        def self.build_saml_settings(**)
           cfg = resolve_saml_config
 
-          settings                            = OneLogin::RubySaml::Settings.new
+          settings                            = ::OneLogin::RubySaml::Settings.new
           settings.idp_sso_service_url        = cfg[:idp_sso_url]
           settings.idp_cert                   = cfg[:idp_cert]
           settings.sp_entity_id               = cfg[:sp_entity_id]
@@ -50,41 +55,41 @@ module Legion
           settings
         end
 
-        def self.register_metadata(app)
+        def self.register_metadata(app:, **)
           app.get '/api/auth/saml/metadata' do
-            halt 503, json_error('saml_not_configured', 'SAML SP is not configured', status_code: 503) unless defined?(OneLogin::RubySaml)
+            halt 503, json_error('saml_not_configured', 'SAML SP is not configured', status_code: 503) unless defined?(::OneLogin::RubySaml)
 
-            meta = OneLogin::RubySaml::Metadata.new
+            meta = ::OneLogin::RubySaml::Metadata.new
             content_type 'application/xml'
             meta.generate(saml_settings, true)
           end
         end
 
-        def self.register_login(app)
+        def self.register_login(app:, **)
           app.get '/api/auth/saml/login' do
-            halt 503, json_error('saml_not_configured', 'SAML SP is not configured', status_code: 503) unless defined?(OneLogin::RubySaml)
+            halt 503, json_error('saml_not_configured', 'SAML SP is not configured', status_code: 503) unless defined?(::OneLogin::RubySaml)
 
-            cfg = Routes::AuthSaml.resolve_saml_config
+            cfg = Legion::API::Routes::AuthSaml.resolve_saml_config
             unless cfg[:idp_sso_url] && cfg[:sp_entity_id]
               halt 500, json_error('saml_misconfigured', 'auth.saml.idp_sso_url and sp_entity_id are required',
                                    status_code: 500)
             end
 
-            auth_request = OneLogin::RubySaml::Authrequest.new
+            auth_request = ::OneLogin::RubySaml::Authrequest.new
             redirect auth_request.create(saml_settings)
           end
         end
 
-        def self.register_acs(app)
+        def self.register_acs(app:, **)
           app.post '/api/auth/saml/acs' do
-            halt 503, json_error('saml_not_configured', 'SAML SP is not configured', status_code: 503) unless defined?(OneLogin::RubySaml)
+            halt 503, json_error('saml_not_configured', 'SAML SP is not configured', status_code: 503) unless defined?(::OneLogin::RubySaml)
 
             unless params['SAMLResponse']
               halt 400, json_error('missing_saml_response', 'SAMLResponse parameter is required',
                                    status_code: 400)
             end
 
-            response = OneLogin::RubySaml::Response.new(
+            response = ::OneLogin::RubySaml::Response.new(
               params['SAMLResponse'],
               settings: saml_settings
             )
@@ -94,15 +99,16 @@ module Legion
               halt 401, json_error('saml_invalid', "SAML assertion is invalid: #{errors}", status_code: 401)
             end
 
-            claims = Routes::AuthSaml.extract_claims(response)
-            roles  = Routes::AuthSaml.map_roles(claims[:groups])
+            claims = Legion::API::Routes::AuthSaml.extract_claims(response)
+            roles  = Legion::API::Routes::AuthSaml.map_roles(claims[:groups])
 
             ttl   = 28_800
             token = Legion::API::Token.issue_human_token(
-              msid:  claims[:nameid],
-              name:  claims[:display_name],
-              roles: roles,
-              ttl:   ttl
+              msid:      claims[:nameid],
+              name:      claims[:display_name],
+              roles:     roles,
+              tenant_id: "saml:#{saml_settings.idp_sso_service_url}",
+              ttl:       ttl
             )
 
             json_response({

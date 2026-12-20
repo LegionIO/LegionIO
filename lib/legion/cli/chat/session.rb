@@ -1,11 +1,14 @@
 # frozen_string_literal: true
 
+require 'legion/logging/helper'
 require 'legion/cli/chat_command'
 
 module Legion
   module CLI
     class Chat
       class Session
+        include Legion::Logging::Helper
+
         class BudgetExceeded < StandardError; end
 
         # Conservative per-token rates (USD) — roughly Sonnet-class pricing.
@@ -39,7 +42,7 @@ module Legion
           @callbacks[event].each { |cb| cb.call(payload) }
         end
 
-        def send_message(message, on_tool_call: nil, on_tool_result: nil, &block)
+        def send_message(message:, on_tool_call: nil, on_tool_result: nil, **, &block)
           check_budget!
           check_for_absorbable_urls(message)
 
@@ -66,19 +69,22 @@ module Legion
           response = @chat.ask(message, &wrapped_block)
           @stats[:messages_received] += 1
 
-          if response.respond_to?(:input_tokens)
-            in_tok  = response.input_tokens || 0
-            out_tok = response.output_tokens || 0
+          # Both RubyLLM messages and daemon responses expose token counts.
+          # Optional model and cache metadata travel in the response fields.
+          fields = response.to_h
+          if fields.key?(:input_tokens) || fields.key?(:model_usage)
+            in_tok  = response.input_tokens.to_i
+            out_tok = response.output_tokens.to_i
             @stats[:input_tokens]  = (@stats[:input_tokens] || 0) + in_tok
             @stats[:output_tokens] = (@stats[:output_tokens] || 0) + out_tok
 
-            resp_model = response.respond_to?(:model_id) ? response.model_id : model_id
+            resp_model = fields[:model_id] || model_id
             entry = @model_usage[resp_model.to_s]
             entry[:input_tokens]  += in_tok
             entry[:output_tokens] += out_tok
             entry[:requests]      += 1
 
-            @cache_hits_tokens += response.cache_read_input_tokens.to_i if response.respond_to?(:cache_read_input_tokens) && response.cache_read_input_tokens
+            @cache_hits_tokens += fields[:cache_read_input_tokens].to_i
           end
 
           emit(:llm_complete, { turn: current_turn, user_message: message })

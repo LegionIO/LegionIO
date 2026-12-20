@@ -1,11 +1,22 @@
 # frozen_string_literal: true
 
+require 'legion/exception'
 require 'timeout'
 require 'legion/logging'
 require 'legion/settings'
-require_relative 'readiness'
-require_relative 'mode'
-require_relative 'process_role'
+require 'legion/gaia/settings'
+require 'legion/identity'
+require 'legion/process'
+require 'legion/readiness'
+require 'legion/mode'
+require 'legion/process_role'
+require 'legion/service/settings'
+require 'legion/dispatch'
+require 'legion/leader'
+require 'legion/metrics'
+require 'legion/identity/broker'
+require 'legion/tools/registry'
+require 'legion/tools/embedding_cache'
 
 module Legion
   class Service
@@ -17,7 +28,7 @@ module Legion
       private
 
       def resolve_logger_settings
-        raw_logging = (Legion::Settings[:logging] if Legion::Settings.respond_to?(:[]))
+        raw_logging = Legion::Settings[:logging]
         raw_logging.is_a?(Hash) ? raw_logging : Legion::Logging::Settings.default
       end
     end
@@ -29,9 +40,9 @@ module Legion
       base.freeze
     end
 
-    def initialize(transport: nil, cache: nil, data: nil, supervision: nil, extensions: nil, # rubocop:disable Metrics/CyclomaticComplexity,Metrics/ParameterLists,Metrics/MethodLength,Metrics/PerceivedComplexity,Metrics/AbcSize
+    def initialize(transport: nil, cache: nil, data: nil, supervision: nil, extensions: nil, # rubocop:disable Metrics/CyclomaticComplexity,Metrics/ParameterLists,Metrics/PerceivedComplexity,Metrics/AbcSize
                    crypt: nil, api: nil, llm: nil, gaia: nil, log_level: nil, http_port: nil,
-                   role: nil)
+                   role: nil, **)
       role_opts = Legion::ProcessRole.resolve(role || Legion::ProcessRole.current)
       transport = role_opts[:transport] if transport.nil?
       cache = role_opts[:cache] if cache.nil?
@@ -42,6 +53,8 @@ module Legion
       api = role_opts[:api] if api.nil?
       llm = role_opts[:llm] if llm.nil?
       gaia = role_opts[:gaia] if gaia.nil?
+      @gaia_requested = gaia
+      @llm_requested = llm
 
       setup_logging(log_level: bootstrap_log_level(log_level))
       log.debug('Starting Legion::Service')
@@ -55,11 +68,12 @@ module Legion
       if crypt
         require 'legion/crypt'
         Legion::Crypt.start
+        @crypt_started = true
         Legion::Readiness.mark_ready(:crypt)
         setup_mtls_rotation
         # Phase 5: fetch short-lived bootstrap RMQ creds from Vault before transport connects.
         # Service is the authoritative gate (vault_connected? + dynamic_rmq_creds?).
-        fetch_phase5_bootstrap_creds unless Legion::Mode.respond_to?(:lite?) && Legion::Mode.lite?
+        fetch_phase5_bootstrap_creds unless Legion::Mode.lite?
       end
 
       Legion::Settings.resolve_secrets!
@@ -72,41 +86,11 @@ module Legion
 
       setup_dispatch
 
-      if cache
-        begin
-          require 'legion/cache'
-          Legion::Cache.setup
-          Legion::Readiness.mark_ready(:cache)
-        rescue StandardError => e
-          handle_exception(e, level: :warn, operation: 'service.initialize.cache', fallback: 'cache_local')
-          begin
-            Legion::Cache::Local.setup
-            log.info 'Legion::Cache::Local connected (fallback)'
-          rescue StandardError => e2
-            handle_exception(e2, level: :warn, operation: 'service.initialize.cache_local')
-          end
-          Legion::Readiness.mark_ready(:cache)
-        end
-      end
+      setup_cache if cache
 
       if data
-        begin
-          setup_data
-          Legion::Readiness.mark_ready(:data)
-        rescue StandardError => e
-          handle_exception(e, level: :warn, operation: 'service.initialize.data', fallback: 'data_local')
-          begin
-            require 'legion/data'
-            Legion::Data::Local.setup if defined?(Legion::Data::Local)
-            log.info 'Legion::Data::Local connected (fallback)'
-          rescue StandardError => e2
-            handle_exception(e2, level: :warn, operation: 'service.initialize.data_local')
-          end
-          Legion::Readiness.mark_ready(:data)
-        end
-      end
-
-      if data
+        setup_data
+        Legion::Readiness.mark_ready(:data)
         setup_rbac
       else
         Legion::Readiness.mark_skipped(:rbac)
@@ -115,49 +99,9 @@ module Legion
 
       setup_identity_before_llm(extensions: extensions, transport: transport)
 
-      if llm
-        begin
-          setup_llm
-          Legion::Readiness.mark_ready(:llm)
-        rescue LoadError => e
-          handle_exception(e, level: :debug, operation: 'service.initialize.llm', availability: 'missing')
-          log.info 'Legion::LLM gem is not installed'
-          Legion::Readiness.mark_skipped(:llm)
-        rescue StandardError => e
-          handle_exception(e, level: :warn, operation: 'service.initialize.llm')
-          Legion::Readiness.mark_skipped(:llm)
-        end
-      else
-        Legion::Readiness.mark_skipped(:llm)
-      end
-
-      begin
-        setup_apollo
-        Legion::Readiness.mark_ready(:apollo)
-      rescue LoadError => e
-        handle_exception(e, level: :debug, operation: 'service.initialize.apollo', availability: 'missing')
-        log.info 'Legion::Apollo gem is not installed, starting without Apollo'
-        Legion::Readiness.mark_skipped(:apollo)
-      rescue StandardError => e
-        handle_exception(e, level: :warn, operation: 'service.initialize.apollo')
-        Legion::Readiness.mark_skipped(:apollo)
-      end
-
-      if gaia
-        begin
-          setup_gaia
-          Legion::Readiness.mark_ready(:gaia)
-        rescue LoadError => e
-          handle_exception(e, level: :debug, operation: 'service.initialize.gaia', availability: 'missing')
-          log.info 'Legion::Gaia gem is not installed'
-          Legion::Readiness.mark_skipped(:gaia)
-        rescue StandardError => e
-          handle_exception(e, level: :warn, operation: 'service.initialize.gaia')
-          Legion::Readiness.mark_skipped(:gaia)
-        end
-      else
-        Legion::Readiness.mark_skipped(:gaia)
-      end
+      @llm_requested ? setup_llm : Legion::Readiness.mark_skipped(:llm)
+      setup_apollo
+      setup_gaia
 
       setup_telemetry
       setup_audit_archiver
@@ -172,14 +116,15 @@ module Legion
 
       # Re-run identity after full extension load so any providers with autobuild-time
       # registration can upgrade the pre-LLM identity.
-      db_available = defined?(Legion::Data) && Legion::Data.respond_to?(:connected?) && Legion::Data.connected?
+      db_available = Legion::Settings[:data][:connected] == true
       setup_identity if transport || db_available
       register_credential_providers if extensions && (transport || db_available)
 
       register_core_tools
 
-      Legion::Gaia.registry&.rediscover if gaia && defined?(Legion::Gaia) && Legion::Gaia.started?
+      rediscover_gaia
 
+      # The Memory trace listener is provided only by the optional lex-agentic-memory plugin.
       Legion::Extensions::Agentic::Memory::Trace::Helpers::ErrorTracer.setup if defined?(Legion::Extensions::Agentic::Memory::Trace::Helpers::ErrorTracer)
 
       Legion::Crypt.cs if crypt
@@ -188,14 +133,7 @@ module Legion
       setup_metrics
       setup_task_outcome_observer
 
-      # Pre-warm MCP server in background; async embedding build
-      Thread.new do
-        require 'legion/mcp' unless defined?(Legion::MCP)
-        Legion::MCP.server if defined?(Legion::MCP) && Legion::MCP.respond_to?(:server)
-        Legion::MCP::Server.populate_embedding_index if defined?(Legion::MCP::Server) && Legion::MCP::Server.respond_to?(:populate_embedding_index)
-      rescue StandardError => e
-        log.warn("MCP pre-warm failed: #{e.message}")
-      end
+      prewarm_mcp
 
       require 'sinatra/base'
       require 'legion/api/default_settings'
@@ -206,6 +144,20 @@ module Legion
       setup_network_watchdog
       Legion::Settings[:client][:ready] = true
       Legion::Events.emit('service.ready')
+    end
+
+    def prewarm_mcp(**)
+      Thread.new do
+        require 'legion/mcp'
+        Legion::MCP.server
+        Legion::MCP::Server.populate_embedding_index
+      rescue FrozenError
+        raise
+      rescue LoadError, RuntimeError, SystemCallError, IOError => e
+        Legion::Exception::PrivateError.isolate(error: e, message: 'MCP prewarm failed') do |failure|
+          handle_exception(failure, level: :warn, operation: :prewarm_mcp, error_class: failure.error_class)
+        end
+      end
     end
 
     def setup_local_mode
@@ -235,17 +187,65 @@ module Legion
       Legion::Mode.lite?
     end
 
-    def setup_data
+    def setup_cache(**)
+      require 'legion/cache'
+      Legion::Cache.setup
+      Legion::Readiness.mark_ready(:cache)
+    rescue ArgumentError, IndexError, NameError, TypeError, FrozenError, RangeError, ZeroDivisionError
+      raise
+    rescue StandardError => e
+      Legion::Exception::PrivateError.isolate(error: e, message: 'Shared cache unavailable') do |failure|
+        handle_exception(failure, level: :warn, operation: :setup_cache, fallback: :cache_local, error_class: failure.error_class)
+      end
+      setup_local_cache
+    end
+
+    def setup_local_cache(**)
+      # The core service starts the cache driver. Extension cache helpers
+      # perform reads and writes only after this lifecycle step completes.
+      return Legion::Readiness.mark_not_ready(:cache) unless Legion::Cache::Local.setup
+
+      log.info 'Legion::Cache::Local connected (fallback)'
+      Legion::Readiness.mark_ready(:cache)
+    rescue ArgumentError, IndexError, NameError, TypeError, FrozenError, RangeError, ZeroDivisionError
+      raise
+    rescue StandardError => e
+      Legion::Exception::PrivateError.isolate(error: e, message: 'Local cache unavailable') do |failure|
+        handle_exception(failure, level: :warn, operation: :setup_local_cache, error_class: failure.error_class)
+      end
+      Legion::Readiness.mark_not_ready(:cache)
+    end
+
+    def setup_data(**)
       log.info 'Setting up Legion::Data'
       require 'legion/data'
       Legion::Settings.merge_settings(:data, Legion::Data::Settings.default)
       Legion::Data.setup
       log.info 'Legion::Data connected'
-    rescue LoadError => e
-      handle_exception(e, level: :debug, operation: 'service.setup_data', availability: 'missing')
-      log.info 'Legion::Data gem is not installed, please install it manually with gem install legion-data'
+    rescue ArgumentError, IndexError, NameError, TypeError, FrozenError, RangeError, ZeroDivisionError
+      raise
     rescue StandardError => e
-      handle_exception(e, level: :warn, operation: 'service.setup_data')
+      Legion::Exception::PrivateError.isolate(error: e, message: 'Shared data unavailable') do |failure|
+        handle_exception(failure, level: :warn, operation: 'service.setup_data', error_class: failure.error_class)
+      end
+      setup_local_data_fallback if gaia_requested?
+    end
+
+    # A clean lite node may have no shared tables. The existing local SQLite
+    # connection has its own migrations and does not need the shared catalog.
+    def setup_local_data_fallback(**)
+      local = Legion::Settings[:data][:local]
+      return unless local.is_a?(Hash) && local[:enabled] == true
+      return if Legion::Data::Local.connected?
+
+      Legion::Data::Local.setup
+      log.info 'Legion::Data::Local connected (fallback)'
+    rescue ArgumentError, IndexError, NameError, TypeError, FrozenError, RangeError, ZeroDivisionError
+      raise
+    rescue StandardError => e
+      Legion::Exception::PrivateError.isolate(error: e, message: 'Local data unavailable') do |failure|
+        handle_exception(failure, level: :warn, operation: 'service.setup_local_data_fallback', error_class: failure.error_class)
+      end
     end
 
     def setup_rbac
@@ -276,20 +276,63 @@ module Legion
       handle_exception(e, level: :warn, operation: 'service.setup_cluster')
     end
 
-    def setup_settings
+    def setup_settings(**)
       require 'legion/settings'
       directories = Legion::Settings::Loader.default_directories
       existing = directories.select { |d| Dir.exist?(d) }
       log.info "Settings search directories: #{directories.inspect}"
       existing.each { |d| log.info "Settings: will load from #{d}" }
-      if Legion::Settings.respond_to?(:loaded?) && Legion::Settings.loaded?
-        log.info 'Legion::Settings already loaded, skipping reload'
-      else
-        Legion::Settings.load(config_dirs: existing)
-      end
+      # The loader reuses existing CLI settings unless a reload explicitly forces a refresh.
+      Legion::Settings.load(config_dirs: existing)
+      Legion::Settings.register_library(:extensions, Legion::Service::Settings.extensions)
+      migrate_extension_settings!
+      Legion::Settings.register_library(:gaia, Legion::Gaia::Settings.default)
       Legion::Readiness.mark_ready(:settings)
       log.info('Legion::Settings Loaded')
       self.class.log_privacy_mode_status
+    end
+
+    # Legacy operator settings can be absent. Translate only the historical
+    # keys before extensions register hooks at require time. Unlike
+    # library defaults, these values must not survive a fresh settings reload.
+    def migrate_extension_settings!(**)
+      snapshot = Legion::Settings[:snapshot]
+      gaia = Legion::Settings[:gaia]
+      pre_compact = Legion::Settings.dig(:memory, :pre_compact)
+      learning = Legion::Settings.dig(:agentic, :learning)
+      trace_store = Legion::Settings.dig(:memory, :trace_store)
+      memory = {
+        agent_id:  Legion::Settings.dig(:agent, :id),
+        tenant_id: Legion::Settings.dig(:data, :tenant_id)
+      }.compact
+      memory[:trace_store] = trace_store if trace_store.is_a?(String) || trace_store.is_a?(Symbol)
+      if snapshot.is_a?(Hash)
+        memory[:snapshot] = snapshot.slice(:enabled, :auto_save_on_shutdown, :auto_restore_on_boot)
+        memory[:snapshot][:directory] = snapshot[:directory] if snapshot[:directory].is_a?(String)
+      end
+      memory[:pre_compact] = pre_compact.slice(:enabled) if pre_compact.is_a?(Hash)
+      if gaia.is_a?(Hash)
+        memory[:gaia] = gaia.slice(:enabled, :agent_id)
+        memory[:gaia][:learning] = gaia[:learning].slice(:enabled) if gaia[:learning].is_a?(Hash)
+      end
+      agentic = {}
+      agentic[:memory] = memory unless memory.empty?
+      agentic[:learning] = learning.slice(:write_to_apollo, :min_lesson_severity) if learning.is_a?(Hash)
+
+      legacy = {}
+      legacy[:agentic] = agentic unless agentic.empty?
+      extinction = Legion::Settings[:extinction]
+      if extinction.is_a?(Hash)
+        legacy[:extinction] = extinction.slice(:enabled, :governance_required, :stale_threshold_hours,
+                                               :monitor_interval, :archive_on_escalate, :max_history)
+      end
+      guard = Legion::Settings.dig(:privatecore, :embedding_guard)
+      legacy[:privatecore] = { embedding_guard: guard.slice(:threshold) } if guard.is_a?(Hash) && guard[:threshold].is_a?(Numeric)
+      unless legacy.empty?
+        merged = Legion::Settings::DeepMerge.merge_defaults(defaults: legacy, settings: Legion::Settings[:extensions])
+        Legion::Settings.set_prop(:extensions, merged)
+      end
+      Legion::Identity::Resolver.sync_mesh_client!
     end
 
     def setup_compliance
@@ -362,7 +405,7 @@ module Legion
       handle_exception(e, level: :warn, operation: 'service.shutdown_apm')
     end
 
-    def setup_api
+    def setup_api(**)
       if @api_thread&.alive?
         log.warn 'API already running, skipping duplicate setup_api call'
         return
@@ -401,13 +444,7 @@ module Legion
         log.info "Starting Legion API on #{bind}:#{port}"
       end
 
-      # Mount identity middleware — bridges legion.auth to legion.principal.
-      # Identity MUST be mounted before RBAC so env['legion.rbac_principal'] is
-      # populated before the RBAC middleware reads it.
-      if defined?(Legion::Identity::Middleware)
-        require_auth = Legion::Identity::Middleware.require_auth?(bind: bind, mode: Legion::Mode.current)
-        Legion::API.use Legion::Identity::Middleware, require_auth: require_auth
-      end
+      Legion::Service.mount_api_identity(api_settings: api_settings)
 
       # Mount RBAC middleware after Identity — reads env['legion.rbac_principal']
       # set by Identity::Middleware above. Only mount when a compatible RBAC
@@ -423,33 +460,52 @@ module Legion
       register_extension_routes_with_api_router
 
       @api_thread = Thread.new do
-        retries = 0
         max_retries = api_settings[:bind_retries]
         retry_wait = api_settings[:bind_retry_wait]
-
-        begin
+        (max_retries + 1).times do |attempt|
           raise Errno::EADDRINUSE, "port #{port} already bound" if port_in_use?(bind, port)
 
           Legion::API.run!(traps: false)
-        rescue Errno::EADDRINUSE
-          retries += 1
-          if retries <= max_retries
-            log.warn "Port #{port} in use, retrying in #{retry_wait}s (attempt #{retries}/#{max_retries})"
+          break
+        rescue Errno::EADDRINUSE => e
+          if attempt < max_retries
+            handle_exception(e, level: :warn, operation: :api_bind, attempt: attempt + 1, retry_wait: retry_wait)
             sleep retry_wait
-            retry
           else
-            log.error "Port #{port} still in use after #{max_retries} attempts, API disabled"
+            handle_exception(e, level: :error, operation: :api_bind, attempt: attempt + 1)
             Legion::Readiness.mark_not_ready(:api)
           end
-        ensure
-          Legion::Process.quit_flag&.make_true if !@shutdown && defined?(Legion::Process)
         end
+      ensure
+        Legion::Process.quit_flag&.make_true unless @shutdown
       end
       Legion::Readiness.mark_ready(:api)
     rescue LoadError => e
       handle_exception(e, level: :warn, operation: 'service.setup_api', dependency: 'api')
+    rescue ArgumentError, IndexError, NameError, TypeError, FrozenError, RangeError, ZeroDivisionError
+      raise
     rescue StandardError => e
-      handle_exception(e, level: :warn, operation: 'service.setup_api')
+      Legion::Exception::PrivateError.isolate(error: e, message: 'API startup failed') do |failure|
+        handle_exception(failure, level: :warn, operation: 'service.setup_api', error_class: failure.error_class)
+      end
+    end
+
+    # Authentication owns the claims. Identity resolves them before RBAC
+    # and library routes can inspect the principal. Ordinary local calls
+    # without configured authentication retain their system audit principal.
+    def self.mount_api_identity(api_settings:, **)
+      require 'legion/identity/middleware'
+
+      auth = api_settings[:auth]
+      unless auth.is_a?(Hash) && [true, false].include?(auth[:enabled])
+        raise Legion::Settings::ValidationError, [{ module: :api, path: 'auth.enabled', message: 'must be a boolean' }]
+      end
+
+      enabled = auth[:enabled]
+      Legion::API.use Legion::API::Middleware::Auth, enabled: true, api_keys: auth[:api_keys] if enabled
+
+      required = enabled || Legion::Identity::Middleware.require_auth?(bind: api_settings[:bind], mode: Legion::Mode.current)
+      Legion::API.use Legion::Identity::Middleware, require_auth: required, bind: api_settings[:bind]
     end
 
     def register_extension_routes_with_api_router
@@ -481,19 +537,21 @@ module Legion
       handle_exception(e, level: :warn, operation: 'service.register_extension_routes_with_api_router')
     end
 
-    def setup_llm
+    def setup_llm(**)
       log.info 'Setting up Legion::LLM'
       require 'legion/llm'
-      Legion::Settings.merge_settings('llm', Legion::LLM::Settings.default)
-      Legion::Settings.loader.settings[:llm][:api][:use_namespaces] = true
+      Legion::Settings.register_library(:llm, Legion::LLM::Settings.default)
       preload_llm_providers
       Legion::LLM.start
+      Legion::Readiness.mark_ready(:llm)
       log.info 'Legion::LLM started'
-    rescue LoadError => e
-      handle_exception(e, level: :debug, operation: 'service.setup_llm', availability: 'missing')
-      log.info 'Legion::LLM gem is not installed, starting without LLM support'
-    rescue StandardError => e
-      handle_exception(e, level: :warn, operation: 'service.setup_llm')
+    rescue ArgumentError, IndexError, NameError, TypeError, FrozenError, RangeError, ZeroDivisionError
+      raise
+    rescue LoadError, StandardError => e
+      Legion::Exception::PrivateError.isolate(error: e, message: 'LLM startup failed') do |failure|
+        handle_exception(failure, level: :warn, operation: :setup_llm, error_class: failure.error_class)
+      end
+      Legion::Readiness.mark_not_ready(:llm)
     end
 
     def preload_llm_providers
@@ -530,30 +588,70 @@ module Legion
       end
     end
 
-    def setup_gaia
-      log.info 'Setting up Legion::Gaia'
-      require 'legion/gaia'
-      Legion::Settings.merge_settings('gaia', Legion::Gaia::Settings.default)
-      Legion::Gaia.boot
-      log.info 'Legion::Gaia booted'
-    rescue LoadError => e
-      handle_exception(e, level: :debug, operation: 'service.setup_gaia', availability: 'missing')
-      log.info 'Legion::Gaia gem is not installed, starting without cognitive layer'
-    rescue StandardError => e
-      handle_exception(e, level: :warn, operation: 'service.setup_gaia')
+    def gaia_requested?(**)
+      return false unless @gaia_requested
+
+      config = Legion::Settings[:gaia]
+      config.is_a?(Hash) && config[:enabled] == true &&
+        config[:learning].is_a?(Hash) && [true, false].include?(config[:learning][:enabled])
     end
 
-    def setup_apollo
+    def setup_gaia(**)
+      return Legion::Readiness.mark_skipped(:gaia) unless @gaia_requested
+
+      config = Legion::Settings[:gaia]
+      return Legion::Readiness.mark_skipped(:gaia) if config.is_a?(Hash) && config[:enabled] == false
+
+      unless gaia_requested?
+        log.warn 'Invalid GAIA configuration. Check gaia.enabled and gaia.learning.enabled.'
+        return Legion::Readiness.mark_not_ready(:gaia)
+      end
+
+      log.info 'Setting up Legion::Gaia'
+      require 'legion/gaia'
+      @gaia_boot_attempted = true
+      Legion::Gaia.boot
+      learning = Legion::Settings[:gaia][:learning][:enabled] == true && !Legion::Gaia.router_mode?
+      unless Legion::Gaia.started? && (!learning || Legion::Gaia.status[:learning_ready])
+        log.warn 'Legion::Gaia did not start with the requested capabilities'
+        return Legion::Readiness.mark_not_ready(:gaia)
+      end
+
+      Legion::Readiness.mark_ready(:gaia)
+      log.info 'Legion::Gaia booted'
+    rescue LoadError => e
+      handle_exception(e, level: :error, handled: false, operation: 'service.setup_gaia', availability: 'missing')
+      Legion::Readiness.mark_not_ready(:gaia)
+      raise
+    rescue FrozenError
+      raise
+    rescue Legion::Gaia::InvalidAgentError, RuntimeError, IOError, SystemCallError => e
+      Legion::Exception::PrivateError.isolate(error: e, message: 'GAIA startup failed') do |failure|
+        handle_exception(failure, level: :warn, operation: 'service.setup_gaia', error_class: failure.error_class)
+      end
+      Legion::Readiness.mark_not_ready(:gaia)
+    end
+
+    def rediscover_gaia(**)
+      return unless gaia_requested? && @gaia_boot_attempted && Legion::Gaia.started?
+
+      Legion::Gaia.registry&.rediscover
+    end
+
+    def setup_apollo(**)
       log.info 'Setting up Legion::Apollo'
       require 'legion/apollo'
       Legion::Apollo.start
-      Legion::Apollo::Local.start if defined?(Legion::Apollo::Local)
+      Legion::Apollo::Local.start
+      Legion::Readiness.mark_ready(:apollo)
       log.info 'Legion::Apollo started'
-    rescue LoadError => e
-      handle_exception(e, level: :debug, operation: 'service.setup_apollo', availability: 'missing')
-      log.info 'Legion::Apollo gem is not installed, starting without Apollo'
-    rescue StandardError => e
-      handle_exception(e, level: :warn, operation: 'service.setup_apollo')
+    rescue ArgumentError, IndexError, NameError, TypeError, FrozenError, RangeError, ZeroDivisionError
+      raise
+    rescue LoadError, StandardError => e
+      Legion::Exception::PrivateError.isolate(error: e, message: 'Apollo startup failed') do |failure|
+        handle_exception(failure, level: :warn, operation: :setup_apollo, error_class: failure.error_class)
+      end
+      Legion::Readiness.mark_not_ready(:apollo)
     end
 
     def setup_dispatch
@@ -805,7 +903,7 @@ module Legion
       handle_exception(e, level: :warn, operation: 'service.shutdown_api')
     end
 
-    def shutdown
+    def shutdown(**)
       log.info('Legion::Service.shutdown was called')
       @shutdown = true
       Legion::Settings[:client][:shutting_down] = true
@@ -816,73 +914,67 @@ module Legion
       shutdown_api
       shutdown_apm
 
-      Legion::Metrics.reset! if defined?(Legion::Metrics)
+      Legion::Metrics.reset!
 
-      if defined?(Legion::Gaia) && Legion::Gaia.respond_to?(:started?) && Legion::Gaia.started?
-        shutdown_component('Gaia') { Legion::Gaia.shutdown }
-        Legion::Readiness.mark_not_ready(:gaia)
-      end
+      return { stopped: false, quiescing: true, component: :gaia } unless drain_gaia
 
       if @cluster_leader
         @cluster_leader.stop
         @cluster_leader = nil
       end
 
-      shutdown_component('Dispatch') { Legion::Dispatch.shutdown } if defined?(Legion::Dispatch)
+      shutdown_component(name: 'Dispatch') { Legion::Dispatch.shutdown }
 
-      Legion::Tools::Registry.clear if defined?(Legion::Tools::Registry)
+      Legion::Tools::Registry.clear
 
-      ext_timeout = Legion::Settings.dig(:extensions, :shutdown_timeout) || 15
-      shutdown_component('Extensions', timeout: ext_timeout) { Legion::Extensions.shutdown }
+      return { stopped: false, quiescing: true, component: :extensions } unless drain_extensions
+
       Legion::Readiness.mark_not_ready(:extensions)
 
-      if Legion::Settings[:llm]&.dig(:connected)
-        shutdown_component('LLM') { Legion::LLM.shutdown }
+      if @llm_requested && Legion::Settings[:llm][:connected]
+        shutdown_component(name: 'LLM') { Legion::LLM.shutdown }
         Legion::Readiness.mark_not_ready(:llm)
       end
 
-      if defined?(Legion::Rbac) && Legion::Settings[:rbac]&.dig(:connected)
-        shutdown_component('Rbac') { Legion::Rbac.shutdown }
+      # RBAC is supplied by the optional legion-rbac plugin.
+      if defined?(Legion::Rbac) && Legion::Settings.dig(:rbac, :connected)
+        shutdown_component(name: 'Rbac') { Legion::Rbac.shutdown }
         Legion::Readiness.mark_not_ready(:rbac)
       end
 
-      shutdown_component('Data') { Legion::Data.shutdown } if Legion::Settings[:data][:connected]
+      require 'legion/data/local'
+      shutdown_component(name: 'Data') { Legion::Data.shutdown } if Legion::Settings[:data][:connected] || Legion::Data::Local.connected?
       Legion::Readiness.mark_not_ready(:data)
 
-      Legion::Leader.reset! if defined?(Legion::Leader)
+      Legion::Leader.reset!
 
-      shutdown_component('Cache') { Legion::Cache.shutdown }
+      shutdown_component(name: 'Cache') { Legion::Cache.shutdown }
       Legion::Readiness.mark_not_ready(:cache)
 
       # Identity: cooperative shutdown of Broker (stops all LeaseRenewer threads)
-      if defined?(Legion::Identity::Broker)
-        shutdown_component('Identity::Broker') { Legion::Identity::Broker.shutdown }
-        Legion::Readiness.mark_not_ready(:identity)
-      end
+      shutdown_component(name: 'Identity::Broker') { Legion::Identity::Broker.shutdown }
+      Legion::Readiness.mark_not_ready(:identity)
 
-      # Stop JWKS background refresh
-      if defined?(Legion::Crypt::JwksClient) && Legion::Crypt::JwksClient.respond_to?(:stop_background_refresh!)
-        Legion::Crypt::JwksClient.stop_background_refresh!
-      end
+      # JWT validation also runs on API hosts without Vault startup.
+      require 'legion/crypt'
+      Legion::Crypt::JwksClient.stop_background_refresh!
 
       teardown_logging_transport
-      shutdown_component('Transport') { Legion::Transport::Connection.shutdown }
+      shutdown_component(name: 'Transport') { Legion::Transport::Connection.shutdown }
       Legion::Readiness.mark_not_ready(:transport)
 
       shutdown_mtls_rotation
       # Phase 5: Revoke bootstrap RMQ lease on clean shutdown (defense-in-depth;
       # lease expires naturally if process crashes before identity swap).
-      shutdown_component('Crypt bootstrap lease') do
-        Legion::Crypt.revoke_bootstrap_lease if Legion::Crypt.respond_to?(:revoke_bootstrap_lease)
-      end
-      shutdown_component('Crypt') { Legion::Crypt.shutdown }
+      shutdown_component(name: 'Crypt bootstrap lease') { Legion::Crypt.revoke_bootstrap_lease } if @crypt_started
+      shutdown_component(name: 'Crypt') { Legion::Crypt.shutdown }
       Legion::Readiness.mark_not_ready(:crypt)
 
       Legion::Settings[:client][:ready] = false
       Legion::Events.emit('service.shutdown')
     end
 
-    def reload # rubocop:disable Metrics/MethodLength, Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
+    def reload(**)
       return if @reloading
 
       @reloading = true
@@ -893,58 +985,56 @@ module Legion
       shutdown_api
       shutdown_apm
 
-      if defined?(Legion::Gaia) && Legion::Gaia.respond_to?(:started?) && Legion::Gaia.started?
-        shutdown_component('Gaia') { Legion::Gaia.shutdown }
-        Legion::Readiness.mark_not_ready(:gaia)
-      end
+      return { stopped: false, quiescing: true, component: :gaia } unless drain_gaia
 
-      Legion::Tools::Registry.clear if defined?(Legion::Tools::Registry)
-      Legion::Tools::EmbeddingCache.clear_memory if defined?(Legion::Tools::EmbeddingCache) && Legion::Tools::EmbeddingCache.respond_to?(:clear_memory)
+      Legion::Tools::Registry.clear
+      Legion::Tools::EmbeddingCache.clear_memory
 
-      ext_timeout = Legion::Settings.dig(:extensions, :shutdown_timeout) || 15
-      shutdown_component('Extensions', timeout: ext_timeout) { Legion::Extensions.shutdown }
+      return { stopped: false, quiescing: true, component: :extensions } unless drain_extensions
+
       Legion::Readiness.mark_not_ready(:extensions)
 
-      shutdown_component('Data') { Legion::Data.shutdown }
+      shutdown_component(name: 'Data') { Legion::Data.shutdown }
       Legion::Readiness.mark_not_ready(:data)
 
-      shutdown_component('Cache') { Legion::Cache.shutdown }
+      shutdown_component(name: 'Cache') { Legion::Cache.shutdown }
       Legion::Readiness.mark_not_ready(:cache)
 
       teardown_logging_transport
-      shutdown_component('Transport') { Legion::Transport::Connection.shutdown }
+      shutdown_component(name: 'Transport') { Legion::Transport::Connection.shutdown }
       Legion::Readiness.mark_not_ready(:transport)
 
-      shutdown_component('Crypt') { Legion::Crypt.shutdown }
+      shutdown_component(name: 'Crypt') { Legion::Crypt.shutdown }
       Legion::Readiness.mark_not_ready(:crypt)
 
       Legion::Readiness.wait_until_not_ready(:transport, :data, :cache, :crypt)
 
       Legion::Settings.load(force: true, config_dirs: Legion::Settings::Loader.default_directories.select { |d| Dir.exist?(d) })
+      migrate_extension_settings!
       Legion::Readiness.mark_ready(:settings)
 
       Legion::Crypt.start
+      @crypt_started = true
       Legion::Readiness.mark_ready(:crypt)
       # Phase 5: fetch bootstrap RMQ creds after Vault reconnects on reload.
       fetch_phase5_bootstrap_creds unless Legion::Mode.lite?
 
       # Resolve lease:// URIs with freshly loaded settings + new Vault token.
-      Legion::Settings.resolve_secrets! if Legion::Settings.respond_to?(:resolve_secrets!)
+      Legion::Settings.resolve_secrets!
 
       setup_transport
       Legion::Readiness.mark_ready(:transport)
       teardown_logging_transport
       setup_logging_transport
 
-      Legion::Identity::Process.refresh_credentials if defined?(Legion::Identity::Process)
+      Legion::Identity::Process.refresh_credentials
 
-      require 'legion/cache' unless defined?(Legion::Cache)
-      Legion::Cache.setup
-      Legion::Readiness.mark_ready(:cache)
+      setup_cache
 
       setup_data
       Legion::Readiness.mark_ready(:data)
 
+      # RBAC may not have been installed on this node.
       if defined?(Legion::Rbac)
         setup_rbac
       else
@@ -953,28 +1043,13 @@ module Legion
 
       setup_identity_before_llm(extensions: true, transport: true)
 
-      if defined?(Legion::LLM)
-        setup_llm
-      else
-        Legion::Readiness.mark_skipped(:llm)
-      end
-
-      if defined?(Legion::Apollo)
-        setup_apollo
-        Legion::Readiness.mark_ready(:apollo)
-      else
-        Legion::Readiness.mark_skipped(:apollo)
-      end
-
-      if defined?(Legion::Gaia)
-        setup_gaia
-        Legion::Readiness.mark_ready(:gaia)
-      else
-        Legion::Readiness.mark_skipped(:gaia)
-      end
+      @llm_requested ? setup_llm : Legion::Readiness.mark_skipped(:llm)
+      setup_apollo
+      setup_gaia
 
       setup_supervision
       load_extensions
+      rediscover_gaia
       Legion::Readiness.mark_ready(:extensions)
 
       # Phase 5: re-run identity resolution after extensions are loaded so that
@@ -982,10 +1057,10 @@ module Legion
       # available to the resolver (mirrors the boot-time ordering).
       setup_identity
 
-      db_available = defined?(Legion::Data) && Legion::Data.respond_to?(:connected?) && Legion::Data.connected?
-      transport_available = defined?(Legion::Transport::Connection) && Legion::Transport::Connection.respond_to?(:session_open?) && Legion::Transport::Connection.session_open?
+      db_available = Legion::Settings[:data][:connected] == true
+      transport_available = Legion::Transport::Connection.session_open?
       register_credential_providers if transport_available || db_available
-      Legion::Extensions.flush_pending_registrations! if defined?(Legion::Extensions) && Legion::Extensions.respond_to?(:flush_pending_registrations!)
+      Legion::Extensions.flush_pending_registrations!
 
       register_core_tools
 
@@ -994,10 +1069,9 @@ module Legion
       setup_api if @api_enabled
       register_extension_routes_with_api_router if @api_enabled
 
-      if defined?(Legion::MCP)
-        Legion::MCP.reset!
-        Legion::MCP.server if Legion::MCP.respond_to?(:server)
-      end
+      require 'legion/mcp'
+      Legion::MCP.reset!
+      Legion::MCP.server
       setup_network_watchdog
       Legion::Settings[:client][:ready] = true
       Legion::Events.emit('service.ready')
@@ -1081,35 +1155,80 @@ module Legion
       handle_exception(e, level: :warn, operation: 'service.shutdown_mtls_rotation')
     end
 
-    def self.log_privacy_mode_status
-      privacy = if Legion.const_defined?('Settings') && Legion::Settings.respond_to?(:enterprise_privacy?)
-                  Legion::Settings.enterprise_privacy?
-                else
-                  ENV['LEGION_ENTERPRISE_PRIVACY'] == 'true'
-                end
-
-      message = if privacy
+    def self.log_privacy_mode_status(**)
+      message = if Legion::Settings.enterprise_privacy?
                   'enterprise_data_privacy enabled: cloud LLM blocked, telemetry suppressed'
                 else
                   'enterprise_data_privacy disabled: all tiers available'
                 end
-
-      if Legion.const_defined?('Logging')
-        log.info(message)
-      else
-        $stdout.puts "[Legion] #{message}"
+      log.info(message)
+    rescue FrozenError
+      raise
+    rescue RuntimeError, SystemCallError, IOError => e
+      Legion::Exception::PrivateError.isolate(error: e, message: 'Privacy status unavailable') do |failure|
+        handle_exception(failure, level: :warn, operation: :log_privacy_mode_status, error_class: failure.error_class)
       end
-    rescue StandardError => e
-      handle_exception(e, level: :debug, operation: 'service.log_privacy_mode_status')
       nil
     end
 
-    def shutdown_component(name, timeout: 5, &)
+    # Let GAIA finish its own bounded heartbeat drain and final write. Injecting
+    # Timeout::Error can interrupt that critical section and strand its barrier.
+    def drain_gaia(**)
+      return true unless @gaia_boot_attempted || @gaia_drain
+      return true unless @gaia_drain || Legion::Gaia.started? || Legion::Gaia.shutdown_pending?
+
+      Legion::Readiness.mark_not_ready(:gaia)
+      @gaia_drain ||= Thread.new do
+        Thread.current.report_on_exception = false
+        Legion::Gaia.shutdown if Legion::Gaia.started?
+        wait_for_gaia_shutdown
+      end
+      # Use the same validated interval as the heartbeat worker.
+      timeout = Legion::Gaia.settings[:shutdown][:heartbeat_wait_timeout]
+      return true if @gaia_drain.join(timeout + Legion::Readiness::DRAIN_TIMEOUT)&.value
+
+      log.warn 'GAIA is still draining. Shared services remain open. Retry shutdown or reload once the heartbeat finishes.'
+      false
+    rescue FrozenError
+      raise
+    rescue RuntimeError, IOError, SystemCallError => e
+      Legion::Exception::PrivateError.isolate(error: e, message: 'GAIA shutdown failed') do |failure|
+        handle_exception(failure, level: :warn, operation: 'service.drain_gaia', error_class: failure.error_class)
+      end
+      false
+    ensure
+      @gaia_drain = nil unless @gaia_drain&.alive?
+    end
+
+    def wait_for_gaia_shutdown(**)
+      (Legion::Readiness::DRAIN_TIMEOUT * 20).times do
+        break unless Legion::Gaia.shutdown_pending?
+
+        sleep 0.05
+      end
+      !Legion::Gaia.shutdown_pending? && !Legion::Gaia.started?
+    end
+
+    def drain_extensions(**)
+      status = shutdown_component(name: 'Extensions', timeout: Legion::Settings[:extensions][:shutdown_timeout]) do
+        Legion::Extensions.shutdown
+      end
+      return true unless status == :quiescing || (status == :interrupted && Legion::Extensions.timers_pending?)
+
+      log.warn 'Extension timers are still draining. Shared services remain open until shutdown or reload is retried.'
+      false
+    end
+
+    def shutdown_component(name:, timeout: 5, **, &)
       Timeout.timeout(timeout, &)
-    rescue Timeout::Error
-      log.warn "#{name} shutdown timed out after #{timeout}s, forcing"
+    rescue ArgumentError, IndexError, NameError, TypeError, FrozenError, RangeError, ZeroDivisionError
+      raise
     rescue StandardError => e
-      handle_exception(e, level: :warn, operation: 'service.shutdown_component', component: name, timeout: timeout)
+      message = e.is_a?(Timeout::Error) ? "#{name} shutdown timed out after #{timeout}s" : "#{name} shutdown failed"
+      Legion::Exception::PrivateError.isolate(error: e, message: message) do |failure|
+        handle_exception(failure, level: :warn, operation: 'service.shutdown_component', component: name, timeout: timeout, error_class: failure.error_class)
+      end
+      :interrupted
     end
 
     def setup_network_watchdog

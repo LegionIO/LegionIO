@@ -74,11 +74,20 @@ RSpec.describe 'Auth API' do
         expect(body[:data][:roles]).to eq(['supervisor'])
       end
 
-      it 'issues token with mapped roles' do
+      it 'retains mapped roles without claiming a delegated human from a roles-only token' do
         expect(Legion::API::Token).to receive(:issue_human_token).with(
-          hash_including(msid: 'user-oid', roles: ['supervisor'])
+          hash_including(msid: 'user-oid', roles: ['supervisor'], tenant_id: 'tenant-1', human_verified: false)
         ).and_return('legion-jwt-123')
         post '/api/auth/token', Legion::JSON.dump(valid_body), 'CONTENT_TYPE' => 'application/json'
+      end
+
+      it 'carries a human assertion only from a delegated access token' do
+        allow(Legion::Crypt::JWT).to receive(:verify_with_jwks).and_return(oid: 'person-1', scp: 'access', tid: 'tenant-1')
+        expect(Legion::API::Token).to receive(:issue_human_token).with(
+          hash_including(msid: 'person-1', tenant_id: 'tenant-1', human_verified: true)
+        ).and_return('legion-jwt-123')
+        post '/api/auth/token', Legion::JSON.dump(valid_body), 'CONTENT_TYPE' => 'application/json'
+        expect(last_response.status).to eq(200)
       end
     end
 
@@ -117,6 +126,15 @@ RSpec.describe 'Auth API' do
         post '/api/auth/token', Legion::JSON.dump(body), 'CONTENT_TYPE' => 'application/json'
         expect(last_response.status).to eq(400)
       end
+    end
+
+    it 'keeps human credential validation details out of error responses and diagnostics' do
+      allow(Legion::Logging).to receive(:warn)
+      allow(Legion::Crypt::JWT).to receive(:verify_with_jwks).and_raise(Legion::Crypt::JWT::InvalidTokenError, 'private-verifier-detail')
+      post '/api/auth/token', Legion::JSON.dump(valid_body), 'CONTENT_TYPE' => 'application/json'
+      expect(last_response.status).to eq(401)
+      expect(last_response.body).not_to include('private-verifier-detail')
+      expect(Legion::Logging).not_to have_received(:warn).with(/private-verifier-detail/)
     end
 
     context 'with missing subject_token' do

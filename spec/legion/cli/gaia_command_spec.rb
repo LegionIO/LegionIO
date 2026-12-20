@@ -1,8 +1,11 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'tempfile'
+require 'stringio'
 require 'thor'
 require 'legion/cli/output'
+require 'legion/cli'
 require 'legion/cli/gaia_command'
 
 RSpec.describe Legion::CLI::Gaia do
@@ -32,6 +35,369 @@ RSpec.describe Legion::CLI::Gaia do
     allow(Net::HTTP).to receive(:new).and_return(mock_http)
     allow(mock_http).to receive(:open_timeout=)
     allow(mock_http).to receive(:read_timeout=)
+  end
+
+  describe 'personal agenda and feedback' do
+    let(:goal) { { id: 'goal-1', status: 'active', content: 'Check rollback', evidence_ids: %w[ev1 ev2] } }
+    let(:options) { ['--identity-token-file', token_path, '--no-color'] }
+    let(:token_path) { @token_path }
+    let(:response) { instance_double(Net::HTTPOK, code: '200', body: Legion::JSON.dump({ data: data })) }
+    let(:data) do
+      { available: true, observations: 4, goals: [goal], selected_goal: goal, preferences: { verbosity: 'concise' },
+        decision: { reasons: ['You raised this recurring problem on 2 separate turns.'] },
+        anticipations: [{ task: 'release_review', focus: 'sources', support: 3, opportunities: 4 }],
+        preparations: [{ goal_id: 'goal-1', first_check: 'Read a new example with the old reader.' }] }
+    end
+
+    around do |example|
+      Tempfile.create('gaia-token') do |file|
+        file.write("header.payload.signature\n")
+        file.flush
+        @token_path = file.path
+        example.run
+      end
+    end
+
+    before do
+      allow(mock_http).to receive(:use_ssl=)
+      allow(mock_http).to receive(:request).and_return(response)
+    end
+
+    it 'lets the server resolve the owner without a token file' do
+      expect(Legion::CLI::Connection).not_to receive(:identity_token)
+      expect { described_class.start(%w[mind --no-color]) }.to output(/Check rollback/).to_stdout
+      expect(mock_http).to have_received(:request) do |request|
+        expect(request.path).to eq('/api/gaia/mind')
+        expect(request['Authorization']).to be_nil
+      end
+    end
+
+    it 'uses an explicit token without printing it in the result' do
+      expect { described_class.start(['mind', *options]) }
+        .to output(/Check rollback.*Evidence.*2.*Why.*separate turns.*sources.*3 of 4.*Read a new example/m).to_stdout
+      expect(mock_http).to have_received(:request) do |request|
+        expect(request).to be_a(Net::HTTP::Get)
+        expect(request.path).to eq('/api/gaia/mind')
+        expect(request['Authorization']).to eq('Bearer header.payload.signature')
+        expect(request.body).to be_nil
+      end
+    end
+
+    it 'returns the owner response verbatim in JSON mode' do
+      expect { described_class.start(['mind', '--json', *options]) }.to output("#{Legion::JSON.dump(data)}\n").to_stdout
+    end
+
+    it 'shows the interpretation status and fallback counts without leaking raw controls or other fields' do
+      summary = { status: 'offline', reason: "model_unavailable\e[0m", interpreted: 2, fallback: 3, debug: 'private-input' }
+      allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: data.merge(understanding: summary) }))
+      expect { described_class.start(['mind', *options]) }
+        .to output(/\A(?!.*(?:\e|private-input)).*Understanding.*offline.*model_unavailable.*2 interpreted.*3 fallback/m).to_stdout
+    end
+
+    it 'distinguishes an incomplete semantic review from successful interpretation' do
+      summary = { status: 'partial', reason: 'invalid_output', interpreted: 1, fallback: 2 }
+      allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: data.merge(understanding: summary) }))
+      expect { described_class.start(['mind', *options]) }.to output(/partial review.*invalid_output.*1 interpreted.*2 fallback/).to_stdout
+    end
+
+    it 'keeps a malformed personal response out of the visible CLI error and the raised cause' do
+      allow(response).to receive(:body).and_return('{"private-response":')
+      expect do
+        expect { described_class.start(['mind', *options]) }.to raise_error(SystemExit) { |error| expect(error.cause).to be_nil }
+      end.to output(/\A(?!.*private-response).*Invalid GAIA response/m).to_stdout
+    end
+
+    it 'does not forward private commands or send their arguments to the exception handler' do
+      args = ['ai', 'gaia', 'mind', '--identity-token-file', 'private-filename']
+      allow(Legion::CLI::Main).to receive(:normalize_help_args).and_raise(Legion::CLI::Error, 'private-detail')
+      expect(Legion::CLI::ErrorForwarder).not_to receive(:forward_error)
+      expect(Legion::CLI::Main).to receive(:handle_exception) do |failure, **context|
+        expect(failure.cause).to be_nil
+        expect(failure.message).to eq('Private command failed')
+        expect(context).to include(level: :error, operation: :cli_start)
+        expect(context.to_s).not_to include('private-filename', 'private-detail')
+      end
+      expect { expect { Legion::CLI::Main.start(args) }.to raise_error(SystemExit) }.to output(/Private command failed/).to_stdout
+    end
+
+    it 'propagates a private command programming error without its private message' do
+      expect(Legion::CLI::ErrorForwarder).not_to receive(:forward_error)
+      [NoMethodError, FrozenError, IndexError].each do |type|
+        allow(Legion::CLI::Main).to receive(:normalize_help_args).and_raise(type, 'private-detail')
+        expect { Legion::CLI::Main.start(%w[ai gaia mind]) }.to raise_error(type, /Private command failed/) do |error|
+          expect(error.cause).to be_nil
+          expect(error.message).not_to include('private-detail')
+        end
+      end
+    end
+
+    it 'honors JSON selected on both executable entry points' do
+      args = ['gaia', 'mind', *options, '--json']
+      expected = "#{Legion::JSON.dump(data)}\n"
+      expect { Legion::CLI::Interactive.start(args.dup) }.to output(expected).to_stdout
+      expect { Legion::CLI::Main.start(['ai', *args]) }.to output(expected).to_stdout
+    end
+
+    it 'blocks unencrypted non-loopback calls before reading a credential' do
+      expect(Legion::CLI::Connection).not_to receive(:identity_token)
+      expect(mock_http).not_to receive(:request)
+      expect do
+        expect { described_class.start(['mind', *options, '--host', 'other.example']) }.to raise_error(SystemExit)
+      end.to output(/Use --tls/).to_stdout
+    end
+
+    it 'uses HTTPS without a proxy when requested' do
+      expect { described_class.start(['mind', *options, '--tls', '--host', 'other.example']) }.to output(/GAIA/).to_stdout
+      expect(Net::HTTP).to have_received(:new).with('other.example', 4567, nil)
+      expect(mock_http).to have_received(:use_ssl=).with(true)
+    end
+
+    it 'does not forward credentials through redirects or print private error bodies' do
+      allow(response).to receive(:code).and_return('302')
+      expect do
+        expect { described_class.start(['mind', *options]) }.to raise_error(SystemExit)
+      end.to output(/\A(?!.*Check rollback).*HTTP 302/m).to_stdout
+      expect(mock_http).to have_received(:request).once
+    end
+
+    it 'distinguishes missing authentication from insufficient permissions without exposing private errors' do
+      allow(response).to receive(:code).and_return('401', '403')
+      expect do
+        2.times { expect { described_class.start(['mind', *options]) }.to raise_error(SystemExit) }
+      end.to output(/\A(?!.*Check rollback).*authenticated human.*access denied.*permissions/m).to_stdout
+    end
+
+    it 'posts just an explicit outcome and a stable receipt, leaving the owner to the server' do
+      allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: { recorded: true, goal: goal } }))
+      expect do
+        described_class.start(['feedback', 'goal-1', 'resolved', *options, '--evidence-id', 'ev3'])
+      end.to output(/Recorded resolved.*goal-1.*ev3/).to_stdout
+      expect(mock_http).to have_received(:request) do |request|
+        expect(request).to be_a(Net::HTTP::Post)
+        expect(request.path).to eq('/api/gaia/goals/goal-1/feedback')
+        expect(Legion::JSON.load(request.body)).to eq(outcome: 'resolved', evidence_id: 'ev3')
+      end
+    end
+
+    it 'rejects invalid references and unknown outcomes without dispatch' do
+      expect(mock_http).not_to receive(:request)
+      expect do
+        expect { described_class.start(['feedback', '../other', 'resolved', *options]) }.to raise_error(SystemExit)
+        expect { described_class.start(['feedback', 'goal-1', 'guess', *options]) }.to raise_error(SystemExit)
+      end.to output(/Invalid goal.*Choose one/m).to_stdout
+    end
+
+    context 'with learned concepts' do
+      let(:id) { '2' * 64 }
+      let(:concept) do
+        { id: id, kind: 'preference', scope: 'standing', topic: 'Revisión', value: 'Comparar las dos versiones',
+          source: 'human', confidence: 0.82, tentative: true, evidence_count: 3 }
+      end
+
+      def with_stdin(content:, **)
+        previous = $stdin
+        $stdin = StringIO.new(content)
+        yield
+      ensure
+        $stdin = previous
+      end
+
+      def expect_request(method:, path:, body: nil, **)
+        expect(mock_http).to have_received(:request) do |request|
+          expect(request.method).to eq(method)
+          expect(request.path).to eq(path)
+          expect(request['Authorization']).to eq('Bearer header.payload.signature')
+          expect(request.body && Legion::JSON.load(request.body)).to eq(body)
+        end
+      end
+
+      it 'lists tentative items and their IDs separately from a confirmed record' do
+        known = concept.merge(id: 'a' * 64, tentative: false)
+        payload = { concepts: [concept, known], count: 2, total: 4 }
+        allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: payload }))
+        expect { described_class.start(['concepts', '--limit', '2', *options]) }
+          .to output(/2 of 4.*#{id}.*hypothesis.*Revisión.*preference/m).to_stdout
+        expect_request(method: 'GET', path: '/api/gaia/concepts?limit=2')
+      end
+
+      it 'reads an exact item with a safe terminal rendering' do
+        item = concept.merge(value: "日本語\e[2J\u202e")
+        allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: { concept: item } }))
+        expect { described_class.start(['concept', id, *options]) }
+          .to output(/\A(?!.*[\e\u202e]).*hypothesis.*日本語.*Evidence.*3/m).to_stdout
+        expect_request(method: 'GET', path: "/api/gaia/concepts/#{id}")
+      end
+
+      it 'rejects a mismatched returned ID before exposing any fields' do
+        allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: { concept: concept.merge(id: '1' * 64) } }))
+        expect do
+          expect { described_class.start(['concept', id, '--json', *options]) }.to raise_error(SystemExit)
+        end.to output(/\A(?!.*Revisión).*different item/m).to_stdout
+      end
+
+      it 'requires confirmation before either kind of forgetting' do
+        expect(mock_http).not_to receive(:request)
+        expect do
+          expect { described_class.start(['forget', id, *options]) }.to raise_error(SystemExit)
+          expect { described_class.start(['feedback', 'goal-1', 'forgotten', *options]) }.to raise_error(SystemExit)
+        end.to output(/requires --confirm.*requires --confirm/m).to_stdout
+      end
+
+      it 'validates even local request constraints before dispatch' do
+        expect(mock_http).not_to receive(:request)
+        expect do
+          expect { described_class.start(['concepts', '--limit', '101', *options]) }.to raise_error(SystemExit)
+          expect { described_class.start(['concept', '../unscoped', *options]) }.to raise_error(SystemExit)
+        end.to output(/whole number.*full concept ID/m).to_stdout
+      end
+
+      it 'sends a correction via a bounded UTF-8 stdin line and never echoes it on success' do
+        replacement = '受付担当者向けに日本語で要約する'
+        allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: { recorded: true, concept: { value: replacement } } }))
+        with_stdin(content: "#{replacement}\n") do
+          expect { described_class.start(['correct', id, '--json', '--evidence-id', 'ev1', *options]) }
+            .to output(/\A(?!.*受付).*corrected.*ev1/m).to_stdout
+        end
+        expect_request(method: 'POST', path: "/api/gaia/concepts/#{id}/feedback",
+                       body: { outcome: 'corrected', evidence_id: 'ev1', replacement: replacement })
+      end
+
+      it 'rejects a missing explicitly requested token file before reading replacement text' do
+        expect($stdin).not_to receive(:read)
+        expect(mock_http).not_to receive(:request)
+        expect do
+          expect { described_class.start(['correct', id, '--identity-token-file', "#{token_path}.absent"]) }.to raise_error(SystemExit)
+        end.to output(/token/i).to_stdout
+      end
+
+      it 'accepts neither oversized multibyte, blank nor multiline replacements' do
+        expect(mock_http).not_to receive(:request)
+        ["\n", "secret\nsecond", '例' * 107, "bad\xFF".b].each do |input|
+          with_stdin(content: input) do
+            expect do
+              expect { described_class.start(['correct', id, *options]) }.to raise_error(SystemExit)
+            end.to output(/\A(?!.*secret).*UTF-8/m).to_stdout
+          end
+        end
+      end
+
+      it 'marks a held concept on the list and shows both owner actions in its detail view' do
+        held = concept.merge(forget_pending: true)
+        allow(response).to receive(:body).and_return(
+          Legion::JSON.dump({ data: { concepts: [held], count: 1, total: 1 } }),
+          Legion::JSON.dump({ data: { concept: held } })
+        )
+        expect { described_class.start(['concepts', *options]) }.to output(/#{id}.*hypothesis.*on hold.*Revisión/m).to_stdout
+        expect { described_class.start(['concept', id, *options]) }.to output(/on hold.*keep ID.*forget ID --confirm/m).to_stdout
+      end
+
+      { 'confirm' => 'confirmed', 'reject' => 'rejected', 'keep' => 'kept' }.each do |command, outcome|
+        it "submits #{outcome} with only the supplied receipt and path ID" do
+          allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: { recorded: true } }))
+          expect { described_class.start([command, id, '--evidence-id', 'ev2', *options]) }.to output(/#{outcome}/).to_stdout
+          expect_request(method: 'POST', path: "/api/gaia/concepts/#{id}/feedback", body: { outcome: outcome, evidence_id: 'ev2' })
+        end
+      end
+
+      it 'requires exact confirmation for DELETE and never sends an identity in the payload' do
+        allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: { recorded: true } }))
+        expect { described_class.start(['forget', id, '--confirm', '--evidence-id', 'ev3', *options]) }.to output(/forgotten/).to_stdout
+        expect_request(method: 'DELETE', path: "/api/gaia/concepts/#{id}", body: { confirm: true, evidence_id: 'ev3' })
+      end
+
+      it 'reports a failed mutation without printing the response body or marking success' do
+        allow(response).to receive_messages(code: '409', body: 'private value')
+        expect do
+          expect { described_class.start(['confirm', id, '--json', *options]) }.to raise_error(SystemExit)
+        end.to output(/\A(?!.*private value).*not recorded/m).to_stdout
+      end
+    end
+
+    context 'with a personal pursuit' do
+      let(:pursuit) do
+        { id: 'goal-2', objective: 'Preparar una lista', status: 'ready', stage: 'feedback', evidence_count: 4, verified: true,
+          artifact: { title: 'Lista', body: "Primer punto\nSegundo punto" } }
+      end
+
+      it 'prints work only on an explicit verified detail request' do
+        allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: { goal: pursuit } }))
+        expect { described_class.start(['goal', 'goal-2', *options]) }
+          .to output(/Preparar una lista.*Evidence.*4.*Lista.*Primer punto\nSegundo punto/m).to_stdout
+        expect(mock_http).to have_received(:request) do |request|
+          expect(request.path).to eq('/api/gaia/goals/goal-2')
+        end
+      end
+
+      it 'does not expose an unverified draft through the detail command' do
+        allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: { goal: pursuit.merge(verified: false) } }))
+        expect { described_class.start(['goal', 'goal-2', '--json', *options]) }.to output(/\A(?!.*Primer punto).*goal-2/m).to_stdout
+      end
+
+      it 'shows a safe explanation, numbered steps and verification criteria for an owner' do
+        plan = pursuit.merge(
+          why: "Para facilitar la revisión\e[0m", steps: %w[Comparar Revisar], criteria: ["Verificar el margen\u202e"],
+          constraint_count: 2, replans: 1
+        )
+        allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: { goal: plan } }))
+        output = capture_stdout { described_class.start(['goal', 'goal-2', *options]) }
+        expect(output).not_to match(/[\e\u202e]/)
+        expect(output).to match(/Why.*revisión.*Constraints.*2.*Replans.*1/m)
+        expect(output).to match(/Steps.*1\. Comparar.*2\. Revisar.*criteria.*Verificar el margen/m)
+      end
+
+      it 'keeps pending work on hold and offers keep or explicit forgetting without displaying the artifact' do
+        held = pursuit.merge(forget_pending: true)
+        allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: { goal: held } }))
+        expect { described_class.start(['goal', 'goal-2', *options]) }
+          .to output(/\A(?!.*Primer punto).*on hold.*feedback ID kept.*feedback ID forgotten --confirm/m).to_stdout
+        expect { described_class.start(['goal', 'goal-2', '--json', *options]) }
+          .to output(/\A(?!.*Primer punto).*forget_pending.*true/m).to_stdout
+      end
+
+      it 'surfaces held knowledge, legacy goals and pursuits without advertising work or choosing a held goal' do
+        held = pursuit.merge(forget_pending: true)
+        held_goal = goal.merge(forget_pending: true)
+        result = data.merge(goals: [held_goal], selected_goal: held_goal, pursuits: [held], selected_pursuit: held,
+                            concepts: [{ id: 'a' * 64, forget_pending: true }], hypotheses: [{ id: 'b' * 64, forget_pending: true }])
+        allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: result }))
+        output = capture_stdout { described_class.start(['mind', *options]) }
+        expect(output).not_to match(/work ready|Read a new example|Primer punto/)
+        expect(output).to match(/No active goal.*a{64}.*on hold.*b{64}.*on hold.*goal-1.*on hold.*goal-2.*on hold/m)
+      end
+
+      it 'directs the owner of a paused dependent goal to its concept, with no goal-level decision or artifact' do
+        held = pursuit.merge(paused: true)
+        allow(response).to receive(:body).and_return(
+          Legion::JSON.dump({ data: { pursuits: [held], selected_pursuit: pursuit } }),
+          Legion::JSON.dump({ data: { goal: held } })
+        )
+        report = capture_stdout { described_class.start(['mind', *options]) }
+        detail = capture_stdout { described_class.start(['goal', 'goal-2', *options]) }
+        expect(report).to match(/No active goal.*goal-2 is paused.*concept on hold/m)
+        expect(detail).to include('goal-2 is paused')
+        expect(report + detail).not_to match(/feedback ID kept|Primer punto|work ready/)
+      end
+
+      it 'summarizes the stage in the human report without showing artifact bodies' do
+        result = data.merge(pursuits: [pursuit], selected_pursuit: pursuit, concepts: [{ id: 1 }], hypotheses: [{ id: 2 }])
+        allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: result }))
+        expect { described_class.start(['mind', *options]) }.to output(/\A(?!.*Primer punto).*Evidence.*4.*Concepts.*1.*goal-2.*work ready/m).to_stdout
+      end
+
+      %w[helpful unhelpful cancelled kept forgotten retry].each do |outcome|
+        it "submits pursuit outcome #{outcome}" do
+          allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: { recorded: true } }))
+          flags = outcome == 'forgotten' ? ['--confirm'] : []
+          expect { described_class.start(['feedback', 'goal-2', outcome, '--evidence-id', 'proof-1', *flags, *options]) }
+            .to output(/Recorded #{outcome}/).to_stdout
+          expect(mock_http).to have_received(:request) do |request|
+            expected = { outcome: outcome, evidence_id: 'proof-1' }
+            expected[:confirm] = true if outcome == 'forgotten'
+            expect(Legion::JSON.load(request.body)).to eq(expected)
+          end
+        end
+      end
+    end
   end
 
   describe '#status -- daemon running' do

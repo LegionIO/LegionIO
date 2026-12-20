@@ -1,7 +1,10 @@
 # frozen_string_literal: true
 
+require 'legion/exception'
+require 'legion/logging/helper'
 require 'sinatra/base'
 require 'legion/json'
+require 'legion/transport'
 require_relative 'events'
 require_relative 'readiness'
 require_relative 'api/default_settings'
@@ -27,6 +30,7 @@ require_relative 'api/coldstart'
 require_relative 'api/gaia'
 require_relative 'api/openapi'
 require_relative 'api/rbac'
+require 'legion/api/token'
 require_relative 'api/auth'
 require_relative 'api/auth_teams'
 require_relative 'api/auth_worker'
@@ -67,6 +71,8 @@ require_relative 'api/graphql' if defined?(GraphQL)
 
 module Legion
   class API < Sinatra::Base
+    include Legion::Logging::Helper
+
     START_TIME = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
 
     helpers Legion::API::Helpers
@@ -74,6 +80,7 @@ module Legion
 
     set :show_exceptions, false
     set :raise_errors, false
+    set :dump_errors, false
     set :public_folder, File.expand_path('../../public', __dir__)
     set :static, true
 
@@ -129,14 +136,15 @@ module Legion
     # Global error handlers
     not_found do
       content_type :json
-      Legion::Logging.warn "API #{request.request_method} #{request.path_info} returned 404: no route matches"
+      path = Legion::API::Middleware::RequestLogger.private_scope(path: request.path_info) || request.path_info
+      log.warn "API #{request.request_method} #{path} returned 404: no route matches"
       Legion::JSON.dump({
                           task_id:         nil,
                           conversation_id: nil,
                           status:          'failed',
                           error:           {
                             code:    404,
-                            message: "no route matches #{request.request_method} #{request.path_info}"
+                            message: "no route matches #{request.request_method} #{path}"
                           },
                           meta:            { timestamp: Time.now.utc.iso8601, node: Legion::Settings[:client][:name] }
                         })
@@ -145,12 +153,16 @@ module Legion
     error do
       content_type :json
       err = env['sinatra.error']
-      Legion::Logging.log_exception(err, payload_summary: "API #{request.request_method} #{request.path_info} returned 500", component_type: :api)
+      scope = Legion::API::Middleware::RequestLogger.private_scope(path: request.path_info)
+      failure = Legion::Exception::PrivateError.isolate(error: err, message: 'Private request failed', sensitive: !scope.nil?) do |report|
+        handle_exception(report, level: :error, operation: :api_request, method: request.request_method,
+                                 path: scope || request.path_info, status: 500, error_class: err.class.name)
+      end
       Legion::JSON.dump({
                           task_id:         nil,
                           conversation_id: nil,
                           status:          'failed',
-                          error:           { code: 500, message: err.message },
+                          error:           { code: 500, message: failure.message },
                           meta:            { timestamp: Time.now.utc.iso8601, node: Legion::Settings[:client][:name] }
                         })
     end
@@ -195,7 +207,7 @@ module Legion
     register Routes::Transport unless router.library_names.include?('transport')
     register Routes::Workers
     register Routes::Coldstart
-    register Routes::Gaia unless router.library_names.include?('gaia')
+    mount_library_routes('gaia', Legion::API::Routes::Gaia, 'Legion::Gaia::Routes')
     register Routes::Rbac unless router.library_names.include?('rbac')
     register Routes::Auth
     register Routes::AuthTeams

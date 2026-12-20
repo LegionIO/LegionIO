@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require 'legion/cli/chat_command'
+require 'legion/exception'
+require 'legion/logging/helper'
 
 module Legion
   module CLI
@@ -13,6 +15,8 @@ module Legion
         TOKEN_ESTIMATE_RATIO = 4 # ~4 chars per token
 
         class << self
+          include Legion::Logging::Helper
+
           def compact(session, strategy: :auto)
             messages = session.chat.messages.map(&:to_h)
             return { compacted: false, reason: 'too_few_messages' } if messages.length < 4
@@ -63,7 +67,7 @@ module Legion
               end
             end
 
-            apply_messages(session, messages)
+            apply_messages(session: session, messages: messages)
             results[:compacted] = results[:steps].any?
             results[:final_count] = messages.length
             results
@@ -72,7 +76,7 @@ module Legion
           def dedup_only(session, messages)
             dedup_result = try_dedup(messages)
             if dedup_result && dedup_result[:removed].positive?
-              apply_messages(session, dedup_result[:messages])
+              apply_messages(session: session, messages: dedup_result[:messages])
               { compacted: true, strategy: :dedup, removed: dedup_result[:removed],
                 final_count: dedup_result[:messages].length }
             else
@@ -98,8 +102,12 @@ module Legion
             return nil unless compressor_available?
 
             Legion::LLM::Compressor.deduplicate_messages(messages, threshold: 0.85)
-          rescue StandardError => e
-            log_debug("dedup failed: #{e.message}")
+          rescue FrozenError
+            raise
+          rescue RuntimeError, SystemCallError, IOError => e
+            Legion::Exception::PrivateError.isolate(error: e, message: 'Chat dedup failed') do |failure|
+              handle_exception(failure, level: :warn, operation: :chat_dedup, error_class: failure.error_class)
+            end
             nil
           end
 
@@ -112,22 +120,22 @@ module Legion
               msg.merge(content: compressed_content)
             end
             { messages: compressed }
-          rescue StandardError => e
-            log_debug("compress failed: #{e.message}")
+          rescue FrozenError
+            raise
+          rescue RuntimeError, SystemCallError, IOError => e
+            Legion::Exception::PrivateError.isolate(error: e, message: 'Chat compress failed') do |failure|
+              handle_exception(failure, level: :warn, operation: :chat_compress, error_class: failure.error_class)
+            end
             nil
           end
 
-          def apply_messages(session, messages)
+          def apply_messages(session:, messages:)
             session.chat.reset_messages!
-            messages.each { |msg| session.chat.add_message(msg) }
+            messages.each { |msg| session.chat.add_message(**msg) }
           end
 
           def compressor_available?
             defined?(Legion::LLM::Compressor)
-          end
-
-          def log_debug(msg)
-            Legion::Logging.debug("ContextManager: #{msg}")
           end
         end
       end

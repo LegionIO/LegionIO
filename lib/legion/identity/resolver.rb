@@ -1,6 +1,10 @@
 # frozen_string_literal: true
 
 require 'securerandom'
+require 'legion/exception'
+require 'legion/settings'
+require 'legion/identity/process'
+require 'legion/identity/trust'
 require 'fileutils'
 require 'concurrent/array'
 require 'concurrent/atomic/atomic_reference'
@@ -72,11 +76,17 @@ module Legion
           composite
         end
 
-        def upgrade!(provider, result)
+        # Published lex-identity-entra validators pass the provider and result
+        # positionally. New callers use the named identity operation.
+        def upgrade!(provider, result, **)
+          upgrade_identity!(provider: provider, result: result)
+        end
+
+        def upgrade_identity!(provider:, result:, **)
           current = @composite.get
           return unless current
 
-          log.debug("upgrade!: provider=#{provider.provider_name} trust=#{provider.trust_level} current_canonical=#{current[:canonical_name]}")
+          log.debug("Identity upgrade provider=#{provider.provider_name} trust=#{provider.trust_level}")
 
           new_trust = provider.trust_level
           new_canonical = result[:canonical_name] || current[:canonical_name]
@@ -87,13 +97,7 @@ module Legion
           # This prevents an accidental downgrade if upgrade! is called with a
           # lower-trust provider such as one with :unverified trust.
           current_trust = current[:trust]
-          effective_trust = if defined?(Legion::Identity::Trust) &&
-                               Legion::Identity::Trust.respond_to?(:above?) &&
-                               Legion::Identity::Trust.above?(new_trust, current_trust)
-                              new_trust
-                            else
-                              current_trust
-                            end
+          effective_trust = Legion::Identity::Trust.above?(new_trust, current_trust) ? new_trust : current_trust
 
           new_aliases = current[:aliases].dup
           provider_identity = result[:provider_identity]
@@ -109,7 +113,7 @@ module Legion
             resolved_at: Time.now
           }
 
-          updated = current.merge(
+          updated = current.except(:db_principal_id, :db_identity_id).merge(
             canonical_name: new_canonical,
             trust:          effective_trust,
             source:         provider.provider_name,
@@ -118,19 +122,35 @@ module Legion
           )
 
           handle_canonical_change(current[:canonical_name], new_canonical, updated) if canonical_changed
+          # Only the provider completing this upgrade can supply its alias.
+          aliases = provider_identity ? { provider.provider_name => [provider_identity] } : {}
+          persist_to_db(updated, aliases: aliases)
 
           @composite.set(updated)
-          Legion::Identity::Process.bind!(provider, updated) if defined?(Legion::Identity::Process)
-
-          if Legion::Settings.respond_to?(:loader) && Legion::Settings.loader.respond_to?(:settings)
-            Legion::Settings.loader.settings[:client] ||= {}
-            Legion::Settings.loader.settings[:client][:name] = Legion::Identity::Process.queue_prefix
-          end
+          bind_process!(provider: provider, identity: updated)
 
           persist_identity_json(new_canonical, updated[:kind]) unless new_trust == :unverified
 
-          log.debug("upgrade!: complete canonical=#{new_canonical} trust=#{effective_trust} canonical_changed=#{canonical_changed}")
+          log.debug("Identity upgrade complete trust=#{effective_trust} canonical_changed=#{canonical_changed}")
           updated
+        end
+
+        # The Mesh queue is named by the active host. A preference response
+        # must use that same name, including after an identity upgrade.
+        def sync_mesh_client!(**)
+          name = Legion::Settings[:client][:name]
+          name = nil unless name.is_a?(String) && !name.strip.empty?
+          extensions = Legion::Settings[:extensions]
+          mesh = extensions[:mesh]
+          unless mesh.nil? || mesh.is_a?(Hash)
+            log.warn 'Cannot attach a peer identity to a malformed Mesh configuration'
+            return
+          end
+
+          mesh = {} if mesh.nil?
+          return if mesh[:client_name] == name
+
+          Legion::Settings.set_prop(:extensions, extensions.merge(mesh: mesh.merge(client_name: name)))
         end
 
         def resolved?
@@ -385,17 +405,16 @@ module Legion
           providers_map
         end
 
+        def bind_process!(provider:, identity:)
+          Legion::Identity::Process.bind!(provider, identity)
+          Legion::Settings.set_prop(:client, Legion::Settings[:client].merge(name: Legion::Identity::Process.queue_prefix))
+          sync_mesh_client!
+        end
+
         def bind_and_persist(winning_provider, composite, trust_level)
           log.debug("bind_and_persist: binding provider=#{winning_provider.provider_name} trust=#{trust_level}")
-          Legion::Identity::Process.bind!(winning_provider, composite) if defined?(Legion::Identity::Process)
-
-          if Legion::Settings.respond_to?(:loader) && Legion::Settings.loader.respond_to?(:settings)
-            Legion::Settings.loader.settings[:client] ||= {}
-            Legion::Settings.loader.settings[:client][:name] = Legion::Identity::Process.queue_prefix
-            log.debug("bind_and_persist: client name set to #{Legion::Identity::Process.queue_prefix}")
-          end
-
           persist_to_db(composite)
+          bind_process!(provider: winning_provider, identity: composite)
           persist_identity_json(composite[:canonical_name], composite[:kind]) unless trust_level == :unverified
 
           @composite.set(composite)
@@ -403,7 +422,7 @@ module Legion
           log.debug('bind_and_persist: resolved=true')
         end
 
-        def persist_to_db(composite)
+        def persist_to_db(composite, aliases: composite[:aliases])
           unless defined?(Legion::Data) && Legion::Data.respond_to?(:connected?) && Legion::Data.connected?
             log.debug('persist_to_db: skipped — Legion::Data not connected')
             return
@@ -416,7 +435,7 @@ module Legion
 
           upsert_providers(composite, provider_model, now)
           principal = upsert_principal(composite, now)
-          upsert_identities(composite, provider_model, principal, now)
+          identity_id = upsert_identities(aliases: aliases, source: composite[:source], principal: principal, now: now)
 
           audit_model.create(
             principal_id:   principal.id,
@@ -434,8 +453,12 @@ module Legion
             node_ref:       composite[:node_id],
             session_ref:    @session_id
           )
-        rescue StandardError => e
-          log.warn("DB persistence failed: #{e.message}")
+          return unless principal[:active]
+
+          composite[:db_principal_id] = principal.id
+          composite[:db_identity_id] = identity_id
+        rescue Sequel::Error, IOError, SystemCallError => e
+          handle_exception(e, level: :warn, operation: 'identity.resolver.persist_to_db')
         end
 
         def upsert_providers(composite, provider_model, now)
@@ -475,16 +498,19 @@ module Legion
           end
         end
 
-        def upsert_identities(composite, provider_model, principal, now)
+        def upsert_identities(aliases:, source:, principal:, now:, **)
           identity_model = Legion::Data::Model::Identity::Identity
-          composite[:aliases]&.each do |provider_name, identities|
-            provider_row = provider_model.where(name: provider_name.to_s).first
+          identity_id = nil
+          aliases.each do |provider_name, identities|
+            provider_row = Legion::Data::Model::Identity::Provider.where(name: provider_name.to_s).first
             next unless provider_row
 
             Array(identities).each do |ident|
-              upsert_single_identity(identity_model, principal, provider_row, ident, now)
+              row = upsert_single_identity(identity_model, principal, provider_row, ident, now)
+              identity_id = row.id if provider_name == source && identities.one? && row[:active]
             end
           end
+          identity_id
         end
 
         def upsert_single_identity(identity_model, principal, provider_row, ident, now)
@@ -519,14 +545,9 @@ module Legion
         end
 
         def handle_canonical_change(old_canonical, new_canonical, _composite)
-          if Legion::Settings.respond_to?(:loader)
-            settings = Legion::Settings.loader.settings
-            settings[:client] ||= {}
-            settings[:client][:name] = new_canonical
-          end
+          return unless Legion::Settings[:data][:connected] == true
 
-          return unless defined?(Legion::Data) && Legion::Data.respond_to?(:connected?) && Legion::Data.connected?
-
+          require 'legion/data'
           old_principal = Legion::Data::Model::Identity::Principal.where(canonical_name: old_canonical).first
           Legion::Data::Model::Identity::AuditLog.create(
             principal_id:   old_principal&.id,
@@ -534,8 +555,12 @@ module Legion
             provider_name:  'resolver',
             detail_payload: Legion::JSON.dump({ old: old_canonical, new: new_canonical })
           )
+        rescue ArgumentError, IndexError, NameError, TypeError, FrozenError, RangeError, ZeroDivisionError
+          raise
         rescue StandardError => e
-          log.warn("canonical change handling failed: #{e.message}")
+          Legion::Exception::PrivateError.isolate(error: e, message: 'Identity change audit failed') do |failure|
+            handle_exception(failure, level: :warn, operation: :identity_change_audit, error_class: failure.error_class)
+          end
         end
       end
 

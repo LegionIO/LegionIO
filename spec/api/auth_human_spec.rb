@@ -28,6 +28,7 @@ RSpec.describe 'Human Auth Flow' do
 
   before do
     allow(Legion::API::Routes::AuthHuman).to receive(:resolve_entra_settings).and_return(entra_settings)
+    allow(Legion::API::Token).to receive(:signing_key).and_return(SecureRandom.hex(32))
   end
 
   def signed_token_for(token_audience)
@@ -36,6 +37,23 @@ RSpec.describe 'Human Auth Flow' do
         iss: 'https://login.microsoftonline.com/tenant-1/v2.0', aud: token_audience, exp: Time.now.to_i + 300 },
       signing_key, 'RS256', { kid: 'human-spec-key' }
     )
+  end
+
+  it 'reports malformed token responses without retaining parser input, causes or credentials' do
+    response = Net::HTTPOK.new('1.1', '200', 'OK')
+    allow(response).to receive(:body).and_return('{"private-response":')
+    allow(Net::HTTP).to receive(:post_form).and_return(response)
+
+    expect(Legion::API::Routes::AuthHuman).to receive(:handle_exception) do |failure, **context|
+      expect(failure).to be_a(Legion::Exception::PrivateError)
+      expect(failure.error_class).to eq('Legion::JSON::ParseError')
+      expect(failure.cause).to be_nil
+      expect(failure.backtrace).not_to be_empty
+      expect(failure.instance_variable_defined?(:@data)).to be(false)
+      expect(failure.full_message).not_to include('private-response', 'private-code')
+      expect(context).to include(level: :warn, operation: :exchange_code)
+    end
+    expect(Legion::API::Routes::AuthHuman.exchange_code(entra: entra_settings, code: 'private-code')).to be_nil
   end
 
   describe 'GET /api/auth/authorize' do
@@ -78,18 +96,43 @@ RSpec.describe 'Human Auth Flow' do
       expect(last_response.status).to eq(400)
     end
 
-    it 'returns 400 when Entra returns an error' do
-      get '/api/auth/callback', { error: 'access_denied', error_description: 'denied' },
+    it 'returns 400 without reflecting or logging private authorization details' do
+      allow(Legion::Logging).to receive(:warn)
+      get '/api/auth/callback', { error: 'access_denied', error_description: 'private-auth-detail' },
           'HTTP_ACCEPT' => 'application/json'
       expect(last_response.status).to eq(400)
+      expect(last_response.body).not_to include('private-auth-detail')
+      expect(Legion::Logging).not_to have_received(:warn).with(/private-auth-detail/)
     end
 
     it 'validates CSRF state token' do
-      allow(Legion::Crypt::JWT).to receive(:verify).with('bad-state')
+      allow(Legion::Crypt::JWT).to receive(:verify).with('bad-state', verification_key: Legion::API::Token.signing_key)
                                                    .and_raise(Legion::Crypt::JWT::Error, 'invalid')
       get '/api/auth/callback', { code: 'auth-code', state: 'bad-state' },
           'HTTP_ACCEPT' => 'application/json'
       expect(last_response.status).to eq(400)
+    end
+
+    it 'requires an OAuth state token before exchanging the code' do
+      expect(Legion::API::Routes::AuthHuman).not_to receive(:exchange_code)
+      get '/api/auth/callback', { code: 'auth-code' }, 'HTTP_ACCEPT' => 'application/json'
+      expect(last_response.status).to eq(400)
+      expect(Legion::JSON.load(last_response.body).dig(:error, :code)).to eq('invalid_state')
+    end
+
+    it 'does not accept a human login token as the state token' do
+      allow(Legion::Crypt::JWT).to receive(:verify).and_return(scope: 'human', sub: 'user')
+      expect(Legion::API::Routes::AuthHuman).not_to receive(:exchange_code)
+      get '/api/auth/callback', { code: 'auth-code', state: 'login-token' }, 'HTTP_ACCEPT' => 'application/json'
+      expect(last_response.status).to eq(400)
+    end
+
+    it 'retains the verified tenant for subject scoping' do
+      expect(Legion::API::Token).to receive(:issue_human_token).with(
+        hash_including(msid: 'user-oid', tenant_id: 'tenant-1', human_verified: true)
+      ).and_return('legion-human-jwt')
+      get '/api/auth/callback', { code: 'auth-code', state: 'state-token' }, 'HTTP_ACCEPT' => 'application/json'
+      expect(last_response.status).to eq(200)
     end
 
     it 'redirects in browser mode' do

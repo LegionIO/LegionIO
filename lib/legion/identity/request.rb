@@ -1,8 +1,15 @@
 # frozen_string_literal: true
 
+require 'legion/logging/helper'
+require 'digest/sha2'
+require 'legion/json'
+
 module Legion
   module Identity
     class Request
+      include Legion::Logging::Helper
+      extend Legion::Logging::Helper
+
       # Maps middleware-emitted source values to the canonical credential enum.
       # :local is emitted by Middleware#system_principal for unauthenticated loopback
       # requests and must normalize to :system to maintain audit trail consistency.
@@ -20,14 +27,16 @@ module Legion
 
       alias id principal_id
 
-      def initialize(principal_id:, canonical_name:, kind:, groups: [], roles: [], source: nil, metadata: {}) # rubocop:disable Metrics/ParameterLists
+      def initialize(principal_id:, canonical_name:, kind:, **attributes)
         @principal_id   = principal_id
         @canonical_name = canonical_name
         @kind           = kind
-        @groups         = groups.freeze
-        @roles          = roles.freeze
-        @source         = SOURCE_NORMALIZATION.fetch(source&.to_sym, source)
-        @metadata       = metadata.freeze
+        @groups         = attributes.fetch(:groups, []).freeze
+        @roles          = attributes.fetch(:roles, []).freeze
+        source = attributes[:source]
+        @source = Legion::Identity::Request::SOURCE_NORMALIZATION.fetch(source&.to_sym, source)
+        @metadata = attributes.fetch(:metadata, {}).freeze
+        @scope = attributes[:scope]
         freeze
       end
 
@@ -42,13 +51,11 @@ module Legion
       # resolved_roles is the final merged set of Entra app roles + group-derived RBAC
       # roles (populated by Identity::Middleware before calling this method).
       # The source value is normalized via SOURCE_NORMALIZATION at construction time.
-      def self.from_auth_context(claims_hash)
+      def self.from_auth_context(**claims_hash)
         raw_name = claims_hash[:name] || claims_hash[:preferred_username] || ''
         stripped = raw_name.to_s.strip.downcase
         stripped = stripped.split('@', 2).first if stripped.include?('@')
         canonical = stripped.gsub('.', '-').gsub(/[^a-z0-9_-]/, '')
-        raw_source = claims_hash[:source]&.to_sym
-        normalized_source = SOURCE_NORMALIZATION.fetch(raw_source, raw_source)
 
         new(
           principal_id:   claims_hash[:sub],
@@ -56,7 +63,8 @@ module Legion
           kind:           claims_hash[:kind] || :human,
           groups:         claims_hash[:groups] || [],
           roles:          Array(claims_hash[:resolved_roles]),
-          source:         normalized_source
+          source:         claims_hash[:source]&.to_sym,
+          scope:          claims_hash[:principal_scope]
         )
       end
 
@@ -81,15 +89,13 @@ module Legion
       end
 
       # Pipeline-compatible caller hash (matches legion-llm pipeline format).
-      def to_caller_hash
-        {
-          requested_by: {
-            id:         principal_id,
-            identity:   canonical_name,
-            type:       kind,
-            credential: source
-          }
-        }
+      def to_caller_hash(**)
+        requested_by = { id: principal_id, identity: canonical_name, type: kind, credential: source }
+        if kind == :human && !principal_id.to_s.strip.empty?
+          # Keep the existing issuer-scoped key for previously saved login histories.
+          requested_by[:principal_id] = @scope ? "human:#{Digest::SHA256.hexdigest(Legion::JSON.dump(@scope))}" : principal_id
+        end
+        { requested_by: requested_by }
       end
     end
   end

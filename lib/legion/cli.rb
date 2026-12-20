@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/exception'
+require 'legion/logging/helper'
 require 'thor'
 # gemspec dependencies are installed, not loaded: the CLI entry must require
 # the core constants the commands reference unconditionally (post-#266).
@@ -91,26 +93,40 @@ module Legion
     end
 
     class Main < Thor
+      extend Legion::Logging::Helper
+
       def self.exit_on_failure?
         true
       end
 
       def self.start(given_args = ARGV, config = {})
         super(normalize_help_args(given_args), config)
-      rescue Legion::CLI::Error => e
-        Legion::Logging.error("CLI::Main.start CLI error: #{e.message}")
-        formatter = Output::Formatter.new(json: given_args.include?('--json'), color: !given_args.include?('--no-color'))
-        ErrorHandler.format_error(e, formatter)
-        ErrorForwarder.forward_error(e, command: given_args.join(' '))
-        exit(1)
+      rescue ArgumentError, IndexError, NameError, TypeError, FrozenError, RangeError, ZeroDivisionError, NotImplementedError => e
+        raise unless private_command?(args: given_args)
+
+        raise e.class, 'Private command failed', cause: nil
       rescue StandardError => e
-        Legion::Logging.error("CLI::Main.start unexpected error: #{e.message}")
-        wrapped = ErrorHandler.wrap(e)
-        formatter = Output::Formatter.new(json: given_args.include?('--json'), color: !given_args.include?('--no-color'))
-        ErrorHandler.format_error(wrapped, formatter)
-        ErrorForwarder.forward_error(e, command: given_args.join(' '))
+        private_request = private_command?(args: given_args)
+        failure = Legion::Exception::PrivateError.isolate(error: e, message: 'Private command failed', sensitive: private_request) do |report|
+          handle_exception(report, level: :error, operation: :cli_start, error_class: e.class.name)
+        end
+        formatter = Legion::CLI::Output::Formatter.new(json: given_args.include?('--json'), color: !given_args.include?('--no-color'))
+
+        # Private commands may contain both credentials and personal text.
+        if private_request
+          formatter.error(failure.message)
+        else
+          wrapped = e.is_a?(Legion::CLI::Error) ? e : Legion::CLI::ErrorHandler.wrap(e)
+          Legion::CLI::ErrorHandler.format_error(wrapped, formatter)
+          Legion::CLI::ErrorForwarder.forward_error(e, command: given_args.join(' '))
+        end
         exit(1)
       end
+
+      def self.private_command?(args:, **)
+        args.intersect?(%w[chat ask gaia]) || args.any? { |arg| arg.start_with?('--identity-token-file', '--identity_token_file') }
+      end
+      private_class_method :private_command?
 
       def self.normalize_help_args(given_args)
         args = Array(given_args).dup

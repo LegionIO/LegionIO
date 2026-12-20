@@ -17,6 +17,19 @@ RSpec.describe Legion::Process do
     described_class.quit_flag = nil
   end
 
+  it 'does not report a successful process shutdown while GAIA is still draining' do
+    allow(process.log).to receive(:info)
+    expect(process.log).to receive(:warn).with(/GAIA did not finish draining/)
+    allow(process).to receive(:check_pid)
+    allow(process).to receive(:write_pid)
+    allow(process).to receive(:trap_signals)
+    allow(process).to receive(:retrap_after_puma)
+    allow(process).to receive(:quit).and_return(true)
+    allow(Legion).to receive(:shutdown).and_return(stopped: false, quiescing: true, component: :gaia)
+    expect { process.run! }.to raise_error(SystemExit) { |error| expect(error.status).to eq(1) }
+    expect(process.log).not_to have_received(:info).with(/Goodbye/)
+  end
+
   describe '#quit' do
     it 'returns false when AtomicBoolean is false' do
       process.instance_variable_set(:@quit, Concurrent::AtomicBoolean.new(false))
@@ -32,6 +45,16 @@ RSpec.describe Legion::Process do
       process.instance_variable_set(:@quit, nil)
       expect(process.quit).to be false
     end
+  end
+
+  it 'returns failure when extension timers could not finish before exit' do
+    allow(process).to receive(:check_pid)
+    allow(process).to receive(:write_pid)
+    allow(process).to receive(:trap_signals)
+    allow(process).to receive(:retrap_after_puma)
+    allow(process).to receive(:quit).and_return(true)
+    allow(Legion).to receive(:shutdown).and_return(stopped: false, quiescing: true, component: :extensions)
+    expect { process.run! }.to raise_error(SystemExit) { |error| expect(error.status).to eq(1) }
   end
 
   describe '.quit_flag' do

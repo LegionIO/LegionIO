@@ -2,16 +2,20 @@
 
 require 'legion/logging'
 require 'legion/extensions/core'
+require 'legion/extensions/actors/timed'
 require 'legion/extensions/catalog'
 require 'legion/extensions/handle_registry'
 require 'legion/extensions/permissions'
 require 'legion/runner'
+require 'timeout'
 
 module Legion
   module Extensions
     SUBMODULE_SKIP = %i[VERSION Actor Actors Runners Helpers Transport Data].freeze
 
     class << self
+      include Legion::Logging::Helper
+
       def setup
         hook_extensions
       end
@@ -54,68 +58,78 @@ module Legion
 
       attr_reader :local_tasks
 
-      def shutdown # rubocop:disable Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
+      def timers_pending?(**)
+        @running_instances&.any? { |actor| actor.is_a?(Legion::Extensions::Actors::Timed) && !actor.timer_drained? } == true
+      end
+
+      def shutdown(**)
         return nil if @loaded_extensions.nil?
 
-        deadline = Legion::Settings.dig(:extensions, :shutdown_timeout) || 15
-        shutdown_start = Time.now
+        shutdown_start = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+        deadline = shutdown_start + Legion::Settings[:extensions][:shutdown_timeout]
 
         transition_loaded_extensions(:stopping)
 
+        @running_instances&.each do |instance|
+          instance.cancel if instance.respond_to?(:cancel)
+        rescue IOError, SystemCallError, Timeout::Error => e
+          handle_exception(e, level: :warn, operation: :cancel_extension_actor)
+        end
+
         if @subscription_pool
           @subscription_pool.shutdown
-          @subscription_pool.kill unless @subscription_pool.wait_for_termination(5)
+          remaining = deadline - ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+          @subscription_pool.kill unless remaining.positive? && @subscription_pool.wait_for_termination(remaining)
           @subscription_pool = nil
         end
 
-        # Cancel all running instances (real objects, not new instances)
-        @running_instances&.each do |instance|
-          instance.cancel if instance.respond_to?(:cancel)
-        rescue StandardError => e
-          Legion::Logging.debug "Extension shutdown cancel failed: #{e.message}"
+        # Stop every producer before waiting. A shared deadline bounds the
+        # entire drain, even when several long-running timers are active.
+        @running_instances&.grep(Legion::Extensions::Actors::Timed)&.each do |actor|
+          next if actor.wait_for_timer(deadline: deadline)
+
+          log.warn "Timer callback still active for #{actor.class}. Keeping its dependencies open."
+          return :quiescing
         end
 
-        # Wait for in-flight work to drain, up to deadline
-        remaining = deadline - (Time.now - shutdown_start)
-        if remaining.positive?
-          drain_start = Time.now
-          loop do
-            elapsed = Time.now - drain_start
-            break if elapsed >= remaining
-
-            still_active = @running_instances&.any? do |inst|
-              (inst.respond_to?(:channel) && inst.instance_variable_get(:@queue)&.channel&.open?) ||
-                (inst.instance_variable_get(:@timer).respond_to?(:running?) && inst.instance_variable_get(:@timer).running?) ||
-                (inst.instance_variable_get(:@loop) == true)
-            end
-            break unless still_active
-
-            sleep 0.25
-          end
-        end
-
-        # Force-close any channels still open after deadline
-        elapsed = Time.now - shutdown_start
-        if elapsed >= deadline
-          Legion::Logging.warn "Shutdown deadline (#{deadline}s) reached, force-closing remaining actors"
-          @running_instances&.each do |inst|
-            queue = inst.instance_variable_get(:@queue)
-            queue&.channel&.close if queue&.channel.respond_to?(:close) && queue.channel.open?
-            timer = inst.instance_variable_get(:@timer)
-            timer&.kill if timer.respond_to?(:kill)
-            inst.instance_variable_set(:@loop, false) if inst.instance_variable_defined?(:@loop)
-          rescue StandardError => e
-            Legion::Logging.debug "Force-close failed: #{e.message}"
-          end
-        end
+        drain_remaining_actors(deadline: deadline)
 
         @running_instances&.clear
 
         Legion::Dispatch.shutdown if defined?(Legion::Dispatch) && Legion::Dispatch.instance_variable_get(:@dispatcher)
 
         transition_loaded_extensions(:stopped) { |name| unregister_capabilities(name) }
-        Legion::Logging.info "Successfully shut down all actors (#{(Time.now - shutdown_start).round(1)}s)"
+        duration = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - shutdown_start
+        log.info "Successfully shut down all actors (#{duration.round(1)}s)"
       end
+
+      def drain_remaining_actors(deadline:, **)
+        while (remaining = deadline - ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)).positive?
+          active = @running_instances&.any? do |inst|
+            next false if inst.is_a?(Legion::Extensions::Actors::Timed)
+
+            timer = inst.instance_variable_get(:@timer)
+            (inst.respond_to?(:channel) && inst.instance_variable_get(:@queue)&.channel&.open?) ||
+              (timer.respond_to?(:running?) && timer.running?) || inst.instance_variable_get(:@loop) == true
+          end
+          return unless active
+
+          sleep [0.25, remaining].min
+        end
+
+        @running_instances&.each do |inst|
+          next if inst.is_a?(Legion::Extensions::Actors::Timed)
+
+          queue = inst.instance_variable_get(:@queue)
+          queue&.channel&.close if queue&.channel.respond_to?(:close) && queue.channel.open?
+          timer = inst.instance_variable_get(:@timer)
+          timer&.kill if timer.respond_to?(:kill)
+          inst.instance_variable_set(:@loop, false) if inst.instance_variable_defined?(:@loop)
+        rescue IOError, SystemCallError, Timeout::Error => e
+          handle_exception(e, level: :warn, operation: :force_close_extension_actor)
+        end
+      end
+      private :drain_remaining_actors
 
       def flush_pending_registrations!
         return if @pending_registrations.nil? || @pending_registrations.empty?

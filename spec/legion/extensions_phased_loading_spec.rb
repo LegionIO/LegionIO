@@ -186,14 +186,14 @@ RSpec.describe Legion::Extensions do
       gemfile = File.read(File.expand_path('../../Gemfile', __dir__))
 
       expect(gemfile).to include("gem 'legion-llm', path: '../legion-llm'")
-      expect(gemfile).to include("File.exist?(File.expand_path('../legion-llm', __dir__))")
+      expect(gemfile).to include("File.directory?(File.expand_path('../legion-llm', __dir__))")
     end
 
     it 'wires legion-tty for local development when present' do
       gemfile = File.read(File.expand_path('../../Gemfile', __dir__))
 
       expect(gemfile).to include("gem 'legion-tty', path: '../legion-tty'")
-      expect(gemfile).to include("File.exist?(File.expand_path('../legion-tty', __dir__))")
+      expect(gemfile).to include("File.directory?(File.expand_path('../legion-tty', __dir__))")
     end
 
     it 'wires hosted lex-llm provider gems for local development' do
@@ -208,7 +208,7 @@ RSpec.describe Legion::Extensions do
       gemfile = File.read(File.expand_path('../../Gemfile', __dir__))
 
       expect(gemfile).to include("gem 'lex-llm-ledger', path: '../extensions-ai/lex-llm-ledger'")
-      expect(gemfile).to include("File.exist?(File.expand_path('../extensions-ai/lex-llm-ledger', __dir__))")
+      expect(gemfile).to include("File.directory?(File.expand_path('../extensions-ai/lex-llm-ledger', __dir__))")
     end
   end
 

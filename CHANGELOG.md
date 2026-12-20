@@ -1,5 +1,68 @@
 # Legion Changelog
 
+## [1.9.58] - 2026-12-19
+
+### Fixed
+- Stop new timer callbacks and wait for running Every and Poll jobs before closing shared services. Report unfinished shutdown and reload attempts when the extension deadline expires.
+- Cancel subscriptions through the channel's `open?` contract on both in-process and RabbitMQ transports. Keep shared channels open when setup failed before subscribing.
+
+## [1.9.57] - 2026-12-18
+
+### Fixed
+- Bind the persisted principal and winning provider identity to the running process. Discard previous database IDs on identity upgrades and leave IDs unset when persistence is unavailable.
+- Attribute personal API traffic to the named process user when the host already runs without authentication on loopback. GAIA commands use a token file only when supplied. Authenticated requests keep their existing issuer and tenant scope.
+
+## [1.9.56] - 2026-12-18
+
+### Fixed
+- Use the host's task and session context helpers for exception reporting, including startup without an LLM.
+- Check Executive task completion and saved goal progress in the GAIA replays. The fixture sends signed turns through the GAIA API and uses the standard structured model interface.
+
+## [1.9.55] - 2026-12-18
+
+### Added
+- Inspect personal concepts, hypotheses and goal work with authenticated `legion gaia` commands. Confirm, reject, correct or forget a concept, review the verified artifact, and give feedback on a goal.
+- Accept multilingual corrections from standard input so the text stays out of shell history. Require confirmation for explicit forgetting.
+- Review a pending forget request, keep an item on the verified owner's instruction, and see the interpretation status, plan, checks and rationale behind a goal.
+- Request another attempt at a blocked goal with `legion gaia feedback GOAL_ID retry`. Show the basis of model-reviewed work separately from human feedback.
+- Exercise signed requests, owner controls, and feedback with isolated host replays.
+
+### Fixed
+- Preserve earlier Memory, Learning, Extinction and PrivateCore settings at startup and reload. Explicit settings under `extensions` take precedence.
+- Use framework exception reporting without private message text, and honor the configured tool round limit in daemon chat.
+- Reject malformed authentication flags before starting the API and avoid enabling local storage or learning through invalid options.
+- Keep the Mesh preference responder aligned with the host queue name across startup, reload and identity upgrades.
+- Use registered extension shutdown defaults and report unavailable host subsystems through the framework.
+- Load the transport exchange definitions before mounting API routes, including a standalone Rack host.
+- Bound API startup attempts to the configured retry count and report binding failures with the attempt number.
+- Redact personal API paths and request metadata. Keep private inputs, exception causes and inherited conversation identifiers out of host failure reports.
+- Create new chat transcripts with owner-only permissions and keep human token validation details out of API errors.
+- Distinguish access denials from missing human authentication. Avoid adding an empty assistant reply when the daemon rate-limits a chat turn.
+
+### Changed
+- Pass CLI session messages and stored session names by keyword, including `send_message(message:)`, `save(session:, name:)` and `restore(session:, data:)`.
+- Supply request attributes as keywords to `Legion::Identity::Request.from_auth_context`. New identity providers can call `Legion::Identity::Resolver.upgrade_identity!(provider:, result:)`. Keep the existing positional Entra callback.
+
+### Dependencies
+- Require `legion-settings >= 1.4.5` to preserve explicit extension configuration across reloads.
+- Require `legion-apollo >= 0.5.15` for the private-state filter and `legion-gaia >= 0.13.2` for the learning and shutdown contracts. The development Gemfile resolves the 17 local agentic extensions together with Apollo, Knowledge, Mesh and PrivateCore.
+
+## [1.9.54] - 2026-12-18
+
+### Added
+- The personal report explains selected decisions and forecasts. Private task events stay
+  out of the generic outcome observer and its shared operational lessons.
+- Give authenticated humans an issuer-scoped GAIA identity. Preserve the existing RBAC subject and display name.
+- Resolve local GAIA, Mesh and agentic extension checkouts together for development when available.
+- Inspect the authenticated person's agenda and record goal feedback with `legion gaia mind` and `legion gaia feedback`.
+- Replay two signed human histories through the host with `bundle exec ruby scripts/gaia_partner_smoke.rb` using a temporary SQLite store and fixture provider.
+
+### Fixed
+- Connect configured API authentication before identity resolution. Keep shared keys, worker credentials, process aliases and unverified callers out of partner learning.
+- Give GAIA ownership of personal routes and webhook authentication across startup orders. Preserve verified tenant information in new human tokens.
+- Start enabled local learning storage when shared initialization fails on a clean lite node. Respect disabled GAIA roles on reload, report readiness after boot, and protect pending heartbeats while draining before shutdown.
+- Let the daemon own learning so interactive chat no longer ingests a second copy on completion.
+
 ## [1.9.53] - 2026-12-16
 ### Fixed
 - Require the configured client_id as the JWT audience for the Entra token exchange, human login callback, and worker token exchange; distinguish unconfigured-audience 500s from invalid-credential 401s

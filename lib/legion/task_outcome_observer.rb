@@ -1,8 +1,14 @@
 # frozen_string_literal: true
 
+require 'legion/exception'
+require 'legion/logging/helper'
+require 'legion/apollo/helpers/gaia_state'
+
 module Legion
   module TaskOutcomeObserver
     class << self
+      include Legion::Logging::Helper
+
       def setup
         return unless enabled?
 
@@ -34,6 +40,7 @@ module Legion
       private
 
       def handle_outcome(payload, success:)
+        return if private_outcome?(payload: payload)
         return unless observable_outcome?(payload)
 
         runner_class = outcome_value(payload, :runner_class).to_s
@@ -42,8 +49,26 @@ module Legion
 
         record_learning(domain: domain, success: success)
         publish_lesson(runner: runner_class, function: function, success: success)
-      rescue StandardError => e
-        Legion::Logging.warn "[TaskOutcomeObserver] handle_outcome error: #{e.class}: #{e.message}"
+      rescue FrozenError
+        raise
+      rescue IOError, SystemCallError, RuntimeError => e
+        Legion::Exception::PrivateError.isolate(error: e, message: 'Task observation failed') do |failure|
+          handle_exception(failure, level: :warn, operation: :task_outcome, error_class: failure.error_class)
+        end
+      end
+
+      # This observer only owns general technical learning. Keep private
+      # tasks out of both its process-wide model and shared Apollo lessons.
+      def private_outcome?(payload:)
+        return true unless payload.is_a?(Hash)
+
+        return true if Legion::Apollo::Helpers::GaiaState.restricted?(payload: payload)
+
+        [payload, payload[:context], payload[:metadata], payload['context'], payload['metadata']].grep(Hash).any? do |row|
+          outcome_value(row, :gaia_private) || outcome_value(row, :incognito) ||
+            outcome_value(row, :source_channel).to_s.strip.casecmp?('gaia') ||
+            %w[local private team].include?(outcome_value(row, :access_scope).to_s.strip.downcase)
+        end
       end
 
       def derive_domain(runner_class)

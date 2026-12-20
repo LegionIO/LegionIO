@@ -55,12 +55,15 @@ module Legion
           @queue_string ||= "#{queues}::#{actor_const}"
         end
 
-        def cancel
-          return true unless @queue.channel.active
+        def cancel(**)
+          # Failed preparation can leave the queue on a shared channel.
+          # Only close a channel we own or have subscribed on.
+          channel = @dedicated_channel || (@queue.channel if @consumer)
+          return true unless channel&.open?
 
-          log.debug "Closing subscription to #{@queue.name}"
-          @consumer.cancel
-          @queue.channel.close
+          log.debug { "Closing subscription for #{self.class}" }
+          @consumer&.cancel
+          channel.close
           true
         end
 

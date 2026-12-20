@@ -24,49 +24,63 @@ RSpec.describe Legion::Service do
     allow(Legion::Settings).to receive(:[]).with(:rbac).and_return(nil)
     allow(Legion::Settings).to receive(:[]).with(:network).and_return(nil)
     allow(Legion::Settings).to receive(:dig).and_return(nil)
-    allow(Legion::Settings).to receive(:dig).with(:extensions, :shutdown_timeout).and_return(nil)
+    allow(Legion::Settings).to receive(:[]).with(:extensions).and_return(Legion::Service::Settings.extensions)
   end
 
   describe '#shutdown_component' do
     it 'executes the block normally when it completes in time' do
       executed = false
-      service.shutdown_component('Test') { executed = true }
+      service.shutdown_component(name: 'Test') { executed = true }
       expect(executed).to be true
     end
 
     it 'does not raise when the block times out' do
       expect do
-        service.shutdown_component('Test', timeout: 0.1) { sleep 5 }
+        service.shutdown_component(name: 'Test', timeout: 0.1) { sleep 5 }
       end.not_to raise_error
     end
 
     it 'logs a warning when the block times out' do
-      service.shutdown_component('Test', timeout: 0.1) { sleep 5 }
-      expect(Legion::Logging).to have_received(:warn).with(/Test shutdown timed out/)
+      allow(Legion::Logging).to receive(:async_producer?).and_return(false)
+      allow(service).to receive(:handle_exception).and_call_original
+      # Distinguish this warning from other examples' asynchronously delivered timeout logs.
+      service.shutdown_component(name: 'TimeoutProbe', timeout: 0.1) { sleep 5 }
+      expect(service).to have_received(:handle_exception).with(
+        an_instance_of(Legion::Exception::PrivateError), level: :warn, operation: 'service.shutdown_component',
+                                                        component: 'TimeoutProbe', timeout: 0.1, error_class: 'Timeout::Error'
+      )
+      expect(Legion::Logging).to have_received(:warn).with(/TimeoutProbe shutdown timed out after 0\.1s/)
     end
 
     it 'completes within the timeout even if the block hangs' do
       start = Time.now
-      service.shutdown_component('Test', timeout: 0.5) { sleep 60 }
+      service.shutdown_component(name: 'Test', timeout: 0.5) { sleep 60 }
       elapsed = Time.now - start
       expect(elapsed).to be < 2.0
     end
 
+    it 'propagates programming errors from a shutdown hook' do
+      [ArgumentError, IndexError, NoMethodError, FrozenError, NotImplementedError].each do |error|
+        expect { service.shutdown_component(name: 'Test') { raise error, 'faulty hook' } }.to raise_error(error)
+      end
+    end
+
     it 'rescues StandardError from the block' do
       expect do
-        service.shutdown_component('Test') { raise 'boom' }
+        service.shutdown_component(name: 'Test') { raise 'boom' }
       end.not_to raise_error
     end
 
     it 'logs a warning on StandardError' do
       allow(service).to receive(:handle_exception)
-      service.shutdown_component('Test') { raise 'boom' }
+      service.shutdown_component(name: 'Test') { raise 'boom' }
       expect(service).to have_received(:handle_exception).with(
-        instance_of(RuntimeError),
-        level:     :warn,
-        operation: 'service.shutdown_component',
-        component: 'Test',
-        timeout:   5
+        instance_of(Legion::Exception::PrivateError),
+        level:       :warn,
+        operation:   'service.shutdown_component',
+        component:   'Test',
+        timeout:     5,
+        error_class: 'RuntimeError'
       )
     end
   end
@@ -101,11 +115,37 @@ RSpec.describe Legion::Service do
       crypt_mod = Module.new
       stub_const('Legion::Crypt', crypt_mod)
       allow(crypt_mod).to receive(:shutdown)
+      stub_const('Legion::Crypt::JwksClient', Module.new)
+      allow(Legion::Crypt::JwksClient).to receive(:stop_background_refresh!)
+    end
+
+    it 'applies the configured extension timeout and shuts down JWKS refresh' do
+      allow(Legion::Settings).to receive(:[]).with(:extensions).and_return(shutdown_timeout: 4)
+      allow(service).to receive(:shutdown_component).and_call_original
+      service.shutdown
+      expect(service).to have_received(:shutdown_component).with(name: 'Extensions', timeout: 4)
+      expect(Legion::Crypt::JwksClient).to have_received(:stop_background_refresh!).once
     end
 
     it 'shuts down the network watchdog first' do
       service.shutdown
       expect(service).to have_received(:shutdown_network_watchdog)
+    end
+
+    it 'keeps shared dependencies open while a cancelled timer finishes' do
+      allow(Legion::Extensions).to receive(:shutdown).and_return(:quiescing)
+      expect(service.shutdown).to eq(stopped: false, quiescing: true, component: :extensions)
+      expect(Legion::Cache).not_to have_received(:shutdown)
+      expect(Legion::Transport::Connection).not_to have_received(:shutdown)
+      expect(Legion::Crypt).not_to have_received(:shutdown)
+    end
+
+    it 'does not reload over an active callback when the outer shutdown timeout expires' do
+      allow(Legion::Extensions).to receive(:shutdown).and_raise(Timeout::Error)
+      allow(Legion::Extensions).to receive(:timers_pending?).and_return(true)
+      expect(Legion::Data).not_to receive(:shutdown)
+      expect(service.reload).to eq(stopped: false, quiescing: true, component: :extensions)
+      expect(Legion::Cache).not_to have_received(:shutdown)
     end
 
     it 'wraps each component shutdown in a timeout' do

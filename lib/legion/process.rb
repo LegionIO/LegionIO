@@ -1,10 +1,13 @@
 # frozen_string_literal: true
 
+require 'legion/logging/helper'
 require 'fileutils'
 require 'concurrent/atomic/atomic_boolean'
 
 module Legion
   class Process
+    include Legion::Logging::Helper
+
     class << self
       attr_accessor :quit_flag
     end
@@ -49,7 +52,7 @@ module Legion
       puts "[#{::Process.pid}] [#{Time.now}] #{msg}"
     end
 
-    def run!
+    def run!(**)
       start_time = Time.now
       @options[:time_limit] = @options[:time_limit].to_i if @options.key? :time_limit
       @quit = Concurrent::AtomicBoolean.new(false)
@@ -65,9 +68,14 @@ module Legion
         @quit.make_true if @options.key?(:time_limit) && Time.now - start_time > @options[:time_limit]
       end
       @retrap_thread&.kill
-      Legion::Logging.info('Legion is shutting down!')
-      Legion.shutdown
-      Legion::Logging.info('Legion has shutdown. Goodbye!')
+      log.info('Legion is shutting down!')
+      result = Legion.shutdown
+      if result.is_a?(Hash) && result[:quiescing]
+        component = result[:component] == :gaia ? 'GAIA' : 'Extensions'
+        log.warn("#{component} did not finish draining before process exit")
+        exit(1)
+      end
+      log.info('Legion has shutdown. Goodbye!')
 
       exit
     end

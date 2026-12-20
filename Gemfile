@@ -8,41 +8,56 @@ gem 'pg'
 gem 'kramdown', '>= 2.0'
 gem 'mysql2'
 
-gem 'legion-data', path: '../legion-data' if File.exist?(File.expand_path('../legion-data', __dir__))
-gem 'legion-logging', path: '../legion-logging' if File.exist?(File.expand_path('../legion-logging', __dir__))
-gem 'legion-settings', path: '../legion-settings' if File.exist?(File.expand_path('../legion-settings', __dir__))
+# CI stages the companion versions pinned for this PR. Development checkouts
+# can instead supply the same gems alongside LegionIO.
+companions = File.expand_path('.ci-dependencies', __dir__)
+{
+  '..'                    => %w[legion-data legion-apollo legion-gaia],
+  '../extensions'         => %w[lex-apollo lex-knowledge lex-mesh lex-privatecore],
+  '../extensions-agentic' => %w[
+    lex-agentic-affect lex-agentic-attention lex-agentic-defense lex-agentic-executive
+    lex-agentic-homeostasis lex-agentic-inference lex-agentic-integration lex-agentic-language
+    lex-agentic-learning lex-agentic-memory lex-agentic-self lex-agentic-social lex-coldstart
+    lex-extinction lex-mind-growth lex-synapse lex-tick
+  ]
+}.each do |directory, names|
+  root = File.directory?(companions) ? companions : File.expand_path(directory, __dir__)
+  names.each do |name|
+    path = File.join(root, name)
+    gem name, path: path if File.directory?(path) && File.file?(File.join(path, "#{name}.gemspec"))
+  end
+end
 
-gem 'legion-apollo', path: '../legion-apollo' if File.exist?(File.expand_path('../legion-apollo', __dir__))
-gem 'legion-gaia', path: '../legion-gaia' if File.exist?(File.expand_path('../legion-gaia', __dir__))
-gem 'legion-llm', path: '../legion-llm' if File.exist?(File.expand_path('../legion-llm', __dir__))
-gem 'legion-mcp', path: '../legion-mcp' if File.exist?(File.expand_path('../legion-mcp', __dir__))
-gem 'legion-tty', path: '../legion-tty' if File.exist?(File.expand_path('../legion-tty', __dir__))
+gem 'legion-logging', path: '../legion-logging' if File.directory?(File.expand_path('../legion-logging', __dir__))
+gem 'legion-settings', path: '../legion-settings' if File.directory?(File.expand_path('../legion-settings', __dir__))
 
-gem 'lex-apollo', path: '../extensions/lex-apollo' if File.exist?(File.expand_path('../extensions/lex-apollo', __dir__))
-gem 'lex-llm', path: '../extensions-ai/lex-llm' if File.exist?(File.expand_path('../extensions-ai/lex-llm', __dir__))
-# gem 'lex-microsoft_teams', path: '../extensions/lex-microsoft_teams' if File.exist?(File.expand_path('../extensions/lex-microsoft_teams', __dir__))
+gem 'legion-llm', path: '../legion-llm' if File.directory?(File.expand_path('../legion-llm', __dir__))
+gem 'legion-mcp', path: '../legion-mcp' if File.directory?(File.expand_path('../legion-mcp', __dir__))
+gem 'legion-tty', path: '../legion-tty' if File.directory?(File.expand_path('../legion-tty', __dir__))
 
-gem 'lex-lex', path: '../extensions/lex-lex' if File.exist?(File.expand_path('../extensions/lex-lex', __dir__))
-gem 'lex-llm-ledger', path: '../extensions-ai/lex-llm-ledger' if File.exist?(File.expand_path('../extensions-ai/lex-llm-ledger', __dir__))
-gem 'lex-scheduler', path: '../extensions/lex-scheduler' if File.exist?(File.expand_path('../extensions/lex-scheduler', __dir__))
-gem 'lex-tasker', path: '../extensions/lex-tasker' if File.exist?(File.expand_path('../extensions/lex-tasker', __dir__))
+gem 'lex-llm', path: '../extensions-ai/lex-llm' if File.directory?(File.expand_path('../extensions-ai/lex-llm', __dir__))
 
-if File.exist?(File.expand_path('../extensions-identity/lex-identity-entra', __dir__))
+gem 'lex-lex', path: '../extensions/lex-lex' if File.directory?(File.expand_path('../extensions/lex-lex', __dir__))
+gem 'lex-llm-ledger', path: '../extensions-ai/lex-llm-ledger' if File.directory?(File.expand_path('../extensions-ai/lex-llm-ledger', __dir__))
+gem 'lex-scheduler', path: '../extensions/lex-scheduler' if File.directory?(File.expand_path('../extensions/lex-scheduler', __dir__))
+gem 'lex-tasker', path: '../extensions/lex-tasker' if File.directory?(File.expand_path('../extensions/lex-tasker', __dir__))
+
+if File.directory?(File.expand_path('../extensions-identity/lex-identity-entra', __dir__))
   gem 'lex-identity-entra', path: '../extensions-identity/lex-identity-entra'
 end
-if File.exist?(File.expand_path('../extensions-identity/lex-identity-kerberos', __dir__))
+if File.directory?(File.expand_path('../extensions-identity/lex-identity-kerberos', __dir__))
   gem 'lex-identity-kerberos', path: '../extensions-identity/lex-identity-kerberos'
 end
 
-gem 'lex-kerberos', path: '../extensions-identity/lex-kerberos' if File.exist?(File.expand_path('../extensions-identity/lex-kerberos', __dir__))
+gem 'lex-kerberos', path: '../extensions-identity/lex-kerberos' if File.directory?(File.expand_path('../extensions-identity/lex-kerberos', __dir__))
 
-if File.exist?(File.expand_path('../extensions-identity/lex-identity-system', __dir__))
+if File.directory?(File.expand_path('../extensions-identity/lex-identity-system', __dir__))
   gem 'lex-identity-system', path: '../extensions-identity/lex-identity-system'
 end
 
 %w[anthropic azure-foundry bedrock gemini mlx ollama openai vertex vllm].each do |provider|
   provider_path = "../extensions-ai/lex-llm-#{provider}"
-  gem "lex-llm-#{provider}", path: provider_path if File.exist?(File.expand_path(provider_path, __dir__))
+  gem "lex-llm-#{provider}", path: provider_path if File.directory?(File.expand_path(provider_path, __dir__))
 end
 
 group :test do

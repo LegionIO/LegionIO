@@ -8,21 +8,20 @@ RSpec.describe Legion::Service do
     let(:service) { described_class.allocate }
 
     before do
-      stub_const('Legion::Settings', Class.new do
-        def self.load(**); end
-
-        def self.loaded?
-          false
-        end
-      end)
-      stub_const('Legion::Settings::Loader', Class.new do
-        def self.default_directories
-          ['/home/test/.legionio/settings', '/etc/legionio/settings']
-        end
-      end)
+      # Keep the real load implementation and isolate this suite's loader.
+      stub_const('Legion::Settings', Legion::Settings.clone)
+      allow(Legion::Settings::Loader).to receive(:default_directories).and_return(
+        ['/home/test/.legionio/settings', '/etc/legionio/settings']
+      )
       stub_const('Legion::Readiness', Class.new do
         def self.mark_ready(*); end
       end)
+      allow(Legion::Settings).to receive(:[])
+      allow(Legion::Settings).to receive(:[]).with(:client).and_return(name: 'host')
+      allow(Legion::Settings).to receive(:[]).with(:extensions).and_return({})
+      allow(Legion::Settings).to receive(:set_prop)
+      allow(Legion::Settings).to receive(:dig)
+      allow(Legion::Settings).to receive(:register_library)
       allow(Legion::Logging).to receive(:info)
       allow(service.class).to receive(:log_privacy_mode_status)
     end
@@ -46,16 +45,23 @@ RSpec.describe Legion::Service do
       allow(Dir).to receive(:exist?).and_return(false)
       allow(Legion::Settings).to receive(:load)
 
-      expect(Legion::Readiness).to receive(:mark_ready).with(:settings)
+      expect(Legion::Settings).to receive(:register_library).with(:extensions, { shutdown_timeout: 15 }).ordered
+      expect(service).to receive(:migrate_extension_settings!).ordered.and_call_original
+      expect(Legion::Settings).to receive(:register_library).with(:gaia, Legion::Gaia::Settings.default).ordered
+      expect(Legion::Readiness).to receive(:mark_ready).with(:settings).ordered
       service.send(:setup_settings)
     end
 
     it 'skips reload when settings are already loaded' do
-      allow(Dir).to receive(:exist?).and_return(false)
-      allow(Legion::Settings).to receive(:loaded?).and_return(true)
+      allow(Dir).to receive(:exist?).and_return(true)
+      active = instance_double(Legion::Settings::Loader)
+      Legion::Settings.loader = active
+      Legion::Settings.instance_variable_set(:@loaded, true)
 
-      expect(Legion::Settings).not_to receive(:load)
-      service.send(:setup_settings)
+      expect(Legion::Settings::Loader).not_to receive(:new)
+      expect(active).not_to receive(:load_directory)
+      service.setup_settings
+      expect(Legion::Settings.loader).to equal(active)
     end
   end
 

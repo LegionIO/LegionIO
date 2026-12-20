@@ -129,6 +129,218 @@ curl http://localhost:4567/api/v1/tasks   # REST API (OpenAPI 3.1 spec in legion
 Every CLI command supports `--json`. MCP tools are discovered at runtime from
 installed extensions, so the tool list reflects what your deployment can actually do.
 
+### Test a GAIA partnership
+
+For a credential-free replay, run `bundle exec ruby scripts/gaia_partner_smoke.rb`
+from this checkout with the sibling development bundle installed. The replays
+use the fixture provider and registry factories in the adjacent `legion-llm/spec/support`
+directory. They require a source checkout for those test fixtures. Each phase
+uses a fresh process, synthetic signed identities, local SQLite and a fixture
+provider. No daemon or external model is needed. The replay checks that
+different histories change the next review after restart and that a
+human correction changes only the intended preference.
+
+The replay acts as the authenticated client. It submits each human turn to
+`POST /api/gaia/ingest`, requests guidance for the verified owner and sends
+the chosen instructions and quoted context through `POST /v1/responses`.
+It checks what the fixture provider received before acknowledging the response.
+The Responses endpoint alone does not perform these client steps.
+
+Use `bundle exec ruby scripts/gaia_partner_smoke.rb --timer` to check actual
+scheduled work. A disposable lite service loads the tick actor and cognitive
+extensions with no API listener or LLM. It must drain two turns, prepare one
+rollback check while idle, continue ticking, and close the temporary store.
+The check observes the Executive task completion and reads the saved preparation.
+It never drives the heartbeat manually.
+
+To exercise multilingual conversations, run
+`bundle exec ruby scripts/gaia_conversation_smoke.rb`. The isolated model
+fixture supplies structured replies. The host and local gems validate human
+ownership, interpret the conversation and resume goal work after a restart.
+GAIA withholds a failed draft, revises it and verifies the result. The replay
+then checks feedback and confirmed forgetting across another restart.
+Quality in a particular language depends on the configured model.
+
+Run `bundle exec ruby scripts/gaia_conversation_smoke.rb --rehearsal` to
+replay seven synthetic Spanish turns with recorded responses from a local
+MLX model. The replay makes no live model calls.
+
+Use `bundle exec ruby scripts/gaia_conversation_smoke.rb --timer` to exercise
+the same local model with a real tick actor. It pauses and resumes pursuit,
+checks that a foreground conversation can continue while GAIA plans, and
+expects the actor to stop work once the person accepts the verified result.
+
+Run `bundle exec ruby scripts/gaia_initiative_smoke.rb` to compare two
+agents serving the same two synthetic people. Each person rates the initial
+work differently on each agent. On a new topic after restart, the replay
+checks whether GAIA chooses a different way to help.
+
+### Local GAIA and authenticated deployments
+
+Run the host from this checkout with Bundler. When adjacent GAIA, Mesh, Apollo
+and agentic extensions are present, the development bundle resolves them locally.
+The API defaults to loopback with authentication off. GAIA uses the human
+identity of the running process for personal routes. Its local SQLite store
+can recover the history on restart without a shared database lookup.
+
+The following permissions apply to deployments with authentication enabled.
+
+With RBAC enforcement, unmapped routes are denied. Check the test daemon's
+`rbac.route_permissions` for each operation in use. The table lists the
+exact routes for the CLI and the replay. Each `*` matches one ID segment.
+
+| Operation | Route permissions |
+| --- | --- |
+| Chat | `POST /api/llm/inference` for interactive chat, `POST /api/gaia/ingest` and `POST /v1/responses` for the replay |
+| Inspect | `GET /api/gaia/mind`, `GET /api/gaia/concepts`, `GET /api/gaia/concepts/*`, `GET /api/gaia/goals/*` |
+| Give feedback | `POST /api/gaia/concepts/*/feedback`, `POST /api/gaia/goals/*/feedback` |
+| Forget a concept | `DELETE /api/gaia/concepts/*` |
+
+Chat also requires the `use` action on `llm/pipeline`. For the default
+role resolution mode, verify that the human has that grant in the active
+role assignment store. This is the database when available, otherwise
+`rbac.static_assignments`. A human login alone grants no such permission.
+The timer replay configures a synthetic assignment inside its temporary
+process. It does not change the daemon or its permissions.
+
+A local daemon on `127.0.0.1:4567` with API authentication off uses the named
+human running the process for both conversation and GAIA owner commands.
+Run `bundle exec legion gaia mind --json` directly. Local clients share that
+person's history. Worker, service and anonymous identities have no personal history.
+
+For a daemon that requires authentication, supply an unexpired human Legion
+JWT in an owner-only regular file. Pass its path with `--identity-token-file`.
+Use `--tls` for non-loopback hosts.
+
+The token file option applies to the GAIA commands below.
+
+```sh
+bundle exec legion gaia mind --identity-token-file "$TOKEN_FILE" --json
+bundle exec legion gaia feedback "$GOAL_ID" resolved --evidence-id "$FEEDBACK_ID" --identity-token-file "$TOKEN_FILE"
+```
+
+Only mark a goal resolved after checking the actual result. Read `GOAL_ID`
+from your report. Use a fresh `FEEDBACK_ID` per outcome and reuse it on retries.
+The same commands are available under `legionio ai gaia`.
+
+For a local check, submit a recurring problem in two signed GAIA turns,
+then inspect the selected goal and its evidence. Restart the daemon with the same
+agent identity and database and check again. A different authenticated subject
+should have no access to the first person's report. Human ownership is derived
+from the credential issuer, tenant or realm, and exact subject. A missing profile
+returns HTTP 409. Local history settings do not guarantee that a provider or
+audit sink omits a turn. Only submit original human text for learning.
+
+### Inspect and correct what GAIA learned
+
+With `gaia.learning.understand_conversations` and `gaia.learning.pursue_goals`
+enabled, GAIA uses `Legion::LLM.structured` as the `gaia:mind` service.
+Configure a provider that supports structured output and grant that service
+permission to use `llm/pipeline` when RBAC is active. Standard routing, audit
+and metering settings apply. Tick submits due steps to the Executive runner.
+The offline parser remains available while the LLM is stopped.
+A past assistant reply can supply context only when the server can match a
+delivered reply to your current conversation.
+It cannot create a human instruction or authorize an action.
+
+List your standing concepts and tentative hypotheses, then use an ID from
+that list for the specific operation you want. The correction command reads
+one UTF-8 line of up to 320 bytes with terminal echo disabled. You can also
+redirect standard input from a private file. Keep correction text out of
+command arguments. Each mutation accepts an optional `--evidence-id`.
+
+```sh
+bundle exec legion gaia concepts --limit 20 --identity-token-file "$TOKEN_FILE"
+bundle exec legion gaia concept "$CONCEPT_ID" --identity-token-file "$TOKEN_FILE" --json
+bundle exec legion gaia confirm "$CONCEPT_ID" --identity-token-file "$TOKEN_FILE"
+bundle exec legion gaia correct "$CONCEPT_ID" --identity-token-file "$TOKEN_FILE"
+bundle exec legion gaia reject "$CONCEPT_ID" --identity-token-file "$TOKEN_FILE"
+bundle exec legion gaia forget "$CONCEPT_ID" --confirm --identity-token-file "$TOKEN_FILE"
+```
+
+These are alternatives. Confirm a tentative item, replace an incorrect one,
+reject a claim or explicitly forget an item. After a correction, refresh the
+list before using its ID again. Forgetting acts on GAIA's private learned state.
+It does not erase separately saved CLI sessions or an external provider's history.
+New CLI transcripts and newly created session directories are owner-only.
+Existing file and directory permissions stay unchanged.
+
+### Inspect work and stop a goal
+
+Use `legion gaia mind` to see current goals and their stages. When available,
+the understanding summary shows the latest interpretation status, why a
+fallback ran and how many turns used each path. A `partial` status means
+that GAIA could not verify every proposed change. The `goal` command explains
+why GAIA chose the work and shows its steps, number of constraints, replans,
+verification criteria and any verified artifact. Check the result yourself
+before relying on it. Choose one feedback outcome per event.
+
+```sh
+bundle exec legion gaia goal "$GOAL_ID" --identity-token-file "$TOKEN_FILE"
+bundle exec legion gaia feedback "$GOAL_ID" helpful --identity-token-file "$TOKEN_FILE"
+bundle exec legion gaia feedback "$GOAL_ID" cancelled --identity-token-file "$TOKEN_FILE"
+bundle exec legion gaia feedback "$GOAL_ID" forgotten --confirm --identity-token-file "$TOKEN_FILE"
+```
+
+Use `helpful` or `unhelpful` to judge a result and `cancelled` to stop further
+work on a pursuit. The owner can use `retry` on blocked work. A retry respects
+the existing work budget. `resolved`, `abandoned` and `disconfirmed` remain available
+for applicable goals. Only `forgotten` requests forgetting and requires
+`--confirm`. The CLI never accepts a partner identity or project name as proof
+of ownership. Private operations always use the authenticated person's scope.
+
+### Resolve a pending forget request
+
+When a conversation suggests forgetting a concept or goal, GAIA puts its use
+on hold. Your report flags it with `forget_pending: true`. Check the ID in
+`mind`, `concepts` or the detail view. To keep it, choose the matching command.
+
+```sh
+bundle exec legion gaia keep "$CONCEPT_ID" --identity-token-file "$TOKEN_FILE"
+bundle exec legion gaia feedback "$GOAL_ID" kept --identity-token-file "$TOKEN_FILE"
+```
+
+To delete it, use the corresponding `forget` or `feedback ... forgotten`
+command above with `--confirm`. A model suggestion cannot confirm deletion.
+Confirming a hypothesis and keeping a held item are separate actions.
+When a held concept pauses a dependent goal, resolve the concept first.
+The paused goal does not offer its own keep action or display the artifact.
+
+### Keep existing extension settings
+
+Configure Memory under `extensions.agentic.memory` and Learning under
+`extensions.agentic.learning`. At startup and reload, the host fills missing
+Memory options from the existing snapshot settings, `memory.trace_store`,
+`memory.pre_compact.enabled`, `agent.id` and `data.tenant_id`. It also passes
+GAIA's enabled state, agent ID and learning setting to the Memory hooks.
+Learning keeps the previous `agentic.learning.write_to_apollo` and
+`agentic.learning.min_lesson_severity` values.
+
+The host also reads existing `extinction` settings and
+`privatecore.embedding_guard.threshold` when their equivalents under
+`extensions.extinction` and `extensions.privatecore` are absent. Explicit
+extension settings take precedence, including `false` and zero. The host
+leaves configuration files unchanged.
+
+Mesh uses the active host client name for both the peer queue and preference
+responses. The host refreshes that name when an identity provider binds or
+upgrades the process identity. A separate Mesh setting cannot override it.
+
+### Check host readiness
+
+If a local test node lacks the shared database schema, it can still open its
+enabled local store. Disabled local storage stays disabled. The host checks
+GAIA readiness after startup and lets outstanding writes drain before closing
+the store. If GAIA cannot finish within the bounded drain window, the host
+reports incomplete shutdown or reload and leaves shared services open.
+
+The same rule applies to active `Every` and `Poll` callbacks. The host
+cancels further ticks, then waits up to the shared
+`extensions.shutdown_timeout` deadline. If a callback remains active,
+shutdown or reload returns `{ stopped: false, quiescing: true, component: :extensions }`.
+An embedded host can retry once the callback finishes. The CLI reports an
+incomplete shutdown with exit status 1.
+
 ## Verify the claims yourself
 
 Every number above is reproducible from public source. A few one-liners:
