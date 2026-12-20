@@ -3,6 +3,7 @@
 ## [1.9.58] - 2026-12-19
 
 ### Fixed
+- Parse the Bearer and Negotiate schemes once and reject empty or whitespace-containing credentials before verification or API key fallback.
 - Stop new timer callbacks and wait for running Every and Poll jobs before closing shared services. Report unfinished shutdown and reload attempts when the extension deadline expires.
 - Cancel subscriptions through the channel's `open?` contract on both in-process and RabbitMQ transports. Keep shared channels open when setup failed before subscribing.
 

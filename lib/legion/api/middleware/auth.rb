@@ -17,8 +17,7 @@ module Legion
         # NOT as a bare prefix — `/api/healthily_fake` must not match `/api/health`.
         SKIP_PATTERNS    = SKIP_PATHS.map { |p| %r{\A#{Regexp.escape(p)}(?:/|\z)} }.freeze
         AUTH_HEADER      = 'HTTP_AUTHORIZATION'
-        BEARER_PATTERN   = /\ABearer\s+(.+)\z/i
-        NEGOTIATE_PATTERN = /\ANegotiate\s+(.+)\z/i
+        AUTH_SCHEME = /\A(Bearer|Negotiate)(?:[ \t]+|\z)/i
         API_KEY_HEADER = 'HTTP_X_API_KEY'
 
         # Rack passes the app and may supply its options as a positional hash.
@@ -40,24 +39,30 @@ module Legion
           return @app.call(env) unless @enabled
           return @app.call(env) if skip_path?(env['PATH_INFO'])
 
+          # Consume the separator once. A malformed credential must not fall
+          # through to another authentication method.
+          authorization = env[AUTH_HEADER]&.match(AUTH_SCHEME)
+          scheme = authorization&.[](1)&.downcase
+          token = authorization&.post_match
+          return unauthorized('invalid Authorization header') if token && (token.empty? || token.match?(/\s/))
+
           # The Bot Framework and Legion use the same bearer header. Only
           # the registered, authenticated GAIA route may verify a bot token.
-          if teams_webhook?(env: env)
+          if scheme == 'bearer' && teams_webhook?(env: env)
             %w[legion.auth legion.auth_method legion.worker_id legion.owner_msid legion.principal legion.rbac_principal].each do |key|
               env.delete(key)
             end
             return @app.call(env)
           end
 
-          # Try Negotiate/SPNEGO first (Kerberos)
-          result = try_negotiate(env)
-          return result if result
+          if scheme == 'negotiate'
+            result = try_negotiate(env: env, token: token)
+            return result if result
+          end
 
           path = Legion::API::Middleware::RequestLogger.private_scope(path: env['PATH_INFO']) || env['PATH_INFO']
 
-          # Try Bearer JWT first
-          token = extract_token(env)
-          if token
+          if scheme == 'bearer'
             claims = verify_token(token)
             if claims && claims[:purpose] != 'oauth_state'
               env['legion.auth']        = claims
@@ -91,7 +96,6 @@ module Legion
 
         def teams_webhook?(env:)
           return false unless env['REQUEST_METHOD'] == 'POST' && env['PATH_INFO'] == '/api/channels/teams/webhook'
-          return false if extract_token(env).to_s.strip.empty?
 
           routes = Legion::API.router.library_routes['gaia']
           return false unless routes&.name == 'Legion::Gaia::Routes' && routes.equal?(Legion::Gaia::Routes)
@@ -99,11 +103,8 @@ module Legion
           Legion::Gaia::Routes.authenticates_teams_webhook? == true
         end
 
-        def try_negotiate(env)
-          negotiate_token = extract_negotiate_token(env)
-          return nil unless negotiate_token
-
-          negotiate_result = verify_negotiate(negotiate_token)
+        def try_negotiate(env:, token:, **)
+          negotiate_result = verify_negotiate(token)
           unless negotiate_result
             return kerberos_available? ? unauthorized('Kerberos authentication failed') : nil
           end
@@ -119,14 +120,6 @@ module Legion
 
         def skip_path?(path)
           SKIP_PATTERNS.any? { |re| re.match?(path) }
-        end
-
-        def extract_negotiate_token(env)
-          header = env[AUTH_HEADER]
-          return nil unless header
-
-          match = header.match(NEGOTIATE_PATTERN)
-          match&.captures&.first
         end
 
         def verify_negotiate(token)
@@ -181,14 +174,6 @@ module Legion
         def verify_api_key(key)
           metadata = @api_keys[key]
           metadata if metadata.is_a?(Hash)
-        end
-
-        def extract_token(env)
-          header = env[AUTH_HEADER]
-          return nil unless header
-
-          match = header.match(BEARER_PATTERN)
-          match&.captures&.first
         end
 
         def verify_token(token)

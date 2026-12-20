@@ -90,6 +90,30 @@ RSpec.describe Legion::API::Middleware::Auth do
     end
   end
 
+  describe 'authorization header parsing' do
+    it 'accepts horizontal separators and sends just the credential to the correct verifier' do
+      expect(app).to receive(:verify_token).with('sample-jwt').and_return(sub: 'reader')
+      expect(app).to receive(:verify_negotiate).with('sample-ticket').and_return(claims: { sub: 'reader' })
+
+      ["bEaReR  \t sample-jwt", "NEGOTIATE\t sample-ticket"].each do |value|
+        env = Rack::MockRequest.env_for('/api/tasks', 'HTTP_AUTHORIZATION' => value)
+        expect(app.call(env).first).to eq(200)
+      end
+    end
+
+    %w[Bearer Negotiate].each do |scheme|
+      it "rejects missing or malformed #{scheme} credentials before verification or API key fallback" do
+        expect(app).not_to receive(:verify_token)
+        expect(app).not_to receive(:verify_negotiate)
+        expect(inner_app).not_to receive(:call)
+        [' ' * 8192, "\t", ' two values', " token\r\n"].each do |suffix|
+          env = Rack::MockRequest.env_for('/api/tasks', 'HTTP_AUTHORIZATION' => scheme + suffix, 'HTTP_X_API_KEY' => 'valid-key-123')
+          expect(app.call(env).first).to eq(401)
+        end
+      end
+    end
+  end
+
   describe 'Teams bot verification' do
     let(:path) { '/api/channels/teams/webhook' }
     let(:routes) { Module.new }
