@@ -8,6 +8,7 @@
 - Include Imagination in the local development bundle and test the host with the same 24 extensions and libraries pinned by GAIA 0.13.2, plus GAIA itself.
 
 ### Fixed
+- Run isolated GAIA replay workers from a path-installed bundle as well as the system gem directory.
 - Classify installed identity providers before loading other extensions. Refresh discovery and retire the stopped local dispatcher so changed agentic filters apply and local work resumes on reload.
 - Register pooled Lite consumers through the in-process queue during activation. Synapse subscriptions no longer depend on a RabbitMQ consumer in Lite mode.
 - Report subscription preparation and activation errors with their original exception and release failed consumers. Register pool size and preparation timeout defaults in transport settings.

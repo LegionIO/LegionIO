@@ -46,6 +46,10 @@ module GaiaPartnerSmoke
         'BUNDLE_IGNORE_CONFIG' => 'true', 'LEGION_DNS_BOOTSTRAP' => 'false', 'LEGION_MODE' => 'lite',
         'LANG' => 'en_US.UTF-8', 'RACK_ENV' => 'test'
       }
+      # Carry the installed bundle into the isolated worker without loading
+      # the parent's Bundler configuration or inheriting its environment.
+      path = Bundler.settings.path
+      env['BUNDLE_PATH'] = File.expand_path(path.base_path, Bundler.root) unless path.use_system_gems?
       steps.each do |phase, agent|
         command = [RbConfig.ruby, '-rbundler/setup', File.expand_path(script), phase, agent]
         output, error, status = Open3.capture3(env, *command, chdir: dir, unsetenv_others: true)
