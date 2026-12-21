@@ -182,15 +182,9 @@ module Legion
           consumer_tag = "#{Legion::Settings[:client][:name]}_#{lex_name}_#{runner_name}_#{SecureRandom.uuid}"
           on_cancellation = block { cancel }
 
-          @consumer = @queue.subscribe(manual_ack: manual_ack, block: false, consumer_tag: consumer_tag, on_cancellation: on_cancellation) do |*rmq_message|
-            delivery_info = nil
-            metadata = nil
-            payload = nil
+          @consumer = @queue.subscribe(manual_ack: manual_ack, block: false, consumer_tag: consumer_tag,
+                                       on_cancellation: on_cancellation) do |delivery_info, metadata, payload|
             fn = nil
-
-            delivery_info = rmq_message.first
-            metadata = rmq_message.last
-            payload = rmq_message.pop
             message = process_message(payload, metadata, delivery_info)
             fn = find_function(message)
             log.debug "[Subscription] message received: #{lex_name}/#{fn}" if defined?(log)

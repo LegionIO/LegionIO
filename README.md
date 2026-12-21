@@ -317,23 +317,24 @@ without generating a RabbitMQ consumer for each runner. A sibling checkout of
 `lex-agentic-imagination` is picked up by the same local Gemfile list as the
 other agentic extensions.
 
-### Keep existing extension settings
+### Configure agentic extensions
 
-Configure Memory under `extensions.agentic.memory` and Learning under
-`extensions.agentic.learning`. At startup and reload, the host fills missing
-Memory options from the existing snapshot settings, `memory.trace_store`,
-`memory.pre_compact.enabled`, `agent.id` and `data.tenant_id`. It also passes
-GAIA's enabled state, agent ID and learning setting to the Memory hooks.
-Learning keeps the previous `agentic.learning.write_to_apollo` and
-`agentic.learning.min_lesson_severity` values.
+Extension defaults load into their own namespaces. Move existing overrides before upgrading.
+The host leaves the operator's files unchanged. Explicit values, including `false`, zero and
+empty lists, take precedence over defaults on startup and reload.
 
-The host reads historical `extinction` settings when their equivalents under
-`extensions.extinction` are absent. Explicit extension settings take precedence,
-including `false` and zero. The host leaves configuration files unchanged.
+| Setting | Configuration path |
+|---|---|
+| Heartbeat cadence in seconds | `extensions.tick.heartbeat_interval` |
+| Trace store, snapshots, agent and tenant scope | `extensions.agentic.memory` |
+| Forecasts and learning preferences | `extensions.agentic.learning` |
+| Containment and archive policy | `extensions.extinction` |
+| Screening, redaction and embedding thresholds | `extensions.privatecore` |
+| Peer capabilities | `extensions.mesh.capabilities` |
 
-Move PrivateCore overrides to `extensions.privatecore` before upgrading. For
-example, set `extensions.privatecore.embedding_guard.threshold` directly.
-The host ignores the old top-level `privatecore` section.
+GAIA keeps its own runtime settings under `gaia`. Configure a stable agent ID
+and tenant scope for the memory store where required. Set the extension options
+directly instead of relying on legacy top-level settings to populate them.
 
 Mesh uses the active host client name for both the peer queue and preference
 responses. The host refreshes that name when an identity provider binds or

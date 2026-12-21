@@ -1,25 +1,24 @@
 # frozen_string_literal: true
 
+require 'legion/data'
+require 'legion/logging/helper'
+
 module Legion
   module Registry
     module Persistence
       class << self
-        def data_available?
-          return false unless defined?(Legion::Data)
-          return false unless Legion::Data.respond_to?(:connection) && Legion::Data.connection
+        include Legion::Logging::Helper
 
-          Legion::Data.connection.table_exists?(:extensions_registry)
-        rescue StandardError => e
-          Legion::Logging.debug "Registry::Persistence#data_available? check failed: #{e.message}"
-          false
+        def data_available?(**)
+          Legion::Data::Models.loaded_models.to_a.include?('extension_registry') && Legion::Data.connected?
         end
 
-        def load_from_db
+        def load_from_db(**)
           return 0 unless data_available?
 
           count = 0
-          registry_dataset.each do |row|
-            entry = Entry.new(
+          Legion::Data::Model::ExtensionRegistry.all.each do |row|
+            entry = Legion::Registry::Entry.new(
               name:        row[:name],
               version:     row[:version],
               author:      row[:author],
@@ -28,37 +27,33 @@ module Legion
               airb_status: row[:airb_status],
               risk_tier:   row[:risk_tier]
             )
-            Legion::Registry.register(entry)
+            Legion::Registry.register(entry, restored: true)
             count += 1
           end
           count
         end
 
-        def persist(entry)
+        def persist(entry:, **)
           return false unless data_available?
 
-          attrs = persistence_attrs(entry)
-          existing = registry_dataset.where(name: entry.name).first
+          attrs = persistence_attrs(entry: entry)
+          existing = Legion::Data::Model::ExtensionRegistry.where(name: entry.name).first
 
           if existing
-            registry_dataset.where(name: entry.name).update(**attrs, updated_at: Time.now)
+            existing.update(**attrs, updated_at: Time.now)
           else
-            registry_dataset.insert(**attrs, created_at: Time.now, updated_at: Time.now)
+            Legion::Data::Model::ExtensionRegistry.create(**attrs, created_at: Time.now, updated_at: Time.now)
           end
 
           true
-        rescue StandardError => e
-          Legion::Logging.warn("Registry::Persistence failed to persist #{entry.name}: #{e.message}")
+        rescue Sequel::Error => e
+          handle_exception(e, level: :warn, operation: :persist_registry_entry, name: entry.name)
           false
         end
 
         private
 
-        def registry_dataset
-          Legion::Data.connection[:extensions_registry]
-        end
-
-        def persistence_attrs(entry)
+        def persistence_attrs(entry:, **)
           parts = entry.name.to_s.split('-')
           mod_name = parts.map(&:capitalize).join('::')
 

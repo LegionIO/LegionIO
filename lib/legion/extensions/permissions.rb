@@ -1,5 +1,11 @@
 # frozen_string_literal: true
 
+require 'legion/data/local'
+require 'legion/extensions/catalog'
+require 'legion/extensions/helpers/segments'
+require 'legion/settings'
+require 'legion/logging/helper'
+
 module Legion
   module Extensions
     module Permissions
@@ -12,6 +18,8 @@ module Legion
       ].freeze
 
       class << self
+        include Legion::Logging::Helper
+
         def sandbox_path(lex_name)
           File.join(SANDBOX_BASE, lex_name)
         end
@@ -20,7 +28,7 @@ module Legion
           expanded = File.expand_path(path)
           return false if denied?(expanded)
           return true if in_sandbox?(lex_name, expanded)
-          return true if auto_approved?(lex_name, expanded)
+          return true if auto_approved?(lex_name: lex_name, expanded_path: expanded)
           return true if explicitly_approved?(lex_name, expanded, access_type)
 
           false
@@ -28,12 +36,12 @@ module Legion
 
         def approve(lex_name, path, access_type)
           approvals[approval_key(lex_name, path, access_type)] = true
-          persist_approval(lex_name, path, access_type, true)
+          persist_approval(lex_name: lex_name, path: path, access_type: access_type, approved: true)
         end
 
         def deny(lex_name, path, access_type)
           approvals[approval_key(lex_name, path, access_type)] = false
-          persist_approval(lex_name, path, access_type, false)
+          persist_approval(lex_name: lex_name, path: path, access_type: access_type, approved: false)
         end
 
         def approved?(lex_name, path, access_type)
@@ -81,12 +89,21 @@ module Legion
           expanded_path.start_with?(sandbox_path(lex_name))
         end
 
-        def auto_approved?(lex_name, expanded_path)
-          global_globs = load_global_auto_approve
-          lex_globs = auto_approve_globs[lex_name] || load_lex_auto_approve(lex_name)
-          (global_globs + (lex_globs || [])).any? do |glob|
-            normalized = glob.end_with?('**') ? "#{glob}/*" : glob
-            File.fnmatch(normalized, expanded_path, File::FNM_PATHNAME)
+        def auto_approved?(lex_name:, expanded_path:, **)
+          global = Legion::Settings.dig(:permissions, :auto_approve)
+          configured = auto_approve_globs.fetch(lex_name) do
+            path = Legion::Extensions::Helpers::Segments.derive_segments(lex_name).map(&:to_sym)
+            Legion::Settings[:extensions].dig(*path, :permissions, :auto_approve)
+          end
+          [global, configured].any? do |globs|
+            next false unless globs.is_a?(Array)
+
+            globs.any? do |glob|
+              next false unless glob.is_a?(String)
+
+              normalized = glob.end_with?('**') ? "#{glob}/*" : glob
+              File.fnmatch(normalized, expanded_path, File::FNM_PATHNAME)
+            end
           end
         end
 
@@ -103,35 +120,18 @@ module Legion
           "#{lex_name}|#{path}|#{access_type}"
         end
 
-        def load_global_auto_approve
-          Legion::Settings.dig(:permissions, :auto_approve) || []
-        rescue StandardError => e
-          Legion::Logging.debug "Permissions#load_global_auto_approve failed: #{e.message}"
-          []
-        end
+        def persist_approval(lex_name:, path:, access_type:, approved:, **)
+          return unless Legion::Data::Local.connected?
 
-        def load_lex_auto_approve(lex_name)
-          Legion::Settings.dig(lex_name.tr('-', '_').to_sym, :permissions, :auto_approve) || []
-        rescue StandardError => e
-          Legion::Logging.debug "Permissions#load_lex_auto_approve failed for #{lex_name}: #{e.message}"
-          []
-        end
+          Legion::Extensions::Catalog.register_local_migrations!
+          require 'legion/data/models/local/extension_permission'
 
-        def persist_approval(lex_name, path, access_type, approved)
-          return unless defined?(Legion::Data::Local) &&
-                        Legion::Data::Local.respond_to?(:connected?) &&
-                        Legion::Data::Local.connected?
-
-          model = Legion::Data::Local.model(:extension_permissions)
-          existing = model.where(lex_name: lex_name, path: path, access_type: access_type.to_s).first
-          if existing
-            existing.update(approved: approved, updated_at: Time.now)
-          else
-            model.insert(lex_name: lex_name, path: path, access_type: access_type.to_s,
-                         approved: approved, created_at: Time.now, updated_at: Time.now)
-          end
-        rescue StandardError => e
-          Legion::Logging.warn "Permissions#persist_approval failed for #{lex_name} #{path}: #{e.message}"
+          permissions = Legion::Data::Model::Local::ExtensionPermission.on(database: Legion::Data::Local.connection)
+          now = Time.now
+          permissions.insert_conflict(target: %i[lex_name path access_type], update: { approved: approved, updated_at: now })
+                     .insert(lex_name: lex_name, path: path, access_type: access_type.to_s, approved: approved, created_at: now, updated_at: now)
+        rescue Sequel::Error, IOError, SystemCallError => e
+          handle_exception(e, level: :warn, operation: :persist_approval, lex_name: lex_name)
           nil
         end
       end

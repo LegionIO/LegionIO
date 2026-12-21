@@ -25,50 +25,18 @@ RSpec.describe Legion::Service do
     allow(Legion::Readiness).to receive(:mark_skipped)
   end
 
-  describe 'legacy extension settings' do
+  describe 'host-owned Mesh identity' do
     let(:loader) { Legion::Settings::Loader.new }
-    let(:legacy) do
-      {
-        snapshot: { enabled: true, auto_save_on_shutdown: true, auto_restore_on_boot: false, directory: '/local', unused: 'ignore' },
-        memory: { trace_store: :shared, pre_compact: { enabled: false, unused: 'ignore' } },
-        agent: { id: 'agent-one' }, data: { tenant_id: 'tenant-one' },
-        gaia: { enabled: true, agent_id: 'agent-two', learning: { enabled: false, unused: 'ignore' } },
-        agentic: { learning: { write_to_apollo: true, min_lesson_severity: 0.9, unused: 'ignore' } },
-        extinction: { enabled: false, governance_required: false, stale_threshold_hours: 8, monitor_interval: 4,
-                      archive_on_escalate: false, max_history: 40, unused: 'ignore' },
-        privatecore: { embedding_guard: { threshold: 0.4, unused: 'ignore' }, unused: 'ignore' }
-      }
-    end
 
     before do
-      legacy.each { |key, value| loader[key] = value }
       allow(Legion::Settings).to receive(:[]) { |key| loader[key] }
       allow(Legion::Settings).to receive(:set_prop) { |key, value| loader[key] = value }
-    end
-
-    it 'imports only the historical settings and preserves explicit restrictions and arrays' do
-      loader[:extensions][:agentic].merge!(
-        blocked:  %w[blocked],
-        memory:   { snapshot: { enabled: false }, gaia: { agent_id: 'agent-three' } },
-        learning: { write_to_apollo: false }
-      )
-      service.migrate_extension_settings!
-      migrated = loader[:extensions][:agentic]
-      expect(migrated[:blocked]).to eq(%w[blocked])
-      expect(migrated[:memory]).to eq(
-        snapshot: { enabled: false, auto_save_on_shutdown: true, auto_restore_on_boot: false, directory: '/local' },
-        trace_store: :shared, pre_compact: { enabled: false }, agent_id: 'agent-one', tenant_id: 'tenant-one',
-        gaia: { enabled: true, agent_id: 'agent-three', learning: { enabled: false } }
-      )
-      expect(migrated[:learning]).to eq(write_to_apollo: false, min_lesson_severity: 0.9)
-      expect(loader[:snapshot][:enabled]).to be(true)
-      expect(loader.merged_modules).not_to have_key(:extensions)
     end
 
     it 'binds the Mesh response identity to the host queue, including later provider changes' do
       loader[:client] = { name: 'host-node', ready: true }
       loader[:extensions][:mesh] = { client_name: 'untrusted', enabled: true }
-      service.migrate_extension_settings!
+      Legion::Identity::Resolver.sync_mesh_client!
       expect(loader[:extensions][:mesh]).to eq(client_name: 'host-node', enabled: true)
 
       provider = Object.new
@@ -85,51 +53,14 @@ RSpec.describe Legion::Service do
     it 'clears an invalid Mesh override when the host has no peer address' do
       loader[:client] = { name: nil }
       loader[:extensions][:mesh] = { client_name: 'untrusted' }
-      service.migrate_extension_settings!
+      Legion::Identity::Resolver.sync_mesh_client!
       expect(loader[:extensions][:mesh][:client_name]).to be_nil
     end
 
-    it 'does not propagate malformed optional sections into extension configuration' do
-      loader[:snapshot] = 'invalid'
-      loader[:memory] = { pre_compact: [], trace_store: 5 }
-      loader[:gaia] = []
-      loader[:agentic] = { learning: :invalid }
-      loader[:privatecore] = { embedding_guard: { threshold: 'invalid' } }
-      loader[:extinction] = :invalid
+    it 'leaves disabled Mesh alone' do
       loader[:extensions][:mesh] = false
-
-      service.migrate_extension_settings!
-      expect(loader[:extensions][:agentic][:memory]).to eq(agent_id: 'agent-one', tenant_id: 'tenant-one')
-      expect(loader[:extensions][:agentic]).not_to have_key(:learning)
-      expect(loader[:extensions]).not_to have_key(:extinction)
-      expect(loader[:extensions]).not_to have_key(:privatecore)
+      Legion::Identity::Resolver.sync_mesh_client!
       expect(loader[:extensions][:mesh]).to be(false)
-    end
-
-    it 'imports historical Extinction settings without seeding PrivateCore from the top level' do
-      service.migrate_extension_settings!
-      expect(loader[:extensions][:extinction]).to eq(legacy[:extinction].except(:unused))
-      expect(loader[:extensions]).not_to have_key(:privatecore)
-      expect(loader[:privatecore][:embedding_guard][:threshold]).to eq(0.4)
-    end
-
-    it 'keeps explicit extension settings when both locations are present' do
-      loader[:extensions][:extinction] = { enabled: true, max_history: 0 }
-      loader[:extensions][:privatecore] = { embedding_guard: { threshold: 0.0 } }
-      service.migrate_extension_settings!
-      expect(loader[:extensions][:extinction]).to include(enabled: true, max_history: 0, governance_required: false)
-      expect(loader[:extensions][:privatecore]).to eq(embedding_guard: { threshold: 0.0 })
-      expect(loader[:extinction][:enabled]).to be(false)
-      expect(loader[:privatecore][:embedding_guard][:threshold]).to eq(0.4)
-    end
-
-    it 'carries a legacy opt-out without overriding a newly configured value on a later load' do
-      loader[:agentic][:learning][:write_to_apollo] = false
-      service.migrate_extension_settings!
-      expect(loader[:extensions].dig(:agentic, :learning, :write_to_apollo)).to be(false)
-      loader[:extensions] = { agentic: { learning: { write_to_apollo: true } } }
-      service.migrate_extension_settings!
-      expect(loader[:extensions].dig(:agentic, :learning, :write_to_apollo)).to be(true)
     end
   end
 
@@ -272,7 +203,6 @@ RSpec.describe Legion::Service do
   describe 'GAIA drain' do
     before do
       service.instance_variable_set(:@gaia_boot_attempted, true)
-      allow(gaia).to receive(:settings) { config[:gaia] }
       allow(gaia).to receive(:started?).and_return(true)
       allow(gaia).to receive(:shutdown_pending?).and_return(false)
     end

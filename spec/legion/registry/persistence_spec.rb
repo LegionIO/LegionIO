@@ -2,166 +2,71 @@
 
 require 'spec_helper'
 require 'legion/registry'
-require 'legion/registry/persistence'
+require 'open3'
+require 'rbconfig'
+require 'tmpdir'
 
 RSpec.describe Legion::Registry::Persistence do
-  before { Legion::Registry.clear! }
+  let(:entry) { Legion::Registry::Entry.new(name: 'lex-test', description: 'Test extension') }
 
-  describe '.data_available?' do
-    it 'returns a boolean' do
-      expect(described_class.data_available?).to be(true).or be(false)
-    end
+  it 'does not query or persist before shared models load' do
+    allow(Legion::Data::Models).to receive(:loaded_models).and_return([])
+    expect(described_class.data_available?).to be(false)
+    expect(described_class.load_from_db).to eq(0)
+    expect(described_class.persist(entry: entry)).to be(false)
   end
 
-  describe '.load_from_db' do
-    context 'when data is not available' do
-      before { allow(described_class).to receive(:data_available?).and_return(false) }
+  it 'reports a database error and returns false' do
+    allow(described_class).to receive(:data_available?).and_return(true)
+    allow(described_class).to receive(:persistence_attrs).and_raise(Sequel::DatabaseError, 'offline')
+    allow(described_class).to receive(:handle_exception)
 
-      it 'returns 0' do
-        expect(described_class.load_from_db).to eq(0)
-      end
-    end
-
-    context 'when data is available' do
-      let(:mock_dataset) do
-        [
-          {
-            name:        'lex-http',
-            version:     '0.2.0',
-            author:      'test',
-            description: 'HTTP client extension',
-            status:      'active',
-            airb_status: 'approved',
-            risk_tier:   'medium'
-          },
-          {
-            name:        'lex-redis',
-            version:     '0.1.0',
-            author:      'test',
-            description: 'Redis extension',
-            status:      'active',
-            airb_status: 'pending',
-            risk_tier:   'low'
-          }
-        ]
-      end
-
-      before do
-        allow(described_class).to receive(:data_available?).and_return(true)
-        allow(described_class).to receive(:registry_dataset).and_return(mock_dataset)
-        # Prevent persist from firing during load_from_db (register hook)
-        allow(Legion::Registry::Persistence).to receive(:persist).and_return(true)
-      end
-
-      it 'populates the registry from DB rows' do
-        count = described_class.load_from_db
-        expect(count).to eq(2)
-      end
-
-      it 'registers each entry in Legion::Registry' do
-        described_class.load_from_db
-        expect(Legion::Registry.lookup('lex-http')).not_to be_nil
-        expect(Legion::Registry.lookup('lex-redis')).not_to be_nil
-      end
-
-      it 'maps status as symbol' do
-        described_class.load_from_db
-        entry = Legion::Registry.lookup('lex-http')
-        expect(entry.status).to eq(:active)
-      end
-    end
+    expect(described_class.persist(entry: entry)).to be(false)
+    expect(described_class).to have_received(:handle_exception).with(
+      a_kind_of(Sequel::DatabaseError), level: :warn, operation: :persist_registry_entry, name: 'lex-test'
+    )
   end
 
-  describe '.persist' do
-    let(:entry) do
-      Legion::Registry::Entry.new(
-        name:        'lex-test',
-        version:     '1.0.0',
-        description: 'Test extension',
-        status:      :active,
-        airb_status: 'approved',
-        risk_tier:   'low'
+  # Run the published Data migrations and model loader in a separate process
+  # so their global model bindings cannot escape into unrelated examples.
+  it 'inserts, updates and restores real registry rows without changing their review state' do
+    script = <<~RUBY
+      require 'legion/logging'
+      require 'legion/settings'
+      require 'legion/registry'
+      require 'legion/json'
+
+      Legion::Logging.setup(log_file: File::NULL, level: 'fatal', log_stdout: false)
+      Legion::Settings[:data][:adapter] = 'sqlite'
+      Legion::Settings[:data][:dev_mode] = true
+      Legion::Settings[:data][:creds] = { database: 'registry.db' }
+      Legion::Settings[:data][:migrations][:auto_migrate] = true
+      Legion::Data.setup_global
+      begin
+        first = Legion::Registry::Entry.new(name: 'lex-azure-ai', status: :active, description: 'sample')
+        second = Legion::Registry::Entry.new(name: 'lex-redis', status: :active)
+        updated = Legion::Registry::Entry.new(name: 'lex-azure-ai', status: :deprecated, description: 'changed')
+        [first, second, updated].each { |entry| abort unless Legion::Registry::Persistence.persist(entry: entry) }
+        count = Legion::Registry::Persistence.load_from_db
+        row = Legion::Data::Model::ExtensionRegistry.first(name: 'lex-azure-ai')
+        record = Legion::Registry.lookup('lex-azure-ai')
+        puts Legion::JSON.dump({
+          count: count, name: row[:module_name], description: row[:description], stored: row[:status],
+          state: record.status, symbol: record.status.is_a?(Symbol), other: Legion::Registry.lookup('lex-redis').name
+        })
+      ensure
+        Legion::Data.shutdown
+      end
+    RUBY
+
+    Dir.mktmpdir('legion-registry') do |home|
+      env = { 'HOME' => home, 'TMPDIR' => home, 'LEGION_DNS_BOOTSTRAP' => 'false', 'BUNDLE_FROZEN' => 'true',
+              'PATH' => "#{File.dirname(RbConfig.ruby)}:/usr/bin:/bin", 'BUNDLE_GEMFILE' => Bundler.default_gemfile.to_s }
+      output, error, status = Open3.capture3(env, RbConfig.ruby, '-rbundler/setup', '-e', script, chdir: home, unsetenv_others: true)
+      expect(status).to be_success, error
+      expect(Legion::JSON.load(output.lines.last)).to eq(
+        count: 2, name: 'Lex::Azure::Ai', description: 'changed', stored: 'deprecated', state: 'deprecated', symbol: true, other: 'lex-redis'
       )
-    end
-
-    context 'when data is not available' do
-      before { allow(described_class).to receive(:data_available?).and_return(false) }
-
-      it 'returns false' do
-        expect(described_class.persist(entry)).to be false
-      end
-    end
-
-    context 'when data is available and row does not exist' do
-      let(:mock_dataset) { double('dataset') }
-
-      before do
-        allow(described_class).to receive(:data_available?).and_return(true)
-        allow(described_class).to receive(:registry_dataset).and_return(mock_dataset)
-        allow(mock_dataset).to receive(:where).with(name: 'lex-test').and_return(mock_dataset)
-        allow(mock_dataset).to receive(:first).and_return(nil)
-        allow(mock_dataset).to receive(:insert).and_return(1)
-      end
-
-      it 'inserts and returns true' do
-        expect(mock_dataset).to receive(:insert).with(
-          hash_including(name: 'lex-test', status: 'active', created_at: anything, updated_at: anything)
-        )
-        expect(described_class.persist(entry)).to be true
-      end
-    end
-
-    context 'when data is available and row exists' do
-      let(:mock_dataset) { double('dataset') }
-      let(:existing_row) { { name: 'lex-test', status: 'active' } }
-
-      before do
-        allow(described_class).to receive(:data_available?).and_return(true)
-        allow(described_class).to receive(:registry_dataset).and_return(mock_dataset)
-        allow(mock_dataset).to receive(:where).with(name: 'lex-test').and_return(mock_dataset)
-        allow(mock_dataset).to receive(:first).and_return(existing_row)
-        allow(mock_dataset).to receive(:update).and_return(1)
-      end
-
-      it 'updates and returns true' do
-        expect(mock_dataset).to receive(:update).with(
-          hash_including(name: 'lex-test', status: 'active', updated_at: anything)
-        )
-        expect(described_class.persist(entry)).to be true
-      end
-    end
-
-    context 'when a DB error occurs' do
-      let(:mock_dataset) { double('dataset') }
-
-      before do
-        allow(described_class).to receive(:data_available?).and_return(true)
-        allow(described_class).to receive(:registry_dataset).and_return(mock_dataset)
-        allow(mock_dataset).to receive(:where).and_raise(StandardError, 'db error')
-      end
-
-      it 'returns false' do
-        expect(described_class.persist(entry)).to be false
-      end
-    end
-  end
-
-  describe 'module_name derivation via .persistence_attrs (via persist)' do
-    let(:mock_dataset) { double('dataset') }
-
-    before do
-      allow(described_class).to receive(:data_available?).and_return(true)
-      allow(described_class).to receive(:registry_dataset).and_return(mock_dataset)
-      allow(mock_dataset).to receive(:where).with(name: 'lex-azure-ai').and_return(mock_dataset)
-      allow(mock_dataset).to receive(:first).and_return(nil)
-    end
-
-    it 'derives module_name by capitalizing each segment' do
-      entry = Legion::Registry::Entry.new(name: 'lex-azure-ai', description: 'test')
-      expect(mock_dataset).to receive(:insert).with(
-        hash_including(module_name: 'Lex::Azure::Ai')
-      )
-      described_class.persist(entry)
     end
   end
 end

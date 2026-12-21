@@ -284,53 +284,12 @@ module Legion
       existing.each { |d| log.info "Settings: will load from #{d}" }
       # The loader reuses existing CLI settings unless a reload explicitly forces a refresh.
       Legion::Settings.load(config_dirs: existing)
-      Legion::Settings.register_library(:extensions, Legion::Service::Settings.extensions)
-      migrate_extension_settings!
+      Legion::Settings.get.load_module_settings(extensions: Legion::Service::Settings.extensions)
+      Legion::Identity::Resolver.sync_mesh_client!
       Legion::Settings.register_library(:gaia, Legion::Gaia::Settings.default)
       Legion::Readiness.mark_ready(:settings)
       log.info('Legion::Settings Loaded')
       self.class.log_privacy_mode_status
-    end
-
-    # Legacy operator settings can be absent. Translate only the historical
-    # keys before extensions register hooks at require time. Unlike
-    # library defaults, these values must not survive a fresh settings reload.
-    def migrate_extension_settings!(**)
-      snapshot = Legion::Settings[:snapshot]
-      gaia = Legion::Settings[:gaia]
-      pre_compact = Legion::Settings.dig(:memory, :pre_compact)
-      learning = Legion::Settings.dig(:agentic, :learning)
-      trace_store = Legion::Settings.dig(:memory, :trace_store)
-      memory = {
-        agent_id:  Legion::Settings.dig(:agent, :id),
-        tenant_id: Legion::Settings.dig(:data, :tenant_id)
-      }.compact
-      memory[:trace_store] = trace_store if trace_store.is_a?(String) || trace_store.is_a?(Symbol)
-      if snapshot.is_a?(Hash)
-        memory[:snapshot] = snapshot.slice(:enabled, :auto_save_on_shutdown, :auto_restore_on_boot)
-        memory[:snapshot][:directory] = snapshot[:directory] if snapshot[:directory].is_a?(String)
-      end
-      memory[:pre_compact] = pre_compact.slice(:enabled) if pre_compact.is_a?(Hash)
-      if gaia.is_a?(Hash)
-        memory[:gaia] = gaia.slice(:enabled, :agent_id)
-        memory[:gaia][:learning] = gaia[:learning].slice(:enabled) if gaia[:learning].is_a?(Hash)
-      end
-      agentic = {}
-      agentic[:memory] = memory unless memory.empty?
-      agentic[:learning] = learning.slice(:write_to_apollo, :min_lesson_severity) if learning.is_a?(Hash)
-
-      legacy = {}
-      legacy[:agentic] = agentic unless agentic.empty?
-      extinction = Legion::Settings[:extinction]
-      if extinction.is_a?(Hash)
-        legacy[:extinction] = extinction.slice(:enabled, :governance_required, :stale_threshold_hours,
-                                               :monitor_interval, :archive_on_escalate, :max_history)
-      end
-      unless legacy.empty?
-        merged = Legion::Settings::DeepMerge.merge_defaults(defaults: legacy, settings: Legion::Settings[:extensions])
-        Legion::Settings.set_prop(:extensions, merged)
-      end
-      Legion::Identity::Resolver.sync_mesh_client!
     end
 
     def setup_compliance
@@ -1008,7 +967,7 @@ module Legion
       Legion::Readiness.wait_until_not_ready(:transport, :data, :cache, :crypt)
 
       Legion::Settings.load(force: true, config_dirs: Legion::Settings::Loader.default_directories.select { |d| Dir.exist?(d) })
-      migrate_extension_settings!
+      Legion::Identity::Resolver.sync_mesh_client!
       Legion::Readiness.mark_ready(:settings)
 
       Legion::Crypt.start
@@ -1182,7 +1141,7 @@ module Legion
         wait_for_gaia_shutdown
       end
       # Use the same validated interval as the heartbeat worker.
-      timeout = Legion::Gaia.settings[:shutdown][:heartbeat_wait_timeout]
+      timeout = Legion::Settings[:gaia][:shutdown][:heartbeat_wait_timeout]
       return true if @gaia_drain.join(timeout + Legion::Readiness::DRAIN_TIMEOUT)&.value
 
       log.warn 'GAIA is still draining. Shared services remain open. Retry shutdown or reload once the heartbeat finishes.'
