@@ -310,6 +310,17 @@ Each installed LEX owns its loading phase, even when another gem defines its
 parent namespace. For example, loading `lex-llm` leaves Ledger for its own
 entry point so retention settings exist before consumers start.
 
+Identity providers load in phase 0. Other extensions use
+`extensions.default_phase` (1) unless their category specifies a phase.
+After a successful drain, the host reads the installed packages and the
+`extensions.agentic.allowed` and `extensions.agentic.blocked` lists again.
+An empty allowlist excludes every agentic package.
+
+The host prepares subscriptions in parallel and activates them in order.
+`transport.subscription_pool_size` defaults to 16 workers and
+`transport.subscription_prepare_timeout` defaults to 30 seconds. Lite mode
+registers the callback on its in-process queue during activation.
+
 The host builds bundled runner and actor modules under their parent gem.
 They inherit the parent's `remote_invocable?` default unless they override it.
 A local-only parent keeps its timers and explicitly declared subscriptions

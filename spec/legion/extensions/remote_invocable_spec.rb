@@ -181,6 +181,10 @@ RSpec.describe Legion::Extensions do
     let(:disabled_extension) { Module.new { def self.remote_invocable? = false } }
     let(:enabled_extension) { Module.new { def self.remote_invocable? = true } }
 
+    around do |example|
+      Legion::Settings.with_overlay(transport: Legion::Service::Settings.transport) { example.run }
+    end
+
     def actor_hash(extension:)
       { extension_name: :test_ext, actor_name: 'test_sub', settings_path: nil,
         actor_class: Class.new, extension: extension }
@@ -220,6 +224,53 @@ RSpec.describe Legion::Extensions do
       expect(spawned.size).to eq(1)
       expect(activated).to eq(spawned)
       expect(Legion::Extensions.instance_variable_get(:@running_instances)).to include(spawned.first)
+    end
+
+    it 'surfaces a programming error and cancels the other consumers from this batch' do
+      allow(described_class).to receive(:handle_exception)
+      ready = double('ready', prepare: true, activate: true, cancel: true)
+      other = actor_hash(extension: enabled_extension).merge(actor_class: double('other actor', new: ready))
+      actor_class = Class.new do
+        def prepare = raise NoMethodError, 'broken prepare'
+      end
+      hash = actor_hash(extension: enabled_extension).merge(actor_class: actor_class)
+
+      expect { described_class.send(:hook_subscription_actors_pooled, [other, hash]) }.to raise_error(NoMethodError, 'broken prepare')
+      expect(described_class).to have_received(:handle_exception).with(an_instance_of(NoMethodError), level: :error, handled: false,
+                                                                                                  operation: :prepare_subscription, extension: :test_ext)
+      expect(ready).to have_received(:cancel)
+      expect(described_class.instance_variable_get(:@running_instances)).to be_empty
+    end
+
+    it 'applies the configured pool size and cancels prepared consumers on timeout' do
+      worker = double('subscription', prepare: true, activate: true, cancel: true)
+      hash = actor_hash(extension: enabled_extension).merge(actor_class: double('actor class', new: worker))
+      pool = double('pool', shutdown: true, kill: true)
+      allow(pool).to receive(:post).and_yield
+      allow(pool).to receive(:wait_for_termination).and_return(false)
+      expect(Concurrent::FixedThreadPool).to receive(:new).with(1).and_return(pool)
+
+      Legion::Settings.with_overlay(transport: { subscription_pool_size: 1, subscription_prepare_timeout: 0.25 }) do
+        expect { described_class.send(:hook_subscription_actors_pooled, [hash, hash.dup]) }.to raise_error(Timeout::Error)
+      end
+      expect(pool).to have_received(:wait_for_termination).with(0.25)
+      expect(pool).to have_received(:kill)
+      expect(worker).not_to have_received(:activate)
+      expect(worker).to have_received(:cancel).twice
+      expect(described_class.instance_variable_get(:@running_instances)).to be_empty
+    end
+
+    it 'reports the original activation error and releases the prepared channel' do
+      actor = double('subscription', prepare: true, cancel: true)
+      allow(actor).to receive(:activate).and_raise(IOError, 'connection closed')
+      hash = actor_hash(extension: enabled_extension).merge(actor_class: double('actor class', new: actor))
+      allow(described_class).to receive(:handle_exception)
+
+      described_class.send(:hook_subscription_actors_pooled, [hash])
+      expect(described_class).to have_received(:handle_exception).with(an_instance_of(IOError), level: :error, operation: :activate_subscription,
+extension: :test_ext)
+      expect(actor).to have_received(:cancel)
+      expect(described_class.instance_variable_get(:@running_instances)).to be_empty
     end
   end
 end

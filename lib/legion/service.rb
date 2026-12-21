@@ -284,7 +284,6 @@ module Legion
       existing.each { |d| log.info "Settings: will load from #{d}" }
       # The loader reuses existing CLI settings unless a reload explicitly forces a refresh.
       Legion::Settings.load(config_dirs: existing)
-      Legion::Settings.get.load_module_settings(extensions: Legion::Service::Settings.extensions)
       Legion::Identity::Resolver.sync_mesh_client!
       Legion::Settings.register_library(:gaia, Legion::Gaia::Settings.default)
       Legion::Readiness.mark_ready(:settings)

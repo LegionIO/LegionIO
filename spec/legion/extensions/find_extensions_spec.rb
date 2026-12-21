@@ -107,7 +107,7 @@ RSpec.describe Legion::Extensions do
 
   describe '.autobuild_submodules' do
     let(:parent) { stub_const('Legion::Extensions::Example', Module.new { extend Legion::Extensions::Core }) }
-    let(:config) { {} }
+    let(:config) { Legion::Settings::Loader.new[:extensions] }
     let(:role) { {} }
     let(:gems) { %w[lex-example lex-example-ledger lex-example-azure lex-example-provider] }
 
@@ -124,16 +124,15 @@ RSpec.describe Legion::Extensions do
 
     before do
       allow(described_class).to receive(:gem_names_for_discovery).and_return(gems.map { |name| { name: name } })
-      allow(Legion::Settings).to receive(:[]).and_call_original
-      allow(Legion::Settings).to receive(:[]).with(:extensions).and_return(config)
-      allow(Legion::Settings).to receive(:[]).with(:role).and_return(role)
       allow(parent).to receive(:extension_path).and_return('/lex-example/lib/legion/extensions/example')
     end
 
     def scan_parent
-      entries = described_class.find_extensions
-      described_class.send(:autobuild_submodules, parent, false)
-      entries.map { |entry| entry[:gem_name] }
+      Legion::Settings.with_overlay(extensions: config, role: role) do
+        entries = described_class.find_extensions
+        described_class.send(:autobuild_submodules, parent, false)
+        entries.map { |entry| entry[:gem_name] }
+      end
     end
 
     it 'leaves version-only namespaces for their own phase, even when the gem contains runner files' do

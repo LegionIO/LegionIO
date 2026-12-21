@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require 'legion/logging'
+require 'legion/service/settings'
+require 'legion/dispatch'
 require 'legion/extensions/core'
 require 'legion/extensions/actors/timed'
 require 'legion/extensions/catalog'
@@ -96,9 +98,11 @@ module Legion
 
         @running_instances&.clear
 
-        Legion::Dispatch.shutdown if defined?(Legion::Dispatch) && Legion::Dispatch.instance_variable_get(:@dispatcher)
+        Legion::Dispatch.reset!
 
         transition_loaded_extensions(:stopped) { |name| unregister_capabilities(name) }
+        @extensions = nil
+        @packaged_extension_paths = nil
         duration = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - shutdown_start
         log.info "Successfully shut down all actors (#{duration.round(1)}s)"
       end
@@ -387,14 +391,13 @@ module Legion
         Subscription: :subscription
       }.freeze
 
-      def group_by_phase
-        settings_cats = ::Legion::Settings.dig(:extensions, :categories) || {}
-        categories = default_category_registry.merge(settings_cats)
-        default_phase = 1
+      def group_by_phase(**)
+        config = Legion::Settings[:extensions]
+        categories = config[:categories]
 
         @extensions.group_by do |entry|
-          cat = entry[:category]
-          categories.dig(cat, :phase) || default_phase
+          category = categories[entry[:category]]
+          category&.key?(:phase) ? category[:phase] : config[:default_phase]
         end.sort_by(&:first)
       end
 
@@ -580,7 +583,7 @@ module Legion
       end
 
       def bundled_component_directory?(extension, const_name)
-        return false unless extension.is_a?(Core) && extension.extension_path
+        return false unless extension.is_a?(Legion::Extensions::Core) && extension.extension_path
 
         path = File.join(extension.extension_path, camel_to_snake(const_name))
         Dir.exist?("#{path}/runners") || Dir.exist?("#{path}/actors")
@@ -664,7 +667,15 @@ module Legion
       end
 
       def hook_subscription_actors_pooled(sub_actors)
-        max_channels = Legion::Settings.dig(:transport, :subscription_pool_size) || 16
+        config = Legion::Settings[:transport]
+        max_channels = config[:subscription_pool_size]
+        timeout = config[:subscription_prepare_timeout]
+        raise ArgumentError, 'subscription_pool_size must be a positive integer' unless max_channels.is_a?(Integer) && max_channels.positive?
+        unless timeout.is_a?(Numeric) && timeout.real? && timeout.finite? && timeout.positive?
+          raise ArgumentError,
+                'subscription_prepare_timeout must be positive'
+        end
+
         prepared = []
 
         # Phase 1: Prepare all consumers (parallel, shared pool)
@@ -673,7 +684,6 @@ module Legion
 
         sub_actors.each do |actor_hash|
           actor_class = actor_hash[:actor_class]
-          ext_name = actor_hash[:extension_name]
           size = resolve_subscription_worker_count(actor_hash)
 
           unless resolve_remote_invocable(**actor_hash)
@@ -682,14 +692,16 @@ module Legion
           end
 
           size.times do
-            entry = { actor_hash: actor_hash, instance: nil }
+            entry = { extension: actor_hash[:extension_name], instance: nil }
             prepared << entry
             @subscription_pool.post do
               instance = actor_class.new
-              instance.prepare if instance.respond_to?(:prepare)
               entry[:instance] = instance
-            rescue StandardError => e
-              Legion::Logging.error "Subscription prepare failed for #{ext_name}: #{e.message}"
+              instance.prepare if instance.respond_to?(:prepare)
+            rescue NotImplementedError, StandardError => e
+              # A pool worker cannot raise directly onto the loading thread.
+              entry[:error] = e
+              handle_exception(e, level: :error, handled: false, operation: :prepare_subscription, extension: entry[:extension])
             end
           end
 
@@ -698,20 +710,32 @@ module Legion
         end
 
         @subscription_pool.shutdown
-        @subscription_pool.wait_for_termination(30)
+        unless @subscription_pool.wait_for_termination(timeout)
+          @subscription_pool.kill
+          raise Timeout::Error, 'subscription preparation timed out'
+        end
 
         # Phase 2: Activate sequentially (one basic.consume at a time)
         prepared.each do |entry|
-          next unless entry[:instance]
+          raise entry[:error] if entry[:error]
 
-          begin
-            entry[:instance].activate if entry[:instance].respond_to?(:activate)
-            @running_instances << entry[:instance]
-          rescue StandardError => e
-            ext_name = entry[:actor_hash][:extension_name]
-            Legion::Logging.error "[Subscription] activate failed for #{ext_name}: #{e.message}"
-          end
+          entry[:instance].activate if entry[:instance].respond_to?(:activate)
+        rescue NameError, ArgumentError, TypeError, NotImplementedError
+          raise
+        rescue StandardError => e
+          handle_exception(e, level: :error, operation: :activate_subscription, extension: entry[:extension]) unless entry[:error]
+          entry[:instance].cancel if entry[:instance].respond_to?(:cancel)
+          entry[:instance] = nil
         end
+        @running_instances.concat(prepared.filter_map { |entry| entry[:instance] })
+      rescue NotImplementedError, StandardError
+        # No later phase will own this batch if startup fails.
+        prepared&.each do |entry|
+          entry[:instance].cancel if entry[:instance].respond_to?(:cancel)
+        rescue IOError, SystemCallError, Timeout::Error => e
+          handle_exception(e, level: :warn, operation: :cancel_prepared_subscription, extension: entry[:extension])
+        end
+        raise
       end
 
       def resolve_subscription_worker_count(actor_hash)
@@ -913,12 +937,12 @@ module Legion
       end
 
       def categorize_and_order(gem_names)
-        ext_settings = ::Legion::Settings[:extensions] || {}
-        agentic = ext_settings[:agentic] || {}
+        ext_settings = Legion::Settings[:extensions]
+        agentic = ext_settings[:agentic]
         gem_names = gem_names.uniq.reject do |name|
           name.start_with?('lex-agentic-') && (agentic_blocked?(name, agentic) || !agentic_allowed?(name, agentic))
         end
-        categories   = ext_settings[:categories] || default_category_registry
+        categories   = ext_settings[:categories]
         lists        = {
           identity: Array(ext_settings[:identity]),
           core:     Array(ext_settings[:core]),
@@ -1301,16 +1325,6 @@ module Legion
         true # default to nested if neither found
       rescue Gem::MissingSpecError
         true
-      end
-
-      def default_category_registry
-        {
-          identity: { type: :prefix, tier: 0, phase: 0 },
-          core:     { type: :list,   tier: 1, phase: 1 },
-          ai:       { type: :list,   tier: 2, phase: 1 },
-          gaia:     { type: :list,   tier: 3, phase: 1 },
-          agentic:  { type: :prefix, tier: 4, phase: 1 }
-        }
       end
 
       def agentic_blocked?(gem_name, config)

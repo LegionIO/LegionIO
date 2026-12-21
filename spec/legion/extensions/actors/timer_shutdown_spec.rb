@@ -11,12 +11,13 @@ RSpec.describe Legion::Extensions, 'timer shutdown' do
   let(:done) { Queue.new }
 
   around do |example|
-    keys = %i[@loaded_extensions @running_instances @subscription_pool]
+    keys = %i[@loaded_extensions @running_instances @subscription_pool @extensions @packaged_extension_paths]
     old = keys.to_h { |key| [key, described_class.instance_variable_get(key)] }
     described_class.instance_variable_set(:@loaded_extensions, [])
     described_class.instance_variable_set(:@running_instances, instances)
     described_class.instance_variable_set(:@subscription_pool, nil)
-    Legion::Settings.with_overlay(extensions: { shutdown_timeout: 2 }) { example.run }
+    config = Legion::Settings::Loader.new[:extensions].merge(shutdown_timeout: 2)
+    Legion::Settings.with_overlay(extensions: config) { example.run }
   ensure
     release << true
     instances.each(&:cancel)
@@ -74,6 +75,28 @@ RSpec.describe Legion::Extensions, 'timer shutdown' do
     ensure
       release << true
       shutdown&.join(3)
+    end
+  end
+
+  it 'accepts local work on a fresh dispatcher following shutdown' do
+    Legion::Dispatch.reset!
+    Legion::Dispatch.submit { done << :before }
+    expect(done.pop(timeout: 2)).to eq(:before)
+    described_class.shutdown
+    Legion::Dispatch.submit { done << :after }
+    expect(done.pop(timeout: 2)).to eq(:after)
+  ensure
+    Legion::Dispatch.reset!
+  end
+
+  it 'applies new package and agentic filters on the next discovery after drain' do
+    described_class.instance_variable_set(:@extensions, nil)
+    allow(described_class).to receive(:gem_names_for_discovery)
+      .and_return([{ name: 'lex-agentic-memory' }], [{ name: 'lex-agentic-memory' }, { name: 'lex-tick' }])
+    expect(described_class.find_extensions.map { |entry| entry[:gem_name] }).to eq(['lex-agentic-memory'])
+    described_class.shutdown
+    Legion::Settings.with_overlay(extensions: { agentic: { allowed: [] } }) do
+      expect(described_class.find_extensions.map { |entry| entry[:gem_name] }).to eq(['lex-tick'])
     end
   end
 

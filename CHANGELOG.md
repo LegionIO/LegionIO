@@ -8,6 +8,9 @@
 - Include Imagination in the local development bundle and test the host with the same 24 extensions and libraries pinned by GAIA 0.13.2, plus GAIA itself.
 
 ### Fixed
+- Classify installed identity providers before loading other extensions. Refresh discovery and retire the stopped local dispatcher so changed agentic filters apply and local work resumes on reload.
+- Register pooled Lite consumers through the in-process queue during activation. Synapse subscriptions no longer depend on a RabbitMQ consumer in Lite mode.
+- Report subscription preparation and activation errors with their original exception and release failed consumers. Register pool size and preparation timeout defaults in transport settings.
 - Keep message properties separate from the body when dispatching a subscription, including correlation IDs on Lite preference replies.
 - Persist catalog transitions and approvals through named models. Retry interrupted catalog batches without losing later transitions, and restore saved registry decisions without approving them again.
 - Build independently packaged extensions only in their own loading phase. Parent discovery skips their namespaces even when they are disabled, blocked or filtered by role. Deduplicate category entries and honor agentic exclusions before assigning a category.

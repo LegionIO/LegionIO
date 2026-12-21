@@ -1,8 +1,8 @@
 # frozen_string_literal: true
 
-require_relative 'base'
-require_relative 'dsl'
-require_relative 'retry_policy'
+require 'legion/extensions/actors/base'
+require 'legion/extensions/actors/dsl'
+require 'legion/extensions/actors/retry_policy'
 require 'date'
 require 'securerandom'
 
@@ -33,9 +33,7 @@ module Legion
         def initialize(**_options)
           super()
           @queue = queue.new
-          @queue.channel.prefetch(prefetch) if defined? prefetch
-        rescue StandardError => e
-          handle_exception(e, level: :fatal)
+          @queue.channel.prefetch(prefetch)
         end
 
         def create_queue
@@ -67,50 +65,34 @@ module Legion
           true
         end
 
-        def prepare
+        def prepare(**)
           @dedicated_channel = create_dedicated_channel
           @queue = queue.new
           reassign_queue_channel(@queue, @dedicated_channel)
-          @dedicated_channel.prefetch(prefetch) if defined? prefetch
+          @dedicated_channel.prefetch(prefetch)
+          # Lite creates the consumer when subscribe registers the callback.
+          # Registration belongs to the activation phase on both transports.
+          return if transport_lite_mode?
+
           consumer_tag = "#{Legion::Settings[:client][:name]}_#{lex_name}_#{runner_name}_#{SecureRandom.uuid}"
-          @consumer = Bunny::Consumer.new(@queue.channel, @queue, consumer_tag, false, false)
+          @consumer = Legion::Transport::CONNECTOR::Consumer.new(@queue.channel, @queue, consumer_tag, !manual_ack, false)
           @consumer.on_delivery do |delivery_info, metadata, payload|
-            fn = nil
-            message = process_message(payload, metadata, delivery_info)
-            fn = find_function(message)
-            log.debug "[Subscription] message received: #{lex_name}/#{fn}" if defined?(log)
-
-            affinity_result = check_region_affinity(message)
-            if affinity_result == :reject
-              log.warn '[Subscription] nack: region affinity mismatch'
-              @queue.reject(delivery_info.delivery_tag) if manual_ack
-              next
-            end
-
-            record_cross_region_metric(message) if affinity_result == :remote
-
-            if use_runner?
-              dispatch_runner(message, runner_class, fn, check_subtask?, generate_task?)
-            else
-              runner_class.send(fn, **message)
-            end
-            @queue.acknowledge(delivery_info.delivery_tag) if manual_ack
-
-            cancel if Legion::Settings[:client][:shutting_down]
-          rescue UnrecoverableMessageError => e
-            handle_exception(e, lex: lex_name, fn: fn, routing_key: delivery_info.routing_key)
-            log.warn "[Subscription] dead-lettering unrecoverable message for #{lex_name}/#{fn}: #{e.message}"
-            @queue.reject(delivery_info.delivery_tag, requeue: false) if manual_ack
-          rescue StandardError => e
-            handle_exception(e, lex: lex_name, fn: fn, routing_key: delivery_info.routing_key)
-            reject_or_retry(delivery_info, metadata, payload) if manual_ack
+            receive_delivery(delivery_info: delivery_info, metadata: metadata, payload: payload)
           end
           log.info "[Subscription] prepared: #{lex_name}/#{runner_name}"
-        rescue StandardError => e
-          handle_exception(e, level: :fatal)
+        rescue StandardError
+          cancel
+          raise
         end
 
-        def activate
+        def activate(**)
+          if transport_lite_mode?
+            return if @consumer || !@dedicated_channel
+
+            prepare unless @dedicated_channel.open?
+            return subscribe
+          end
+
           unless @consumer
             log.warn "[Subscription] skipping activate for #{lex_name}/#{runner_name}: no consumer (prepare failed?)"
             return
@@ -140,7 +122,10 @@ module Legion
           payload = if metadata.content_encoding && metadata.content_encoding == 'encrypted/cs'
                       headers = metadata.headers || {}
                       iv = headers['iv'] || headers[:iv]
-                      raise UnrecoverableMessageError, "encrypted/cs message missing iv header (#{lex_name}/#{runner_name})" if iv.nil?
+                      if iv.nil?
+                        raise Legion::Extensions::Actors::UnrecoverableMessageError,
+                              "encrypted/cs message missing iv header (#{lex_name}/#{runner_name})"
+                      end
 
                       Legion::Crypt.decrypt(message, iv)
                     elsif metadata.content_encoding && metadata.content_encoding == 'encrypted/pk'
@@ -176,53 +161,49 @@ module Legion
           function
         end
 
-        def subscribe
+        def subscribe(**)
           log.info "[Subscription] subscribing: #{lex_name}/#{runner_name}"
           sleep(delay_start) if delay_start.positive?
           consumer_tag = "#{Legion::Settings[:client][:name]}_#{lex_name}_#{runner_name}_#{SecureRandom.uuid}"
-          on_cancellation = block { cancel }
+          on_cancellation = proc { cancel }
 
           @consumer = @queue.subscribe(manual_ack: manual_ack, block: false, consumer_tag: consumer_tag,
                                        on_cancellation: on_cancellation) do |delivery_info, metadata, payload|
-            fn = nil
-            message = process_message(payload, metadata, delivery_info)
-            fn = find_function(message)
-            log.debug "[Subscription] message received: #{lex_name}/#{fn}" if defined?(log)
-
-            affinity_result = check_region_affinity(message)
-            if affinity_result == :reject
-              log.warn "[Subscription] nack: region affinity mismatch region=#{message[:region]} affinity=#{message[:region_affinity]}"
-              @queue.reject(delivery_info.delivery_tag) if manual_ack
-              next
-            end
-
-            if affinity_result == :remote
-              log.debug 'Processing remote-region message ' \
-                        "(region=#{message[:region]}, affinity=#{message[:region_affinity]})"
-              record_cross_region_metric(message)
-            end
-
-            if use_runner?
-              dispatch_runner(message, runner_class, fn, check_subtask?, generate_task?)
-            else
-              runner_class.send(fn, **message)
-            end
-            @queue.acknowledge(delivery_info.delivery_tag) if manual_ack
-
-            cancel if Legion::Settings[:client][:shutting_down]
-          rescue UnrecoverableMessageError => e
-            handle_exception(e, lex: lex_name, fn: fn)
-            log.warn "[Subscription] dead-lettering unrecoverable message for #{lex_name}/#{fn}: #{e.message}"
-            @queue.reject(delivery_info.delivery_tag, requeue: false) if manual_ack && delivery_info
-          rescue StandardError => e
-            handle_exception(e)
-            log.warn "[Subscription] retry-or-dlq for #{lex_name}/#{fn}"
-            reject_or_retry(delivery_info, metadata, payload) if manual_ack && delivery_info
+            receive_delivery(delivery_info: delivery_info, metadata: metadata, payload: payload)
           end
-          log.info "[Subscription] subscribed: #{lex_name}/#{runner_name} (consumer registered)" if defined?(log)
+          log.info "[Subscription] subscribed: #{lex_name}/#{runner_name} (consumer registered)"
         end
 
         private
+
+        def receive_delivery(delivery_info:, metadata:, payload:, **)
+          message = process_message(payload, metadata, delivery_info)
+          fn = find_function(message)
+          log.debug "[Subscription] message received: #{lex_name}/#{fn}"
+
+          affinity = check_region_affinity(message)
+          if affinity == :reject
+            log.warn "[Subscription] nack: region affinity mismatch region=#{message[:region]} affinity=#{message[:region_affinity]}"
+            @queue.reject(delivery_info.delivery_tag) if manual_ack
+            return
+          end
+
+          record_cross_region_metric(message) if affinity == :remote
+          if use_runner?
+            dispatch_runner(message, runner_class, fn, check_subtask?, generate_task?)
+          else
+            runner_class.send(fn, **message)
+          end
+          @queue.acknowledge(delivery_info.delivery_tag) if manual_ack
+          cancel if Legion::Settings[:client][:shutting_down]
+        rescue Legion::Extensions::Actors::UnrecoverableMessageError => e
+          handle_exception(e, level: :error, operation: :reject_unrecoverable_delivery, lex: lex_name, fn: fn)
+          @queue.reject(delivery_info.delivery_tag, requeue: false) if manual_ack && delivery_info
+        rescue StandardError => e
+          handle_exception(e, level: :error, operation: :subscription_delivery, lex: lex_name, fn: fn)
+          reject_or_retry(delivery_info, metadata, payload) if manual_ack && delivery_info
+          raise if e.is_a?(NameError) || e.is_a?(ArgumentError) || e.is_a?(TypeError)
+        end
 
         def record_cross_region_metric(message)
           return unless defined?(Legion::Extensions::Telemetry::Runners::Telemetry)
@@ -233,7 +214,7 @@ module Legion
             affinity:    message[:region_affinity]
           )
         rescue StandardError => e
-          log.debug "Subscription#record_cross_region_metric failed: #{e.message}" if defined?(log)
+          handle_exception(e, level: :warn, operation: :record_cross_region_metric)
           nil
         end
 
@@ -247,7 +228,7 @@ module Legion
 
         def dispatch_runner(message, runner_cls, function, check_subtask, generate_task)
           unless extension_dispatch_allowed?
-            log.warn "[Subscription] rejecting #{lex_name}/#{function}: extension is not accepting new work" if defined?(log)
+            log.warn "[Subscription] rejecting #{lex_name}/#{function}: extension is not accepting new work"
             return { success: false, status: 'task.blocked', error: { code: 'extension_quiescing' } }
           end
 
@@ -277,12 +258,13 @@ module Legion
 
         def reject_or_retry(delivery_info, metadata, payload)
           headers = metadata&.headers || {}
-          retry_count = RetryPolicy.extract_retry_count(headers)
-          threshold = RetryPolicy.retry_threshold
+          retry_count = Legion::Extensions::Actors::RetryPolicy.extract_retry_count(headers)
+          threshold = Legion::Extensions::Actors::RetryPolicy.retry_threshold
 
-          if RetryPolicy.should_retry?(retry_count: retry_count, threshold: threshold)
-            base_delay = Legion::Settings.dig(:fleet, :transport, :retry_base_delay_seconds) || 1
-            max_delay = Legion::Settings.dig(:fleet, :transport, :retry_max_delay_seconds) || 30
+          if Legion::Extensions::Actors::RetryPolicy.should_retry?(retry_count: retry_count, threshold: threshold)
+            delays = Legion::Settings[:fleet][:transport]
+            base_delay = delays[:retry_base_delay_seconds]
+            max_delay = delays[:retry_max_delay_seconds]
             delay = [base_delay * (2**retry_count), max_delay].min
             log.info "[Subscription] retrying message in #{delay}s (attempt #{retry_count + 1}/#{threshold}) for #{lex_name}"
             sleep(delay)
@@ -314,7 +296,7 @@ module Legion
 
         def republish_with_retry_count(_delivery_info, metadata, payload, new_count)
           headers = (metadata&.headers || {}).dup
-          headers[RetryPolicy::RETRY_COUNT_HEADER] = new_count
+          headers[Legion::Extensions::Actors::RetryPolicy::RETRY_COUNT_HEADER] = new_count
 
           exchange = @queue.channel.default_exchange
           # Carry the original AMQP identity over so idempotency, reply routing,
@@ -332,7 +314,7 @@ module Legion
           )
           true
         rescue StandardError => e
-          log.warn "[Subscription] republish failed, dead-lettering: #{e.message}"
+          handle_exception(e, level: :warn, operation: :republish_subscription, lex: lex_name)
           false
         end
       end
