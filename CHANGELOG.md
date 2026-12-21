@@ -1,5 +1,12 @@
 # Legion Changelog
 
+## [1.9.59] - 2026-12-20
+
+### Fixed
+- Build independently packaged extensions only in their own loading phase. Parent discovery skips their namespaces even when they are disabled, blocked or filtered by role. Deduplicate category entries and honor agentic exclusions before assigning a category.
+- Keep shared actor base classes out of extension discovery while retaining bundled actor and runner namespaces.
+- Nested extensions in the same gem inherit their parent's `remote_invocable?` default. Local-only extensions keep their runners and explicit actors without generating RabbitMQ subscriptions. Child overrides and separate gems keep their own policy.
+
 ## [1.9.58] - 2026-12-19
 
 ### Fixed

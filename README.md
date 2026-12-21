@@ -306,6 +306,19 @@ Confirming a hypothesis and keeping a held item are separate actions.
 When a held concept pauses a dependent goal, resolve the concept first.
 The paused goal does not offer its own keep action or display the artifact.
 
+### Nested extension loading
+
+Each installed LEX owns its loading phase, even when another gem defines its
+parent namespace. For example, loading `lex-llm` leaves Ledger for its own
+entry point so retention settings exist before consumers start.
+
+The host builds bundled runner and actor modules under their parent gem.
+They inherit the parent's `remote_invocable?` default unless they override it.
+A local-only parent keeps its timers and explicitly declared subscriptions
+without generating a RabbitMQ consumer for each runner. A sibling checkout of
+`lex-agentic-imagination` is picked up by the same local Gemfile list as the
+other agentic extensions.
+
 ### Keep existing extension settings
 
 Configure Memory under `extensions.agentic.memory` and Learning under

@@ -538,16 +538,52 @@ module Legion
       def autobuild_submodules(extension, has_logger)
         return unless extension.is_a?(Module)
 
+        find_extensions unless @packaged_extension_paths
         extension.constants(false).each do |const_name|
           next if SUBMODULE_SKIP.include?(const_name)
 
+          # Check before const_get can trigger an autoload. A gemspec can also
+          # leave a VERSION-only namespace long before its entry point runs.
+          const_path = "#{extension.name}::#{const_name}"
+          next if @packaged_extension_paths.include?(const_path)
+
           submod = extension.const_get(const_name, false)
-          next unless submod.is_a?(Module) && submod.respond_to?(:autobuild)
+          next unless submod.is_a?(Module) && submod.name == const_path
+
+          inject_core_into_subextension!(extension, submod, const_name)
+          next unless submod.respond_to?(:autobuild)
 
           autobuild_one_submodule(extension, submod, const_name, has_logger)
+        rescue NoMethodError, ArgumentError, TypeError
+          raise
         rescue StandardError => e
-          Legion::Logging.warn "autobuild_submodules: failed for #{extension}::#{const_name} — #{e.message}"
+          handle_exception(e, level: :warn, operation: :autobuild_submodules, extension: extension.name, submodule: const_name)
         end
+      end
+
+      # A bundled component can declare its namespace in Ruby or supply files
+      # under its parent's extension path. Actor can also name a shared base class.
+      def inject_core_into_subextension!(extension, submod, const_name)
+        return if submod.respond_to?(:autobuild)
+        return if submod.is_a?(Class)
+
+        has_namespace = %i[Runners Actor Actors].any? do |component|
+          next false unless submod.const_defined?(component, false)
+          next false if submod.autoload?(component, false)
+
+          submod.const_get(component, false).instance_of?(Module)
+        end
+        return unless has_namespace || bundled_component_directory?(extension, const_name)
+
+        submod.extend(Legion::Extensions::Core)
+        log.info "[Core] auto-injected Core into submodule #{submod} of #{extension}"
+      end
+
+      def bundled_component_directory?(extension, const_name)
+        return false unless extension.is_a?(Core) && extension.extension_path
+
+        path = File.join(extension.extension_path, camel_to_snake(const_name))
+        Dir.exist?("#{path}/runners") || Dir.exist?("#{path}/actors")
       end
 
       def autobuild_one_submodule(extension, submod, const_name, has_logger)
@@ -878,6 +914,10 @@ module Legion
 
       def categorize_and_order(gem_names)
         ext_settings = ::Legion::Settings[:extensions] || {}
+        agentic = ext_settings[:agentic] || {}
+        gem_names = gem_names.uniq.reject do |name|
+          name.start_with?('lex-agentic-') && (agentic_blocked?(name, agentic) || !agentic_allowed?(name, agentic))
+        end
         categories   = ext_settings[:categories] || default_category_registry
         lists        = {
           identity: Array(ext_settings[:identity]),
@@ -886,12 +926,11 @@ module Legion
           gaia:     Array(ext_settings[:gaia])
         }
         ctx = {
-          blocked:     Array(ext_settings[:blocked]),
-          agentic_cfg: ext_settings[:agentic] || {},
-          categories:  categories,
-          gem_set:     gem_names.to_set,
-          ordered:     [],
-          claimed:     Set.new
+          blocked:    Array(ext_settings[:blocked]),
+          categories: categories,
+          gem_set:    gem_names.to_set,
+          ordered:    [],
+          claimed:    Set.new
         }
 
         collect_list_category_gems(lists, ctx)
@@ -942,9 +981,15 @@ module Legion
       def find_extensions
         return @extensions if @extensions
 
-        all_specs  = gem_names_for_discovery
-        lex_names  = all_specs.select { |s| s[:name].start_with?('lex-') }.map { |s| s[:name] }
-        @extensions = categorize_and_order(lex_names)
+        lex_names = gem_names_for_discovery.filter_map { |spec| spec[:name] if spec[:name].start_with?('lex-') }
+        entries = categorize_and_order(lex_names)
+
+        # Filtering changes which gems may run, never which namespaces they own.
+        by_name = entries.to_h { |entry| [entry[:gem_name], entry] }
+        @packaged_extension_paths = lex_names.to_set do |name|
+          by_name.fetch(name) { build_extension_entry(name, :default, {}, nesting: false) }[:const_path]
+        end.freeze
+        @extensions = entries
         apply_role_filter
         @extensions
       end
@@ -1190,9 +1235,9 @@ module Legion
           gem_list.each do |gn|
             next unless ctx[:gem_set].include?(gn)
             next if ctx[:blocked].include?(gn)
+            next unless ctx[:claimed].add?(gn)
 
             ctx[:ordered] << build_extension_entry(gn, cat_name, ctx[:categories], nesting: false)
-            ctx[:claimed].add(gn)
           end
         end
       end
@@ -1206,8 +1251,6 @@ module Legion
           matched = gem_names.select { |gn| gn.start_with?(prefix) && !ctx[:claimed].include?(gn) }.sort
           matched.each do |gn|
             next if ctx[:blocked].include?(gn)
-            next if cat_name == :agentic && agentic_blocked?(gn, ctx[:agentic_cfg])
-            next if cat_name == :agentic && !agentic_allowed?(gn, ctx[:agentic_cfg])
 
             ctx[:ordered] << build_extension_entry(gn, cat_name, ctx[:categories], nesting: true)
             ctx[:claimed].add(gn)

@@ -123,7 +123,14 @@ module Legion
       end
 
       def remote_invocable?
-        true
+        return true if segments.length < 2
+
+        # Separate gems can share a namespace. Only inherit within the same LEX.
+        parent = Object.const_get(name.rpartition('::').first, false)
+        return true unless parent.is_a?(Core)
+        return true unless extension_path && File.dirname(extension_path) == parent.extension_path
+
+        parent.remote_invocable?
       end
 
       def mcp_tools?

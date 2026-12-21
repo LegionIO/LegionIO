@@ -16,7 +16,7 @@ companions = File.expand_path('.ci-dependencies', __dir__)
   '../extensions'         => %w[lex-apollo lex-knowledge lex-mesh lex-privatecore],
   '../extensions-agentic' => %w[
     lex-agentic-affect lex-agentic-attention lex-agentic-defense lex-agentic-executive
-    lex-agentic-homeostasis lex-agentic-inference lex-agentic-integration lex-agentic-language
+    lex-agentic-homeostasis lex-agentic-imagination lex-agentic-inference lex-agentic-integration lex-agentic-language
     lex-agentic-learning lex-agentic-memory lex-agentic-self lex-agentic-social lex-coldstart
     lex-extinction lex-mind-growth lex-synapse lex-tick
   ]

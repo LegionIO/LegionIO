@@ -3,6 +3,77 @@
 require 'spec_helper'
 
 RSpec.describe Legion::Extensions do
+  describe 'generated subscriptions for nested extensions' do
+    let(:parent) { stub_const('Legion::Extensions::NestedPolicy', Module.new { extend Legion::Extensions::Core }) }
+
+    before do
+      allow(parent).to receive(:extension_path).and_return('/lex-nested-policy/lib/legion/extensions/nested_policy')
+    end
+
+    def build_child(parent:, name: :Worker, remote: nil, explicit: false, path: nil)
+      child = stub_const("#{parent.name}::#{name}", Module.new)
+      child.extend(Legion::Extensions::Core) if explicit
+      child.define_singleton_method(:remote_invocable?) { remote } unless remote.nil?
+      stub_const("#{child.name}::Runners", Module.new)
+      stub_const("#{child.name}::Runners::Compute", Module.new do
+        def compute(**)
+          { success: true }
+        end
+      end)
+      stub_const("#{child.name}::Actor", Module.new)
+      stub_const("#{child.name}::Actor::Refresh", Class.new(Legion::Extensions::Actors::Every))
+
+      described_class.send(:inject_core_into_subextension!, parent, child, name)
+      allow(child).to receive(:extension_path).and_return(path || "#{parent.extension_path}/#{name.downcase}")
+      allow(child).to receive(:runner_files).and_return(['runners/compute.rb'])
+      allow(child).to receive(:actor_files).and_return(['actors/refresh.rb'])
+      allow(child).to receive(:require_files)
+      allow(child).to receive(:settings).and_return({})
+      child.build_runners
+      child.build_actors
+      child
+    end
+
+    it 'retains nested runners and timers under a local parent without generating subscriptions' do
+      allow(parent).to receive(:remote_invocable?).and_return(false)
+      child = build_child(parent: parent)
+      leaf = build_child(parent: child, name: :Detail)
+
+      [child, leaf].each do |owner|
+        expect(owner.remote_invocable?).to be(false)
+        expect(owner.runner_modules.first.compute).to eq(success: true)
+        expect(owner.actors.keys).to eq([:refresh])
+        expect(owner.actors[:refresh][:actor_class]).to be < Legion::Extensions::Actors::Every
+        expect(owner.const_get(:Actor, false).const_defined?(:Compute, false)).to be(false)
+      end
+    end
+
+    it 'keeps the default subscription for a remote parent' do
+      child = build_child(parent: parent)
+      expect(child.actors.fetch(:compute)[:actor_class]).to be < Legion::Extensions::Actors::Subscription
+    end
+
+    it 'applies the same local default when the child already extends Core' do
+      allow(parent).to receive(:remote_invocable?).and_return(false)
+      expect(build_child(parent: parent, explicit: true).actors.keys).to eq([:refresh])
+    end
+
+    it 'keeps the default for a separate gem sharing the parent namespace' do
+      allow(parent).to receive(:remote_invocable?).and_return(false)
+      child = build_child(parent: parent, path: '/lex-nested-policy-worker/lib/legion/extensions/nested_policy/worker')
+      expect(child.actors.fetch(:compute)[:type]).to eq('meta')
+    end
+
+    it 'respects a child that opts out under a remote parent' do
+      expect(build_child(parent: parent, remote: false).actors.keys).to eq([:refresh])
+    end
+
+    it 'respects a child that explicitly opts in under a local parent' do
+      allow(parent).to receive(:remote_invocable?).and_return(false)
+      expect(build_child(parent: parent, remote: true).actors.fetch(:compute)[:type]).to eq('meta')
+    end
+  end
+
   describe '.resolve_remote_invocable' do
     before do
       allow(Legion::Settings).to receive(:dig).with(:extensions, anything).and_return(nil)
