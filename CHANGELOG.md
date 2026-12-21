@@ -2,6 +2,10 @@
 
 ## [1.9.59] - 2026-12-20
 
+### Changed
+- Use `extensions.privatecore` for PrivateCore settings. Move any top-level overrides, including the embedding threshold, to that namespace before upgrading.
+- Include Imagination in the local development bundle and test the host with the same 24 extensions and libraries pinned by GAIA 0.13.2, plus GAIA itself.
+
 ### Fixed
 - Build independently packaged extensions only in their own loading phase. Parent discovery skips their namespaces even when they are disabled, blocked or filtered by role. Deduplicate category entries and honor agentic exclusions before assigning a category.
 - Keep shared actor base classes out of extension discovery while retaining bundled actor and runner namespaces.
@@ -36,7 +40,7 @@
 - Exercise signed requests, owner controls, and feedback with isolated host replays.
 
 ### Fixed
-- Preserve earlier Memory, Learning, Extinction and PrivateCore settings at startup and reload. Explicit settings under `extensions` take precedence.
+- Preserve earlier Memory, Learning and Extinction settings at startup and reload. Explicit settings under `extensions` take precedence.
 - Use framework exception reporting without private message text, and honor the configured tool round limit in daemon chat.
 - Reject malformed authentication flags before starting the API and avoid enabling local storage or learning through invalid options.
 - Keep the Mesh preference responder aligned with the host queue name across startup, reload and identity upgrades.

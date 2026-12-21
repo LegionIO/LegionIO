@@ -326,8 +326,6 @@ module Legion
         legacy[:extinction] = extinction.slice(:enabled, :governance_required, :stale_threshold_hours,
                                                :monitor_interval, :archive_on_escalate, :max_history)
       end
-      guard = Legion::Settings.dig(:privatecore, :embedding_guard)
-      legacy[:privatecore] = { embedding_guard: guard.slice(:threshold) } if guard.is_a?(Hash) && guard[:threshold].is_a?(Numeric)
       unless legacy.empty?
         merged = Legion::Settings::DeepMerge.merge_defaults(defaults: legacy, settings: Legion::Settings[:extensions])
         Legion::Settings.set_prop(:extensions, merged)

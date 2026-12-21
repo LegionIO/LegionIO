@@ -101,17 +101,15 @@ to evaluate the framework, and it takes about five minutes.
 
 ## The experimental part, labeled as such
 
-The `lex-agentic-*` gems are a research layer: 16 gems containing 369 actor and runner
-modules that model cognition-inspired behaviors on top of the job engine. The honest
-mechanical description is that each is a scheduled job or subscription that adjusts
-persistent state. The interesting research idea is what that state does: task-routing
-connections strengthen when chains succeed and
-[decay](https://github.com/LegionIO/lex-synapse) when unused, so frequently-successful
-paths get cheaper to select. A
-[16-phase tick cycle](https://github.com/LegionIO/lex-tick/blob/main/lib/legion/extensions/tick/helpers/constants.rb)
-schedules this work in budgeted modes (dormant 0.2s, sentinel 0.5s, full 5.0s), and a
-10-phase idle-time cycle consolidates memory and feeds what it learns about your usage
-back into RAG retrieval for the LLM layer.
+The `lex-agentic-*` gems provide runners and actors for memory, attention,
+learning and other activities. The [Tick phase schedule](https://github.com/LegionIO/lex-tick/blob/main/lib/legion/extensions/tick/helpers/constants.rb)
+depends on the current mode. A dormant heartbeat schedules only memory
+consolidation, which can defer to a background actor. Imagination runs its
+own dream timer independently. A completed heartbeat alone says nothing
+about whether the agent learned from a conversation.
+
+[Synapse](https://github.com/LegionIO/lex-synapse) also tracks how often task
+chains succeed. Connections strengthen with successful use and decay when idle.
 
 Whether this framing earns its keep is an open question we're running in production to
 answer. If you don't install these gems, none of this exists in your deployment.
@@ -329,11 +327,13 @@ GAIA's enabled state, agent ID and learning setting to the Memory hooks.
 Learning keeps the previous `agentic.learning.write_to_apollo` and
 `agentic.learning.min_lesson_severity` values.
 
-The host also reads existing `extinction` settings and
-`privatecore.embedding_guard.threshold` when their equivalents under
-`extensions.extinction` and `extensions.privatecore` are absent. Explicit
-extension settings take precedence, including `false` and zero. The host
-leaves configuration files unchanged.
+The host reads historical `extinction` settings when their equivalents under
+`extensions.extinction` are absent. Explicit extension settings take precedence,
+including `false` and zero. The host leaves configuration files unchanged.
+
+Move PrivateCore overrides to `extensions.privatecore` before upgrading. For
+example, set `extensions.privatecore.embedding_guard.threshold` directly.
+The host ignores the old top-level `privatecore` section.
 
 Mesh uses the active host client name for both the peer queue and preference
 responses. The host refreshes that name when an identity provider binds or

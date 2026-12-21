@@ -106,10 +106,11 @@ RSpec.describe Legion::Service do
       expect(loader[:extensions][:mesh]).to be(false)
     end
 
-    it 'imports only the historical Extinction and PrivateCore configuration fields' do
+    it 'imports historical Extinction settings without seeding PrivateCore from the top level' do
       service.migrate_extension_settings!
       expect(loader[:extensions][:extinction]).to eq(legacy[:extinction].except(:unused))
-      expect(loader[:extensions][:privatecore]).to eq(embedding_guard: { threshold: 0.4 })
+      expect(loader[:extensions]).not_to have_key(:privatecore)
+      expect(loader[:privatecore][:embedding_guard][:threshold]).to eq(0.4)
     end
 
     it 'keeps explicit extension settings when both locations are present' do
