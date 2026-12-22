@@ -5,7 +5,7 @@
 ### Changed
 - Load the owning extensions' defaults once and read GAIA's shutdown timeout from Settings. Move existing Memory, Learning, Tick, Extinction and PrivateCore overrides under `extensions` before upgrading.
 - Require `legion-data` 1.11.12 for the shared extension registry and connection-scoped local catalog and permission models.
-- Include Imagination in the local development bundle. Test the host with GAIA 0.13.2 and its 24 companion revisions, including Imagination and Language 0.1.16.
+- Include Imagination in the local development bundle. Test the host with the published Data gem, GAIA 0.13.2 and its 23 remaining companion revisions, including Imagination and Language 0.1.16.
 
 ### Fixed
 - Run isolated GAIA replay workers from a path-installed bundle as well as the system gem directory.
