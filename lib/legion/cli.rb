@@ -124,7 +124,7 @@ module Legion
       end
 
       def self.private_command?(args:, **)
-        args.intersect?(%w[chat ask gaia coldstart]) || args.any? { |arg| arg.start_with?('--identity-token-file', '--identity_token_file') }
+        args.intersect?(%w[chat ask gaia coldstart dream]) || args.any? { |arg| arg.start_with?('--identity-token-file', '--identity_token_file') }
       end
       private_class_method :private_command?
 
@@ -373,46 +373,25 @@ module Legion
       end
       map 'do' => :do_action
 
-      desc 'dream', 'Trigger a dream cycle on the running daemon'
-      option :wait, type: :boolean, default: false, desc: 'Wait for dream cycle to complete'
+      desc 'dream', 'Request a scoped GAIA review on the running daemon'
+      option :wait, type: :boolean, default: false, desc: 'Wait for the next recorded review attempt within the configured time limit'
+      option :host, type: :string, desc: 'API host'
+      option :port, type: :numeric, desc: 'API port'
+      option :tls, type: :boolean, desc: 'Use HTTPS'
+      option :identity_token_file, type: :string, desc: 'Owner-only file with a Legion human JWT'
       def dream
-        out = formatter
-        require 'net/http'
-        require 'json'
-        port = api_port
-        uri = URI("http://localhost:#{port}/api/tasks")
-        body = ::JSON.generate({
-                                 runner_class:  'Legion::Extensions::Dream::Runners::DreamCycle',
-                                 function:      'execute_dream_cycle',
-                                 async:         !options[:wait],
-                                 check_subtask: false,
-                                 generate_task: false
-                               })
-
-        http = Net::HTTP.new(uri.host, uri.port)
-        http.open_timeout = 5
-        http.read_timeout = options[:wait] ? 300 : 5
-        request = Net::HTTP::Post.new(uri.path, 'Content-Type' => 'application/json')
-        request.body = body
-
-        response = http.request(request)
-        parsed = ::JSON.parse(response.body, symbolize_names: true)
-
-        if options[:json]
-          out.json(parsed)
-        elsif response.is_a?(Net::HTTPSuccess)
-          out.success('Dream cycle triggered on daemon')
-          out.detail(parsed[:data] || parsed) if parsed[:data]
-        else
-          out.error("Dream cycle failed: #{parsed.dig(:error, :message) || response.code}")
+        if options[:json] && Legion::Logging.current_settings.empty?
+          Legion::CLI::Connection.ensure_logging
+          Legion::Logging.log.reopen($stderr)
         end
-      rescue Net::ReadTimeout => e
-        Legion::Logging.debug("CLI#dream read timeout (expected for background tasks): #{e.message}")
-        out.success('Dream cycle triggered on daemon (running in background)')
-      rescue Errno::ECONNREFUSED => e
-        Legion::Logging.warn("CLI#dream daemon not running: #{e.message}")
-        out.error(format('Daemon not running (connection refused on port %d)', port))
-        raise SystemExit, 1
+        if options[:wait]
+          Legion::CLI::Connection.config_dir = options[:config_dir] if options[:config_dir]
+          Legion::CLI::Connection.ensure_settings(resolve_secrets: false)
+        end
+        connection = options.slice(:host, :tls, :identity_token_file)
+        connection[:port] = options[:port] || api_port
+        client = Legion::CLI::Gaia.new([], connection)
+        raise SystemExit, 1 unless client.request_dream(out: formatter, wait: options[:wait])
       end
 
       no_commands do

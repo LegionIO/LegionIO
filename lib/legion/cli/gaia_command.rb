@@ -22,6 +22,7 @@ module Legion
       REFERENCE = /\A[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}\z/
       CONCEPT_ID = /\A[0-9a-f]{64}\z/
       REPLACEMENT_BYTES = 320
+      DREAM_STATUSES = { '202' => 'queued', '200' => 'not_due', '409' => 'unavailable', '503' => 'unavailable' }.freeze
 
       def self.exit_on_failure?
         true
@@ -204,7 +205,92 @@ module Legion
           )
         end
 
+        # Both explicit CLI entry points share the authenticated owner client.
+        # A submission is an acknowledgment, never a completed review.
+        def request_dream(out:, wait: false, **)
+          if wait
+            timing = dream_wait_settings
+            previous = dream_progress[:last_attempt_at]
+          end
+          receipt = dream_receipt
+          receipt[:review] = await_dream(previous: previous, **timing) if receipt[:requested] && wait
+          show_dream(out: out, receipt: receipt)
+          receipt[:status] != 'unavailable' && receipt.dig(:review, :last_outcome) != 'deferred'
+        rescue Legion::CLI::Error => e
+          handle_exception(e, level: :warn, operation: :dream_review)
+          out.error(e.message)
+          false
+        end
+
+        def dream_receipt(**)
+          receipt = owner_request(path: '/api/gaia/dream', payload: {}, statuses: Legion::CLI::Gaia::DREAM_STATUSES)
+          queued = receipt[:status] == 'queued'
+          raise Legion::CLI::Error, 'Invalid GAIA review acknowledgment' unless receipt[:requested] == queued && receipt[:reason].is_a?(String)
+
+          dream_fields(data: receipt.slice(:requested, :status, :reason, :next_due_at))
+        end
+
+        def dream_progress(remaining: nil, **)
+          report = owner_request(path: '/api/gaia/mind', remaining: remaining)
+          activity = report[:activity]
+          review = activity[:dream] if activity.is_a?(Hash)
+          raise Legion::CLI::Error, 'GAIA did not report review progress' unless review.is_a?(Hash) && review.key?(:last_attempt_at)
+
+          dream_fields(data: review.slice(:last_attempt_at, :last_outcome, :status, :reason, :next_due_at))
+        end
+
         private
+
+        # The chat tool may relay labels and UTC timestamps, never journal
+        # prose, an internal operation ID or another part of the owner report.
+        def dream_fields(data:, **)
+          data.each do |field, value|
+            next if field == :requested || value.nil?
+
+            pattern = field.to_s.end_with?('_at') ? /\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z\z/ : /\A[a-z_]{1,48}\z/
+            raise Legion::CLI::Error, 'Invalid GAIA review status' unless value.is_a?(String) && pattern.match?(value)
+          end
+        end
+
+        def dream_wait_settings(**)
+          require 'legion/gaia/settings'
+          policy = Legion::Settings[:gaia][:channels][:cli]
+          Legion::Gaia::Settings.validate_cli!(policy: policy)
+          { timeout: policy[:review_wait_timeout].to_f, interval: policy[:review_poll_interval].to_f }
+        rescue ArgumentError => e
+          raise Legion::CLI::Error, e.message, cause: nil
+        end
+
+        def await_dream(previous:, timeout:, interval:, **)
+          deadline = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) + timeout
+          while (remaining = deadline - ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)).positive?
+            review = dream_progress(remaining: remaining)
+            remaining = deadline - ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+            break unless remaining.positive?
+
+            # Queue admission may advance the deferral clock before narration.
+            active = review[:status] == 'running' || %w[queued narrating].include?(review[:reason])
+            newer = review[:last_attempt_at].to_s > previous.to_s
+            return review if !active && newer && %w[reviewed proposed deferred].include?(review[:last_outcome])
+
+            sleep([interval, remaining].min)
+          end
+          raise Legion::CLI::Error, 'Review was queued, but no new attempt was confirmed. Check legion gaia mind.'
+        end
+
+        def show_dream(out:, receipt:, **)
+          return out.json({ data: receipt }) if out.json_mode
+
+          if receipt[:review]
+            result = activity_text(item: receipt[:review], fields: %i[last_outcome last_attempt_at])
+            out.info("Latest dream review · #{result}")
+          elsif receipt[:requested]
+            out.info('Dream review queued. Check legion gaia mind for the result.')
+          else
+            message = activity_text(item: receipt, fields: %i[status reason next_due_at])
+            receipt[:status] == 'unavailable' ? out.error("Dream review · #{message}") : out.info("Dream review · #{message}")
+          end
+        end
 
         def inspect_goal(goal_id:, **)
           owner_action do
@@ -338,7 +424,8 @@ module Legion
           goals = Array(data[:goals]) + Array(data[:pursuits])
           held_ids = (goals + candidates).filter_map { |item| item[:id] if paused?(item: item) }
           selected = candidates.find { |item| !held_ids.include?(item[:id]) }
-          formatter.header('GAIA partner report')
+          scopes = data[:scopes].is_a?(Hash) ? data[:scopes] : {}
+          formatter.header(scopes[:goals] == 'standing' ? 'GAIA partner report · standing goals and decisions' : 'GAIA partner report')
           preferences = data.fetch(:preferences, {}).map { |key, value| "#{key}=#{value}" }
           formatter.detail({
                              'Observed turns' => data[:observations],
@@ -351,6 +438,39 @@ module Legion
           show_understanding(summary: data[:understanding])
           show_explanations(data: data)
           show_agenda(data: data, held_ids: held_ids)
+          show_activity(activity: data[:activity], scopes: scopes)
+        end
+
+        def show_activity(activity:, scopes:, **)
+          return unless activity.is_a?(Hash)
+
+          dream, work = activity.values_at(:dream, :work)
+          rows = {}
+          if dream.is_a?(Hash) && !dream.empty?
+            last = activity_text(item: dream, fields: %i[last_outcome last_attempt_at])
+            rows['Last dream review'] = last.empty? ? 'None yet' : last
+            rows['Next review'] = activity_text(item: dream, fields: %i[status reason next_due_at])
+          end
+          if work.is_a?(Hash) && !work.empty?
+            rows['Work'] = activity_text(item: work, fields: %i[status reason next_due_at])
+            rows['Active goals'] = work[:active_goals] if work[:active_goals].is_a?(Integer)
+            rows['Pending measurements'] = work[:pending_measurements] if work[:pending_measurements].is_a?(Integer)
+            rows['Selected check'] = activity_text(item: work, fields: %i[focus method]) if work[:focus]
+          end
+          rows.delete_if { |_key, value| value == '' }
+          return if rows.empty?
+
+          formatter.header(scopes[:activity] == 'current_project' ? 'Current project activity' : 'Activity')
+          formatter.detail(rows)
+        end
+
+        def activity_text(item:, fields:, **)
+          fields.filter_map do |key|
+            value = item[key]
+            next unless value.is_a?(String) && !value.strip.empty?
+
+            terminal_text(value: value.tr('_', ' '))
+          end.join(' · ')
         end
 
         def show_explanations(data:, **)

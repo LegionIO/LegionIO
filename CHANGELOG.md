@@ -5,6 +5,7 @@
 ### Added
 - Use `legionio coldstart ingest PATH --approve` or `--revoke` to manage one local source for the verified person. Knowledge checks the approval and exact file revision at each decision.
 - Refresh Coldstart after extension discovery and final identity selection on startup and reload. A personal loopback installation can prepare approved sources without inventing a conversation. Shared listeners wait for the verified person.
+- Show the last dream review, next due work and pending measurements in `legion gaia mind`. Label project activity separately from standing goals and keep the existing JSON response.
 
 ### Fixed
 - Check the parent, child and required services before admitting actors. Recheck subscribers at activation. Keep explicit worker counts and register local subscribers once per load.
@@ -13,6 +14,7 @@
 - Bind public Memory maintenance, restoration and the final checkpoint to the same active GAIA boot. Drain writers and flush technical error counters before saving. Keep storage available to retry a failed write.
 - Send eligible task completions to Learning once and suppress private work before dispatch. Refresh the observer on reload.
 - Use the authenticated request identity for Knowledge reads, ingestion, maintenance and monitor operations. Require the process owner for local files, including the monitor aliases.
+- Send `legionio dream` and the chat command `/dream` through the owner’s scheduled GAIA review. Distinguish a queued request from a completed review and report unavailable work. Validate the configured wait limit and polling interval before a request. Keep the built-in chat tool on the same local owner client and return only review metadata for `journal`.
 - Report live Mesh capabilities and peer counts without reusing a stale discovery response.
 - Verify Coldstart, delivery, corrections and release checks across 21 fresh Ruby processes with a fixture provider.
 - Run only nested tool calls the daemon marks as pending client work. Validate the full batch before execution and preserve the original IDs on replay. Require Legion LLM 0.16.68 and GAIA 0.13.4.

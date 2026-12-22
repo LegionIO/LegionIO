@@ -64,7 +64,7 @@ module Legion
         ingest(*paths)
       end
 
-      desc 'status', 'Show this standalone process. Use gaia status --json for the active service.'
+      desc 'status', 'Show this standalone process. Use legionio ai gaia status --json for the active service.'
       def status
         prepare_output
         out = formatter
@@ -75,7 +75,7 @@ module Legion
           out.json(progress.merge(runtime: 'standalone'))
         else
           out.header('Cold Start Status (standalone process)')
-          out.info('Use legionio gaia status --json for active service progress.')
+          out.info('Use legionio ai gaia status --json for active service progress.')
           out.spacer
           out.detail({
                        'Firmware Loaded'   => progress[:firmware_loaded],

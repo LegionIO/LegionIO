@@ -240,7 +240,7 @@ RSpec.describe Legion::CLI::Coldstart do
     end
 
     it 'labels standalone progress and points to the running service status' do
-      expect(invoke('status')).to include('Cold Start Status (standalone process)', 'gaia status --json', '75.0%', '42', 'calibrated')
+      expect(invoke('status')).to include('Cold Start Status (standalone process)', 'legionio ai gaia status --json', '75.0%', '42', 'calibrated')
       expect(Net::HTTP).not_to have_received(:new)
     end
 

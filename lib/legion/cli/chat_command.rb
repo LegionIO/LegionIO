@@ -49,7 +49,7 @@ module Legion
           setup_chat_logger
           setup_connection
 
-          chat_obj = create_chat
+          chat_obj = create_chat(interactive: true)
           configure_permissions(:interactive)
           system_prompt = build_system_prompt
           @session = Legion::CLI::Chat::Session.new(
@@ -309,7 +309,7 @@ module Legion
                                    end
         end
 
-        def create_chat(**)
+        def create_chat(interactive: false, **)
           require 'legion/cli/chat/daemon_chat'
           require 'legion/cli/chat/tool_registry'
 
@@ -319,7 +319,12 @@ module Legion
             model:    options[:model] || Legion::Settings.dig(:chat, :model),
             provider: (options[:provider] || Legion::Settings.dig(:chat, :provider))&.to_sym
           )
-          chat.with_tools(*Legion::CLI::Chat::ToolRegistry.all_tools)
+          tools = Legion::CLI::Chat::ToolRegistry.all_tools
+          if interactive && $stdin.tty?
+            index = tools.index(Legion::CLI::Chat::Tools::TriggerDream)
+            tools[index] = Legion::CLI::Chat::Tools::TriggerDream.new(client: dream_client) if index
+          end
+          chat.with_tools(*tools)
           chat
         end
 
@@ -682,7 +687,7 @@ module Legion
                        '/edit'                  => 'Open $EDITOR for long prompts',
                        '/commit'                => 'Generate AI commit message and commit staged changes',
                        '/workers'               => 'List digital workers from running daemon',
-                       '/dream'                 => 'Trigger dream cycle on running daemon'
+                       '/dream'                 => 'Request a GAIA review for the current owner'
                      })
           puts
           puts out.dim('  End a line with \\ for multiline input. !command runs a shell command inline.')
@@ -1392,34 +1397,26 @@ module Legion
         end
 
         def handle_dream_in_chat(out)
-          require 'net/http'
-          require 'json'
-          port = api_port_for_chat
-          uri = URI("http://localhost:#{port}/api/tasks")
-          body = ::JSON.generate({
-                                   runner_class:  'Legion::Extensions::Dream::Runners::DreamCycle',
-                                   function:      'execute_dream_cycle',
-                                   async:         true,
-                                   check_subtask: false,
-                                   generate_task: false
-                                 })
-          http = Net::HTTP.new(uri.host, uri.port)
-          http.open_timeout = 5
-          http.read_timeout = 5
-          request = Net::HTTP::Post.new(uri.path, 'Content-Type' => 'application/json')
-          request.body = body
-          response = http.request(request)
-          if response.is_a?(Net::HTTPSuccess)
-            out.success('Dream cycle triggered on daemon')
-          else
-            out.error("Dream cycle failed: #{response.code}")
-          end
-        rescue Errno::ECONNREFUSED => e
-          Legion::Logging.debug("ChatCommand#handle_dream_in_chat daemon not running: #{e.message}")
-          out.warn('Daemon not running. Use `legion dream` from another terminal.')
-        rescue StandardError => e
-          Legion::Logging.warn("ChatCommand#handle_dream_in_chat failed: #{e.message}")
-          out.error("Dream failed: #{e.message}")
+          client = dream_client
+          return out.error('Dream reviews require an active local chat. Use legionio dream for another host.') unless client
+
+          client.request_dream(out: out)
+        end
+
+        def dream_client(**)
+          require 'uri'
+          require 'legion/llm/call/daemon_client'
+          require 'legion/identity/middleware'
+          require 'legion/cli/gaia_command'
+          return @dream_client if @dream_client
+
+          uri = ::URI.parse(Legion::LLM::Call::DaemonClient.daemon_url.to_s)
+          return unless uri.is_a?(::URI::HTTP) && Legion::Identity::Middleware::LOOPBACK_BINDS.include?(uri.hostname)
+          return if uri.userinfo || uri.query || uri.fragment || !['', '/'].include?(uri.path)
+
+          @dream_client = Legion::CLI::Gaia.new([], { host: uri.hostname, port: uri.port, tls: uri.scheme == 'https' })
+        rescue ::URI::InvalidURIError
+          raise Legion::CLI::Error, 'The configured daemon address is invalid', cause: nil
         end
 
         def handle_skill(skill, args_text, out)

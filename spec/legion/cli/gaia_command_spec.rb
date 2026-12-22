@@ -7,6 +7,7 @@ require 'thor'
 require 'legion/cli/output'
 require 'legion/cli'
 require 'legion/cli/gaia_command'
+require 'legion/llm/call/daemon_client'
 
 RSpec.describe Legion::CLI::Gaia do
   let(:mock_http) { instance_double(Net::HTTP) }
@@ -85,6 +86,43 @@ RSpec.describe Legion::CLI::Gaia do
 
     it 'returns the owner response verbatim in JSON mode' do
       expect { described_class.start(['mind', '--json', *options]) }.to output("#{Legion::JSON.dump(data)}\n").to_stdout
+    end
+
+    it 'shows the last dream outcome, next boundary and pending work without exposing internal fields' do
+      activity = {
+        dream: { last_outcome: 'reviewed', last_attempt_at: '2026-12-21T18:30:00Z', next_due_at: '2026-12-21T19:30:00Z',
+                 status: 'waiting', reason: 'unchanged_evidence', raw: 'private detail' },
+        work:  { status: 'eligible', reason: 'release_check', active_goals: 2, pending_measurements: 1, id: 'private detail' }
+      }
+      allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: data.merge(activity: activity) }))
+      expected = /\A(?!.*private detail).*Last dream review.*reviewed.*18:30:00Z.*Next review.*waiting.*unchanged evidence.*19:30:00Z.*Work.*release check/m
+      expect { described_class.start(['mind', *options]) }.to output(expected).to_stdout
+      expect(mock_http).to have_received(:request).once
+    end
+
+    it 'distinguishes project activity from standing goals and keeps machine-readable data unchanged' do
+      report = data.merge(
+        scopes:   { goals: 'standing', decision: 'standing', activity: 'current_project' },
+        activity: {
+          dream: { status: 'waiting', reason: 'idle_threshold', last_attempt_at: nil, last_outcome: nil },
+          work:  { status: 'waiting', reason: 'backoff', active_goals: 2, pending_measurements: 1, focus: 'upgrade', method: 'contract_diff' }
+        }
+      )
+      allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: report }))
+      expected = /standing goals.*Check rollback.*Current project activity.*None yet.*idle threshold.*Active goals\s*:\s*2.*Pending measurements.*1/m
+      expect { described_class.start(['mind', *options]) }.to output(expected).to_stdout
+      expect { described_class.start(['mind', *options]) }.to output(/Selected check.*upgrade · contract diff/).to_stdout
+      expect { described_class.start(['mind', '--json', *options]) }.to output("#{Legion::JSON.dump(report)}\n").to_stdout
+    end
+
+    it 'keeps older reports unchanged when no activity is available' do
+      expect { described_class.start(['mind', *options]) }.to output(/\A(?!.*(?:Activity|Last dream review)).*Check rollback/m).to_stdout
+    end
+
+    it 'cleans control characters and does not echo unknown work fields' do
+      report = data.merge(activity: { work: { status: 'waiting', reason: "provider_unavailable\e[0m", debug: 'private detail' } })
+      allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: report }))
+      expect { described_class.start(['mind', *options]) }.to output(/\A(?!.*(?:\e|private detail)).*Work.*provider unavailable/m).to_stdout
     end
 
     it 'shows the interpretation status and fallback counts without leaking raw controls or other fields' do
@@ -185,6 +223,144 @@ RSpec.describe Legion::CLI::Gaia do
         expect { described_class.start(['feedback', '../other', 'resolved', *options]) }.to raise_error(SystemExit)
         expect { described_class.start(['feedback', 'goal-1', 'guess', *options]) }.to raise_error(SystemExit)
       end.to output(/Invalid goal.*Choose one/m).to_stdout
+    end
+
+    context 'when requesting a manual dream review' do
+      let(:ack) { { requested: true, status: 'queued', reason: 'queued', next_due_at: nil } }
+      let(:review) { { last_attempt_at: '2026-12-20T23:00:00.000000Z', last_outcome: 'reviewed' } }
+
+      before do
+        allow(Legion::LLM::Call::DaemonClient).to receive(:daemon_url).and_return('http://127.0.0.1:4567')
+        allow(Legion::CLI::Connection).to receive(:ensure_settings).with(resolve_secrets: false)
+      end
+
+      def reply(data:, code: '200', **)
+        instance_double(Net::HTTPResponse, code: code, body: Legion::JSON.dump({ data: data }))
+      end
+
+      def progress(dream:, **)
+        reply(data: { activity: { dream: dream }, goals: ['private item'] })
+      end
+
+      def run_dream(*flags)
+        Legion::CLI::Main.start(['dream', '--port', '4567', *flags])
+      end
+
+      it 'sends only an empty object through the authenticated owner client and reports acceptance' do
+        allow(mock_http).to receive(:request).and_return(reply(data: ack.merge(extra: 'unrelated'), code: '202'))
+        expect { run_dream('--json', '--host', 'other.example', '--tls', *options) }.to output("#{Legion::JSON.dump({ data: ack })}\n").to_stdout
+        expect(Net::HTTP).to have_received(:new).with('other.example', 4567, nil)
+        expect(mock_http).to have_received(:use_ssl=).with(true)
+        expect(mock_http).to have_received(:request).once do |request|
+          expect(request).to be_a(Net::HTTP::Post)
+          expect(request.path).to eq('/api/gaia/dream')
+          expect(request['Authorization']).to eq('Bearer header.payload.signature')
+          expect(request['Content-Type']).to eq('application/json')
+          expect(request.body).to eq('{}')
+        end
+      end
+
+      it 'uses the same endpoint for slash commands and leaves owner selection to the server' do
+        allow(mock_http).to receive(:request).and_return(reply(data: ack, code: '202'))
+        out = Legion::CLI::Output::Formatter.new(color: false)
+        expect { Legion::CLI::Chat.new.send(:handle_slash_command, input: '/dream', out: out) }.to output(/queued.*legion gaia mind/).to_stdout
+        expect(mock_http).to have_received(:request).once do |request|
+          expect([request.method, request.path, request.body, request['Authorization']]).to eq(['POST', '/api/gaia/dream', '{}', nil])
+        end
+      end
+
+      it 'reports the wait reason and next due time without scheduling another job' do
+        waiting = ack.merge(requested: false, status: 'not_due', reason: 'idle_threshold', next_due_at: '2026-12-21T18:30:00.000000Z')
+        allow(mock_http).to receive(:request).and_return(reply(data: waiting))
+        expect { run_dream }.to output(/not due.*idle threshold.*18:30:00/).to_stdout
+        expect(mock_http).to have_received(:request).once
+      end
+
+      it 'reports unavailable reviews with a nonzero exit' do
+        %w[409 503].each do |code|
+          unavailable = ack.merge(requested: false, status: 'unavailable', reason: code == '409' ? 'disabled' : 'rejected')
+          allow(mock_http).to receive(:request).and_return(reply(data: unavailable, code: code))
+          expect do
+            expect { run_dream('--json') }.to raise_error(SystemExit) { |e| expect(e.status).to eq(1) }
+          end.to output("#{Legion::JSON.dump({ data: unavailable })}\n").to_stdout
+        end
+      end
+
+      it 'does not claim a review on malformed or inconsistent receipts' do
+        allow(mock_http).to receive(:request).and_return(reply(data: ack), reply(data: ack.merge(requested: false), code: '202'))
+        expect do
+          2.times { expect { run_dream('--json') }.to raise_error(SystemExit) }
+        end.to output(/Unexpected GAIA response.*Invalid GAIA review acknowledgment/m).to_stdout
+      end
+
+      it 'reports a timeout in the shell and keeps interactive chat running' do
+        allow(mock_http).to receive(:request).and_raise(Net::ReadTimeout)
+        expect do
+          expect { run_dream('--json') }.to raise_error(SystemExit)
+        end.to output(/Could not reach the configured GAIA API/).to_stdout
+        out = Legion::CLI::Output::Formatter.new(json: true)
+        expect { Legion::CLI::Chat.new.send(:handle_slash_command, input: '/dream', out: out) }
+          .to output(/\A(?!.*queued).*Could not reach the configured GAIA API/).to_stdout
+      end
+
+      it 'keeps the authentication error visible without printing server details' do
+        allow(mock_http).to receive(:request).and_return(reply(data: { reason: 'private reply' }, code: '401'))
+        expect do
+          expect { run_dream('--json') }.to raise_error(SystemExit)
+        end.to output(/\A(?!.*private reply).*authenticated human/m).to_stdout
+      end
+
+      it 'waits only for a newer attempt from the same authenticated activity report' do
+        newer = review.merge(last_attempt_at: '2026-12-21T19:30:00.000000Z', last_outcome: 'proposed')
+        allow(mock_http).to receive(:request).and_return(progress(dream: review), reply(data: ack, code: '202'), progress(dream: newer))
+        expected = Legion::JSON.dump({ data: ack.merge(review: newer) })
+        expect { run_dream('--wait', '--json', *options) }.to output("#{expected}\n").to_stdout
+        paths = []
+        expect(mock_http).to have_received(:request).exactly(3).times do |request|
+          expect(request['Authorization']).to eq('Bearer header.payload.signature')
+          paths << [request.method, request.path]
+        end
+        expect(paths).to eq([%w[GET /api/gaia/mind], %w[POST /api/gaia/dream], %w[GET /api/gaia/mind]])
+      end
+
+      it 'ignores provisional deferral while the same review is queued or narrating' do
+        pending = review.merge(last_attempt_at: '2026-12-21T19:30:00.000000Z', last_outcome: 'deferred')
+        newer = pending.merge(last_attempt_at: '2026-12-21T19:30:00.000001Z', last_outcome: 'reviewed')
+        responses = [
+          progress(dream: review), reply(data: ack, code: '202'),
+          progress(dream: pending.merge(status: 'waiting', reason: 'queued')),
+          progress(dream: pending.merge(status: 'running', reason: 'narrating')),
+          progress(dream: newer)
+        ]
+        allow(mock_http).to receive(:request).and_return(*responses)
+        settings = { gaia: { channels: { cli: { review_wait_timeout: 1.0, review_poll_interval: 0.001 } } } }
+        Legion::Settings.with_overlay(settings) do
+          expect { run_dream('--wait') }.to output(/reviewed.*19:30:00.000001Z/).to_stdout
+        end
+        expect(mock_http).to have_received(:request).exactly(5).times
+      end
+
+      it 'rejects invalid configured wait limits before sending a request' do
+        expect(mock_http).not_to receive(:request)
+        [[0, 0.2], [1, 0], [1, 2]].each do |timeout, interval|
+          policy = { review_wait_timeout: timeout, review_poll_interval: interval }
+          Legion::Settings.with_overlay(gaia: { channels: { cli: policy } }) do
+            expect do
+              expect { run_dream('--wait', '--json') }.to raise_error(SystemExit)
+            end.to output(/gaia.channels.cli/).to_stdout
+          end
+        end
+      end
+
+      it 'does not credit a previous attempt when the wait deadline passes' do
+        settings = { gaia: { channels: { cli: { review_wait_timeout: 0.02, review_poll_interval: 0.02 } } } }
+        older = review.merge(last_attempt_at: '2026-12-19T19:30:00.000000Z')
+        allow(mock_http).to receive(:request).and_return(progress(dream: review), reply(data: ack, code: '202'), progress(dream: older))
+        expect do
+          Legion::Settings.with_overlay(settings) { expect { run_dream('--wait', '--json') }.to raise_error(SystemExit) }
+        end.to output(/no new attempt was confirmed/).to_stdout
+        expect(mock_http).to have_received(:request).exactly(3).times
+      end
     end
 
     context 'with learned concepts' do

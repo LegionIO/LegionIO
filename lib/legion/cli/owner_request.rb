@@ -14,7 +14,7 @@ module Legion
 
       private
 
-      def owner_request(path:, payload: nil, delete: false, conflict: nil, **)
+      def owner_request(path:, payload: nil, delete: false, conflict: nil, **expectations)
         host = options[:host]
         host = '127.0.0.1' if host == 'localhost'
         raise Legion::CLI::Error, 'Use --tls for remote GAIA credentials' unless options[:tls] || %w[127.0.0.1 ::1].include?(host)
@@ -22,8 +22,8 @@ module Legion
         # Owner requests never follow redirects or inherit an HTTP proxy.
         http = Net::HTTP.new(host, options[:port], nil)
         http.use_ssl = options[:tls]
-        http.open_timeout = 3
-        http.read_timeout = 10
+        http.open_timeout = [3, expectations[:remaining]].compact.min
+        http.read_timeout = [10, expectations[:remaining]].compact.min
         request = if delete
                     Net::HTTP::Delete.new(path)
                   elsif payload
@@ -43,16 +43,19 @@ module Legion
         raise Legion::CLI::Error, 'GAIA access denied. Check the permissions for this route.' if response.code == '403'
         raise Legion::CLI::Error, 'GAIA could not find this item for you' if response.code == '404'
 
-        if response.code == '409'
+        statuses = expectations[:statuses]
+        if response.code == '409' && !statuses
           raise Legion::CLI::Error, conflict if conflict
           raise Legion::CLI::Error, 'Feedback was not recorded. Check the item and evidence ID.' if payload
 
           raise Legion::CLI::Error, 'No GAIA profile is available for this person.'
         end
-        raise Legion::CLI::Error, "GAIA request failed (HTTP #{response.code})" unless response.code == '200'
+        accepted = statuses ? statuses.key?(response.code) : response.code == '200'
+        raise Legion::CLI::Error, "GAIA request failed (HTTP #{response.code})" unless accepted
 
         parsed = Legion::JSON.load(response.body)
         raise Legion::CLI::Error, 'Unexpected GAIA response' unless parsed.is_a?(Hash) && parsed[:data].is_a?(Hash)
+        raise Legion::CLI::Error, "Unexpected GAIA response (HTTP #{response.code})" if statuses && statuses[response.code] != parsed[:data][:status]
 
         parsed[:data]
       rescue SystemCallError, IOError, Timeout::Error, OpenSSL::SSL::SSLError, Net::ProtocolError, SocketError
