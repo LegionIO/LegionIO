@@ -149,6 +149,20 @@ entire batch before calling a tool. The assistant message and corresponding
 tool results retain their original call IDs. Update both client and daemon
 when moving from a server that combined completed and pending tool calls.
 
+### Extension tool visibility
+
+Bundled components inherit their parent’s `mcp_tools?` policy. A component
+can declare its own policy, and a separately packaged extension keeps its
+own defaults even when it shares a namespace. An intentionally public
+runner can opt in and mark a specific function `mcp_exposed: true`.
+Disabling the extension in settings takes precedence. Changing MCP
+visibility leaves local jobs and the separate `remote_invocable?` policy
+intact. Reload the host to rebuild the tool catalogues.
+
+Request logs identify known private API routes, including `/v1/responses`.
+The logger uses a route template or a broader label when the path contains
+an identifier. It omits client and query details on those routes.
+
 ### Approve a local source for GAIA
 
 Run the local service and the CLI as the same operating-system user with

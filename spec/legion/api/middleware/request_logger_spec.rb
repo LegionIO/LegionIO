@@ -3,6 +3,7 @@
 require 'spec_helper'
 require 'rack/test'
 require 'sinatra/base'
+require 'sinatra/namespace'
 require 'legion/api/middleware/request_logger'
 
 RSpec.describe Legion::API::Middleware::RequestLogger do
@@ -43,24 +44,102 @@ RSpec.describe Legion::API::Middleware::RequestLogger do
   end
 
   describe 'private requests' do
-    def private_env(path:, **)
+    let(:registered) do
+      Class.new(Sinatra::Base) do
+        register Sinatra::Namespace
+        namespace '/v1/messages' do
+          post('') { 'OK' }
+          post('/count_tokens') { 'OK' }
+          post('/batches/:id/cancel') { 'OK' }
+        end
+        %w[/v1/responses /v1/chat/completions /v1/embeddings /v1/completions /v1/new-endpoint
+           /api/coldstart/ingest /api/llm/inference /api/gaia/dream /api/channels/teams/webhook /api/auth/callback].each do |path|
+          post(path) { 'OK' }
+        end
+        get('/v1/conversations/:id/items/:item_id') { 'OK' }
+        post('/api/gaia/concepts/:concept_id/feedback') { 'OK' }
+        get('/v1/models/private-placeholder') { 'OK' }
+        get('/v1/models/vendor/private-placeholder') { 'OK' }
+        get('/v1/models/:id') { 'OK' }
+        post(%r{/v1/pattern/[^/]+}) { 'OK' }
+        post('/api/:category/:name') { 'OK' }
+      end
+    end
+
+    before { allow(Legion::API).to receive(:routes).and_return(registered.routes) }
+
+    def private_env(path:, method: 'POST', **)
       Rack::MockRequest.env_for(
-        "#{path}?hint=private-placeholder", method: 'POST', input: 'private-placeholder',
+        "#{path}?hint=private-placeholder", method: method, input: 'private-placeholder',
         'HTTP_AUTHORIZATION' => 'Bearer private-placeholder', 'HTTP_REFERER' => 'private-placeholder',
-        'HTTP_USER_AGENT' => 'private-placeholder', 'HTTP_X_FORWARDED_FOR' => 'private-placeholder'
+        'HTTP_USER_AGENT' => 'private-placeholder', 'HTTP_X_FORWARDED_FOR' => 'private-placeholder',
+        'HTTP_ORIGIN' => 'private-placeholder', 'sinatra.route' => 'private-placeholder'
       )
     end
 
-    %w[/api/gaia/concepts/private-placeholder/feedback /api/gaia/goals/private-placeholder
-       /api/coldstart/ingest /api/llm/inference /v1/responses /v1/messages /api/auth/callback /api/channels/teams/webhook].each do |path|
-      it "does not log raw request fields on #{path}" do
-        messages = []
-        allow(app.log).to receive(:info) { |message| messages << message }
-        response = app.call(private_env(path: path))
-        expect(response.first).to eq(200)
-        expect(messages.join).to include('POST', '200', 'private')
-        expect(messages.join).not_to include('private-placeholder')
+    def expect_route(path:, label:, method: 'POST', **)
+      messages = []
+      allow(app.log).to receive(:info) { |message| messages << message }
+      response = app.call(private_env(path: path, method: method))
+      expect(response.first).to eq(200)
+      expect(messages.size).to eq(2)
+      expect(messages.first).to eq("[api][request-start] #{method} #{label}")
+      expect(messages.last).to match(/\A\[api\] #{method} #{Regexp.escape(label)} 200 \d+(?:\.\d+)?ms\z/)
+    end
+
+    %w[/v1/responses /v1/messages /v1/messages/count_tokens /v1/chat/completions /v1/embeddings /v1/completions /v1/new-endpoint
+       /api/llm/inference/v1/responses /api/llm/inference/v1/chat/completions /api/llm/inference/v1/embeddings
+       /api/coldstart/ingest /api/llm/inference /api/gaia/dream /api/channels/teams/webhook].each do |path|
+      it "logs just the endpoint on start and completion for #{path}" do
+        expect_route(path: path, label: path)
       end
+    end
+
+    it 'uses registered Sinatra parameter names for dynamic paths, including inference aliases' do
+      expect_route(method: 'GET', path: '/v1/conversations/private-placeholder/items/other',
+                   label: '/v1/conversations/:id/items/:item_id')
+      expect_route(method: 'GET', path: '/api/llm/inference/v1/conversations/private-placeholder/items/other',
+                   label: '/api/llm/inference/v1/conversations/:id/items/:item_id')
+      expect_route(path: '/v1/messages/batches/private-placeholder/cancel', label: '/v1/messages/batches/{id}/cancel')
+      expect_route(path: '/api/gaia/concepts/private-placeholder/feedback', label: '/api/gaia/concepts/:concept_id/feedback')
+    end
+
+    it 'retains the inference endpoint and original failure class without publishing the underlying payload' do
+      logger = described_class.new(->(_env) { raise ArgumentError, 'private-placeholder' })
+      expect(logger).to receive(:handle_exception) do |error, **context|
+        expect(error.error_class).to eq('ArgumentError')
+        expect(context).to include(operation: :api_request, method_path: 'POST /v1/responses', status: 500, handled: false)
+        expect([error.message, context].to_s).not_to include('private-placeholder')
+      end
+      expect { logger.call(private_env(path: '/v1/responses')) }.to raise_error(Legion::Exception::PrivateError)
+    end
+
+    it 'keeps unknown suffixes and configured literal model IDs out of the logs' do
+      expect_route(method: 'GET', path: '/v1/models/private-placeholder', label: '/v1/models/:id')
+      expect_route(method: 'GET', path: '/v1/models/vendor/private-placeholder', label: '/v1/models/:id')
+      expect_route(method: 'GET', path: '/v1/%6Dodels/vendor/private-placeholder', label: '/v1/models/:id')
+      expect_route(method: 'GET', path: '/v%31/models/vendor/private-placeholder', label: '/v1/models/:id')
+      expect_route(method: 'GET', path: '/api/llm/inference/v1/models/vendor/private-placeholder', label: '/api/llm/inference/v1/models/:id')
+      expect_route(path: '/v1/private-placeholder', label: '/v1')
+      expect_route(path: '/v1/pattern/private-placeholder', label: '/v1')
+      expect_route(path: '/v1/responses/private-placeholder/extra', label: '/v1')
+      expect_route(path: '/api/auth/callback', label: '/api/auth')
+      expect_route(path: '/api/gaia/goals/private-placeholder', label: '/api/gaia')
+    end
+
+    it 'keeps the original route through a downstream rewrite and warns on slow requests' do
+      now = 10.0
+      downstream = lambda do |env|
+        now += 6.0
+        env['PATH_INFO'] = '/v1/private-placeholder'
+        [429, {}, []]
+      end
+      logger = described_class.new(downstream)
+      allow(::Process).to receive(:clock_gettime).and_call_original
+      allow(::Process).to receive(:clock_gettime).with(::Process::CLOCK_MONOTONIC) { now }
+      expect(logger.log).to receive(:info).with('[api][request-start] POST /api/llm/inference/v1/messages').ordered
+      expect(logger.log).to receive(:warn).with('[api] POST /api/llm/inference/v1/messages 429 6000.0ms').ordered
+      expect(logger.call(private_env(path: '/api/llm/inference/v1/messages')).first).to eq(429)
     end
 
     it 'propagates a generic failure without leaking private exception details into the next logger' do
@@ -101,6 +180,7 @@ RSpec.describe Legion::API::Middleware::RequestLogger do
     end
 
     it 'preserves diagnostics for unrelated paths' do
+      expect(described_class.private_scope(path: '/v1/responses')).to eq('/v1')
       expect(described_class.private_scope(path: '/api/tasks')).to be_nil
       expect(described_class.private_scope(path: '/api/gaia_admin')).to be_nil
       expect(described_class.private_scope(path: '/v12')).to be_nil

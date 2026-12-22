@@ -4,6 +4,7 @@
 
 ### Fixed
 - Honor a parent extension’s MCP policy for bundled components. Keep separately packaged extensions and deliberate public tools independent. Remove obsolete discovery entries from the host and settings catalogues on reload.
+- Show recognized API routes and route templates in request logs while keeping private path values, headers and queries out of the log.
 
 ## [1.9.63] - 2026-12-22
 
