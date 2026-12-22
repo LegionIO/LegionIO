@@ -141,6 +141,14 @@ The LLM routes use Rack's response completion callback to confirm delivery.
 A provider returning an answer is insufficient. A failed write or client
 disconnect must not count as a delivered response.
 
+### Daemon tool calls
+
+The CLI executes a nested tool request only when the daemon identifies a
+pending client action and the tool was offered by the CLI. It validates the
+entire batch before calling a tool. The assistant message and corresponding
+tool results retain their original call IDs. Update both client and daemon
+when moving from a server that combined completed and pending tool calls.
+
 ### Approve a local source for GAIA
 
 Run the local service and the CLI as the same operating-system user with

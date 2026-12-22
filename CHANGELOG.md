@@ -15,6 +15,7 @@
 - Use the authenticated request identity for Knowledge queries and retrieval. A body field cannot select a different person.
 - Report live Mesh capabilities and peer counts without reusing a stale discovery response.
 - Verify Coldstart, delivery, corrections and release checks across 21 fresh Ruby processes with a fixture provider.
+- Run only nested tool calls the daemon marks as pending client work. Validate the full batch before execution and preserve the original IDs on replay. Require Legion LLM 0.16.68 and GAIA 0.13.4.
 
 ## [1.9.62] - 2026-12-22
 

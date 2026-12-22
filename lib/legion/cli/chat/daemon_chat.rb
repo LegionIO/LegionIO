@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/exception'
+require 'legion/json'
 require 'legion/logging/helper'
 require 'legion/llm/settings'
 require 'securerandom'
@@ -145,7 +146,7 @@ module Legion
             usage[:output_tokens] += data[:output_tokens].to_i
             usage[:requests] += 1
 
-            if data[:tool_calls]&.any?
+            if pending_tools?(data: data)
               raise Legion::CLI::Error, 'Daemon tool round limit reached' if round >= max_rounds
 
               execute_tool_calls(data[:tool_calls], data[:content])
@@ -210,12 +211,66 @@ module Legion
           tool.respond_to?(:parameters) ? tool.parameters : {}
         end
 
-        def execute_tool_calls(tool_calls, assistant_content)
-          # Record the assistant turn with tool_calls before appending results.
-          @messages << { role: 'assistant', content: assistant_content, tool_calls: tool_calls }
+        def pending_tools?(data:, **)
+          calls = data[:tool_calls]
+          return false if calls.nil? || calls == [] || data[:requires_tool_result] == false
+          return false if data[:stop_reason] && data[:stop_reason].to_s != 'tool_use'
+          raise Legion::CLI::Error, 'Expected a list of daemon tool calls' unless calls.is_a?(Array)
 
-          # Normalize all tool calls upfront so threads don't mutate shared state
-          normalized = tool_calls.map { |tool_call| tool_call.transform_keys(&:to_sym) }
+          # Legacy flat calls have no stop reason. Older native responses can
+          # mix pending client actions with already executed server actions.
+          nested = calls.any? { |call| call.is_a?(Hash) && (call.key?(:function) || call.key?('function')) }
+          return true unless nested
+          return true if data[:requires_tool_result] == true && data[:stop_reason].to_s == 'tool_use'
+
+          raise Legion::CLI::Error, 'The daemon did not confirm client tool ownership'
+        end
+
+        def normalize_tool_call(call:, **)
+          raise Legion::CLI::Error, 'Malformed daemon tool call' unless call.is_a?(Hash)
+
+          fields = call.transform_keys(&:to_sym)
+          id = fields[:id] || fields[:tool_call_id]
+          raise Legion::CLI::Error, 'Missing daemon tool call ID' unless id.is_a?(String) && !id.strip.empty?
+
+          if fields.key?(:function)
+            function = fields[:function]
+            unless fields[:type] == 'function' && fields[:source] == 'client' && fields[:status] == 'pending' &&
+                   function.is_a?(Hash) && !fields.key?(:name)
+              raise Legion::CLI::Error, 'The daemon did not confirm client tool ownership'
+            end
+
+            function = function.transform_keys(&:to_sym)
+            name = function[:name]
+            raise Legion::CLI::Error, 'The daemon requested an unregistered client tool' unless @tools.any? { |tool| tool_name(tool) == name }
+
+            arguments = function[:arguments]
+          else
+            unless fields.fetch(:source, 'client') == 'client' && fields.fetch(:status, 'pending') == 'pending'
+              raise Legion::CLI::Error, 'The daemon did not confirm client tool ownership'
+            end
+
+            name = fields[:name]
+            arguments = fields.fetch(:arguments) { fields.fetch(:input, {}) }
+          end
+          raise Legion::CLI::Error, 'Missing daemon tool name' unless name.is_a?(String) && !name.strip.empty?
+
+          arguments = Legion::JSON.parse(arguments) if arguments.is_a?(String)
+          raise Legion::CLI::Error, 'Expected a JSON object for daemon tool arguments' unless arguments.is_a?(Hash)
+
+          { id: id, name: name, arguments: arguments.transform_keys(&:to_sym) }
+        rescue Legion::JSON::ParseError
+          # The JSON exception retains the private argument string.
+          raise Legion::CLI::Error, 'Invalid JSON in daemon tool arguments', cause: nil
+        end
+
+        def execute_tool_calls(tool_calls, assistant_content)
+          # Validate the entire batch before callbacks or execution. Keep the
+          # original assistant envelope for the native continuation.
+          normalized = tool_calls.map { |call| normalize_tool_call(call: call) }
+          raise Legion::CLI::Error, 'Repeated daemon tool call ID' unless normalized.uniq { |call| call[:id] }.size == normalized.size
+
+          @messages << { role: 'assistant', content: assistant_content, tool_calls: tool_calls }
 
           # Fire on_tool_call callbacks immediately (serial — fast, just event emission)
           normalized.each do |tc|

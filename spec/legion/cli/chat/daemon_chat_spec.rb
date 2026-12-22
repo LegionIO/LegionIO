@@ -293,6 +293,87 @@ RSpec.describe Legion::CLI::Chat::DaemonChat do
 
   # ── on_tool_call / on_tool_result ─────────────────────────────────────────
 
+  describe 'daemon tool ownership' do
+    let(:tool) do
+      Class.new do
+        def self.tool_name = 'fixture_lookup'
+        def self.description = 'Look up sample data'
+        def self.call(**) = 'receipt'
+        def self.parameters = { type: 'object', properties: { city: { type: 'string' } } }
+      end
+    end
+    let(:call) do
+      { id: 'fixture-1', index: 0, type: 'function', source: 'client', status: 'pending',
+        function: { name: 'fixture_lookup', arguments: Legion::JSON.dump({ city: 'Synthetic' }) } }
+    end
+    let(:pending) { { stop_reason: 'tool_use', requires_tool_result: true, tool_calls: [call], content: 'working' } }
+
+    before { chat.with_tools(tool) }
+
+    it 'executes one pending client action and preserves its original envelope on the native wire' do
+      allow(Legion::LLM::Call::DaemonClient).to receive(:daemon_url).and_return('http://127.0.0.1:4567')
+      http = instance_double(Net::HTTP)
+      allow(Net::HTTP).to receive(:new).with('127.0.0.1', 4567, any_args).and_return(http)
+      allow(http).to receive(:use_ssl=)
+      allow(http).to receive(:open_timeout=)
+      allow(http).to receive(:read_timeout=)
+      requests = []
+      allow(http).to receive(:request) do |request|
+        expect(request.path).to eq('/api/llm/inference')
+        requests << Legion::JSON.load(request.body)
+        data = requests.one? ? pending : { stop_reason: 'end_turn', requires_tool_result: false, content: 'done' }
+        instance_double(Net::HTTPOK, code: '200', body: Legion::JSON.dump({ data: data }))
+      end
+
+      events = []
+      chat.on_tool_call { |item| events << [item.id, item.name, item.arguments] }
+      expect(tool).to receive(:call).with(city: 'Synthetic').once.and_call_original
+      expect(chat.send_turn(message: 'test', human_turn: true).content).to eq('done')
+      expect(events).to eq([['fixture-1', 'fixture_lookup', { city: 'Synthetic' }]])
+      expect(requests.size).to eq(2)
+      expect(requests.last.dig(:caller, :source)).to eq('internal')
+      expect(requests.last[:messages].last(2)).to eq([
+                                                       { role: 'assistant', content: 'working', tool_calls: [call] },
+                                                       { role: 'tool', content: 'receipt', tool_call_id: 'fixture-1' }
+                                                     ])
+    end
+
+    it 'never executes completed server history even when a local tool has the same name' do
+      finished = pending.merge(stop_reason: 'end_turn', requires_tool_result: false, content: 'server result')
+      allow(Legion::LLM::Call::DaemonClient).to receive(:inference).once.and_return(status: :ok, data: finished)
+      expect(tool).not_to receive(:call)
+      expect(chat.ask('test').content).to eq('server result')
+    end
+
+    it 'rejects ambiguous older responses, server actions and unknown nested names' do
+      old = call.except(:source, :status)
+      unknown = call.merge(function: call[:function].merge(name: 'other'))
+      expect(tool).not_to receive(:call)
+      [pending.except(:requires_tool_result), pending.except(:stop_reason), pending.merge(tool_calls: [old]),
+       pending.merge(tool_calls: [old.merge(id: 'server-1'), call]), pending.merge(tool_calls: [call.merge(source: 'server')]),
+       pending.merge(tool_calls: [call.merge(status: 'completed')]), pending.merge(tool_calls: [unknown])].each do |body|
+        allow(Legion::LLM::Call::DaemonClient).to receive(:inference).and_return(status: :ok, data: body)
+        expect { chat.ask('test') }.to raise_error(Legion::CLI::Error)
+      end
+      expect(chat.messages).to all(include(role: 'user'))
+    end
+
+    it 'validates all arguments before starting even the first tool or callback' do
+      expect(tool).not_to receive(:call)
+      chat.on_tool_call { raise 'unexpected tool callback' }
+      ['{private-invalid', '[]', 'null', 42, nil].each do |invalid|
+        bad = call.merge(id: 'fixture-2', function: call[:function].merge(arguments: invalid))
+        body = pending.merge(tool_calls: [call, bad])
+        allow(Legion::LLM::Call::DaemonClient).to receive(:inference).and_return(status: :ok, data: body)
+        expect { chat.ask('test') }.to raise_error(Legion::CLI::Error) do |error|
+          expect(error.message).not_to include('private-invalid')
+          expect(error.cause).to be_nil
+        end
+      end
+      expect(chat.messages).to all(include(role: 'user'))
+    end
+  end
+
   describe '#on_tool_call and #on_tool_result callbacks' do
     let(:fake_tool) do
       Class.new do
