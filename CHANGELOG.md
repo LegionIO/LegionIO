@@ -10,6 +10,7 @@
 - Rebuild extension discovery and retire the local dispatcher only after the last worker has finished.
 - Require MCP 0.9.6 for model-scoped tool embedding cache entries and serialized shared server startup.
 - Use Legion LLM 0.16.62 with GAIA 0.13.2 and Imagination 0.1.17. CI and security checks share all 26 companion revisions.
+- Prefer the pinned Legion LLM checkout in CI and keep the explicit sibling path for local development.
 
 ## [1.9.60] - 2026-12-21
 

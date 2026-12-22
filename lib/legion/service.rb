@@ -1224,7 +1224,7 @@ module Legion
       false
     rescue FrozenError
       raise
-    rescue RuntimeError, IOError, SystemCallError, Timeout::Error => e
+    rescue RuntimeError, IOError, SystemCallError => e
       Legion::Exception::PrivateError.isolate(error: e, message: 'Extension shutdown failed') do |failure|
         handle_exception(failure, level: :warn, operation: 'service.drain_extensions', error_class: failure.error_class)
       end

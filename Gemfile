@@ -12,7 +12,7 @@ gem 'mysql2'
 # can instead supply the same gems alongside LegionIO.
 companions = File.expand_path('.ci-dependencies', __dir__)
 {
-  '..'                    => %w[legion-data legion-apollo legion-gaia legion-llm legion-mcp],
+  '..'                    => %w[legion-data legion-apollo legion-gaia legion-mcp],
   '../extensions'         => %w[lex-apollo lex-knowledge lex-mesh lex-privatecore],
   '../extensions-agentic' => %w[
     lex-agentic-affect lex-agentic-attention lex-agentic-defense lex-agentic-executive
@@ -30,6 +30,13 @@ end
 
 gem 'legion-logging', path: '../legion-logging' if File.directory?(File.expand_path('../legion-logging', __dir__))
 gem 'legion-settings', path: '../legion-settings' if File.directory?(File.expand_path('../legion-settings', __dir__))
+
+llm_companion = File.expand_path('.ci-dependencies/legion-llm', __dir__)
+if File.directory?(llm_companion) && File.file?(File.join(llm_companion, 'legion-llm.gemspec'))
+  gem 'legion-llm', path: llm_companion
+elsif File.directory?(File.expand_path('../legion-llm', __dir__))
+  gem 'legion-llm', path: '../legion-llm'
+end
 
 gem 'legion-tty', path: '../legion-tty' if File.directory?(File.expand_path('../legion-tty', __dir__))
 
