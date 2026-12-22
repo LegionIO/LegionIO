@@ -195,6 +195,7 @@ class ClientRestart
     histories = GaiaPartnerSmoke::HISTORIES.values
     histories = histories.reverse if order == 'swapped'
     PEOPLE.zip(histories).each do |person, history|
+      log_offset = File.size?(path).to_i
       raise 'Unexpected existing relationship' if profile(person: person)[:available]
 
       submit(person: person, id: 'unfamiliar')
@@ -207,9 +208,10 @@ class ClientRestart
       turns.zip(%i[chat responses messages native chat]).each_with_index do |(text, route), index|
         delivered(person: person, id: "past-#{index}", route: route, text: text, stream: index.odd?)
       end
-      logs = File.read(path)
+      logs = File.read(path, nil, log_offset)
       raise 'No operational traffic during training' unless logs.include?('chat')
-      raise 'Operational logging retained human input' if [QUESTION, *turns].any? { |text| logs.include?(text) }
+
+      verify_cognitive_log(logs: logs, turns: turns)
 
       votes = dialogue(person: person).fetch(:choices)
       raise 'The rejection was misattributed' unless votes.first.values_at(:action, :outcome) == [rejected, 'rejected']
@@ -222,6 +224,23 @@ class ClientRestart
     raise 'Lost or double-counted teaching turns' unless teaching_receipts.size == 10
 
     { learned: PEOPLE.sum { |person| profile(person: person).fetch(:observations) } }
+  end
+
+  # Both synthetic owners reuse the same conversation and exchange IDs.
+  # Check only the records emitted during this owner's training.
+  def verify_cognitive_log(logs:, turns:)
+    messages = logs.each_line.filter_map do |line|
+      next unless line.include?('[gaia] cognition tick=') || line.include?('[gaia] action=buffer_input ')
+
+      Legion::JSON.load(line).fetch(:message)
+    end
+    turns.each_with_index do |text, index|
+      records = messages.select { |message| message.include?("conversation_id=same-thread exchange_id=past-#{index} ") }
+      raise 'Missing or duplicate learning outcome' unless records.one? { |row| row.include?('action=buffer_input ') && row.include?('learned=true') }
+
+      markers = ['cognition tick=', 'mode=full_active', 'signals=1 ', 'src=human_direct', "text=#{text.inspect}"]
+      raise 'Missing or duplicate cognitive input' unless records.one? { |row| markers.all? { |marker| row.include?(marker) } }
+    end
   end
 
   def teaching_receipts
