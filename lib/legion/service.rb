@@ -12,6 +12,7 @@ require 'legion/mode'
 require 'legion/process_role'
 require 'legion/service/settings'
 require 'legion/dispatch'
+require 'legion/task_outcome_observer'
 require 'legion/leader'
 require 'legion/metrics'
 require 'legion/identity/broker'
@@ -786,9 +787,6 @@ module Legion
     end
 
     def setup_task_outcome_observer
-      require_relative 'task_outcome_observer'
-      return unless Legion::TaskOutcomeObserver.enabled?
-
       Legion::TaskOutcomeObserver.setup
     rescue StandardError => e
       handle_exception(e, level: :warn, operation: 'service.setup_task_outcome_observer')
@@ -921,6 +919,7 @@ module Legion
       return { stopped: false, quiescing: true, component: :gaia } unless drain_gaia
       return { stopped: false, quiescing: true, component: :extensions } unless drain_extensions
 
+      Legion::TaskOutcomeObserver.shutdown
       Legion::Metrics.reset!
       if @cluster_leader
         @cluster_leader.stop
@@ -987,6 +986,7 @@ module Legion
       return { stopped: false, quiescing: true, component: :gaia } unless drain_gaia
       return { stopped: false, quiescing: true, component: :extensions } unless drain_extensions
 
+      Legion::TaskOutcomeObserver.shutdown
       Legion::Tools::Registry.clear
       Legion::Tools::EmbeddingCache.clear_memory
 
@@ -1062,6 +1062,7 @@ module Legion
 
       register_core_tools
 
+      setup_task_outcome_observer
       Legion::Crypt.cs
       setup_apm if @api_enabled
       setup_api if @api_enabled

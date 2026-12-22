@@ -75,6 +75,77 @@ RSpec.describe Legion::TaskOutcomeObserver do
     end
   end
 
+  describe 'native technical outcomes' do
+    let(:job) { stub_const('OrchardJob', Module.new { def self.water(**) = { success: false } }) }
+    let(:learning) { Legion::Extensions::Agentic::Learning }
+    let(:state) { learning::OutcomeListener::Helpers::ListenerState }
+    let(:config) { learning.default_settings.merge(write_to_apollo: false) }
+
+    before do
+      require 'legion/extensions/agentic/learning/outcome_listener'
+      allow(learning).to receive(:settings).and_return(config)
+      allow(state).to receive(:processed_outcomes).and_return({})
+      allow(Legion::Extensions).to receive(:extension_handle).with('lex-agentic-learning').and_return(double(dispatchable?: true))
+      allow(Legion::Runner::Status).to receive(:update)
+      allow(Legion::Dispatch).to receive(:submit).and_yield.and_return(true)
+      described_class.setup
+    end
+
+    after { described_class.shutdown }
+
+    def fail_job(id:, **fields)
+      Legion::Runner.run(runner_class: job, function: :water, task_id: id, args: fields, generate_task: false, check_subtask: false)
+    end
+
+    it 'keeps one listener and one technical failure after setup, duplicate delivery and reload' do
+      described_class.setup
+      expect(Legion::Events.listeners['task.failed'].size).to eq(1)
+      expect(described_class).not_to receive(:publish_lesson)
+      expect(described_class).not_to receive(:record_learning)
+      2.times { fail_job(id: 175) }
+      described_class.shutdown
+      expect(Legion::Events.listeners['task.failed']).to be_empty
+      fail_job(id: 176)
+      described_class.setup
+      fail_job(id: 175)
+      expect(state.processed_outcomes.size).to eq(1)
+      expect(state.processed_outcomes.values.first).to include(outcome: false, evidence: :technical_execution)
+    end
+
+    it 'does not dispatch private, unlinked, recursive, or disabled outcomes' do
+      fail_job(id: 1, gaia_private: true)
+      fail_job(id: 2, metadata: { access_scope: 'private' })
+      fail_job(id: 3, context: { source_channel: 'gaia' })
+      fail_job(id: nil)
+      listener = learning::OutcomeListener::Runners::OutcomeListener
+      Legion::Events.emit('task.completed', task_id: 4, runner_class: listener.name, function: 'process_outcome')
+      config[:outcome_listener][:enabled] = false
+      fail_job(id: 5)
+      expect(Legion::Dispatch).not_to have_received(:submit)
+      expect(state.processed_outcomes).to be_empty
+    end
+
+    it 'limits concurrent handoffs and releases a slot when delivery finishes' do
+      jobs = []
+      config[:outcome_listener][:history_limit] = 1
+      allow(Legion::Dispatch).to receive(:submit) do |&block|
+        jobs << block
+        true
+      end
+      fail_job(id: 6)
+      fail_job(id: 6)
+      fail_job(id: 7)
+      expect(jobs.size).to eq(1)
+      jobs.shift.call
+      fail_job(id: 7)
+      expect(jobs.size).to eq(1)
+      jobs.shift.call
+      expect(state.processed_outcomes.size).to eq(1)
+    ensure
+      jobs.each(&:call)
+    end
+  end
+
   describe '.derive_domain' do
     it 'extracts snake_case domain from class name' do
       expect(described_class.send(:derive_domain, 'Legion::Extensions::Node::Runners::Node')).to eq('node')

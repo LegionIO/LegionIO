@@ -64,6 +64,16 @@ RSpec.describe Legion::Runner do
     expect(Legion::Events).to have_received(:emit).with('task.failed', hash_including(status: 'task.failed'))
   end
 
+  it 'carries just the restriction marker across both successful and failed private work' do
+    { success: 'task.completed', explicit_failure: 'task.failed' }.each do |operation, status|
+      described_class.run(runner_class: RunnerOutcomeSpec::Runner, function: operation, task_id: 43,
+                          args: { metadata: { access_scope: 'team' }, content: 'sensitive' }, generate_task: false, check_subtask: false)
+      expect(Legion::Events).to have_received(:emit).with(
+        status, task_id: 43, runner_class: RunnerOutcomeSpec::Runner.name, function: operation, status: status, gaia_private: true
+      )
+    end
+  end
+
   it 'preserves a caught exception as a failed result and failed event' do
     result = described_class.run(runner_class: RunnerOutcomeSpec::Runner, function: :raises,
                                  generate_task: false, check_subtask: false, catch_exceptions: true)

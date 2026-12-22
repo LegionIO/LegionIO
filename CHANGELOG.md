@@ -11,6 +11,7 @@
 - Honor local-only function and module declarations before generic task dispatch or telemetry.
 - Keep file previews local and require an explicit path. The Coldstart API now returns the current owner binding only. It no longer reads caller-selected files or writes shared traces.
 - During shutdown and reload, drain active writers, flush technical error counters and save the bound Memory checkpoint. Keep storage open for retry after a failed write.
+- Send eligible task completions to Learning once and suppress private work before dispatch. Refresh the observer on reload.
 
 ## [1.9.62] - 2026-12-22
 

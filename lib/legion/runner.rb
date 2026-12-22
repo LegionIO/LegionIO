@@ -3,6 +3,7 @@
 require 'English'
 require 'legion/exception'
 require 'legion/runner/outcome'
+require 'legion/task_outcome_observer'
 require_relative 'runner/log'
 require_relative 'runner/status'
 require_relative 'context'
@@ -18,6 +19,7 @@ module Legion
       status = 'task.exception'
       result = nil
       task_context = opts.merge(task_id: task_id, function: function, runner_class: runner_class)
+      restricted = [opts, args].any? { |input| input.is_a?(Hash) && Legion::TaskOutcomeObserver.private_outcome?(payload: input) }
       begin
         rlog.info "[Runner] start: #{runner_class}##{function} task_id=#{task_id}"
         runner_class = Kernel.const_get(runner_class) if runner_class.is_a? String
@@ -75,8 +77,7 @@ module Legion
         begin
           duration_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started_at) * 1000).round
           rlog.info "[Runner] complete: #{runner_class}##{function} status=#{status} duration_ms=#{duration_ms}"
-          Legion::Events.emit("task.#{status == 'task.completed' ? 'completed' : 'failed'}",
-                              task_id: task_id, runner_class: runner_class.to_s, function: function, status: status)
+          emit_outcome(task_context: task_context, status: status, restricted: restricted, result: result)
           Legion::Runner::Status.update(task_id: task_id, status: status) unless task_id.nil?
           if check_subtask && status == 'task.completed'
             Legion::Transport::Messages::CheckSubtask.new(runner_class:  runner_class,
@@ -95,6 +96,13 @@ module Legion
       end
       { success: status == 'task.completed', status: status, result: result, task_id: task_id }
     end
+
+    def self.emit_outcome(task_context:, status:, restricted:, result:, **)
+      event = task_context.slice(:task_id, :function).merge(runner_class: task_context[:runner_class].to_s, status: status)
+      event[:gaia_private] = true if restricted || (result.is_a?(Hash) && Legion::TaskOutcomeObserver.private_outcome?(payload: result))
+      Legion::Events.emit(status == 'task.completed' ? 'task.completed' : 'task.failed', **event)
+    end
+    private_class_method :emit_outcome
 
     def self.derive_lex_tag(runner_class)
       name = runner_class.is_a?(String) ? runner_class : runner_class.to_s
