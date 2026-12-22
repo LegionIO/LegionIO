@@ -1,5 +1,11 @@
 # Legion Changelog
 
+## [1.9.63] - 2026-12-22
+
+### Fixed
+- Check the parent, child and required services before admitting actors. Recheck subscribers at activation. Keep explicit worker counts and register local subscribers once per load.
+- Honor local-only function and module declarations before generic task dispatch or telemetry.
+
 ## [1.9.62] - 2026-12-22
 
 ### Fixed

@@ -66,6 +66,10 @@ module Legion
         fn_str = fn.to_s
         raise InvalidFunction, "invalid function format: #{fn_str}" unless fn_str.match?(FUNCTION_PATTERN)
 
+        if %w[api acp].include?(source.to_s) && local_only?(runner_class: rc, function: fn)
+          return { success: false, status: 'task.blocked', error: { code: 'local_only', message: 'This operation is local only' } }
+        end
+
         unless extension_dispatch_allowed?(rc)
           return {
             success: false,
@@ -168,6 +172,24 @@ module Legion
       end
 
       private
+
+      # Generic task endpoints do not pass through the typed route registry.
+      # Respect native module and function opt-outs before any task or span
+      # can capture arguments. Never load a new constant to inspect policy.
+      def local_only?(runner_class:, function:, **)
+        target = Object
+        policy = nil
+        runner_class.to_s.split('::').each do |name|
+          break unless target.is_a?(Module) && name.match?(/\A[A-Z]\w*\z/) && target.const_defined?(name, false)
+          break if target.autoload?(name, false)
+
+          target = target.const_get(name, false)
+          policy = target if target.respond_to?(:remote_invocable?)
+        end
+        return true if policy && policy.remote_invocable? == false
+
+        target.respond_to?(:definition_for) && target.definition_for(function.to_sym)&.dig(:remote_invocable) == false
+      end
 
       def extension_dispatch_allowed?(runner_class)
         return true unless defined?(Legion::Extensions) && Legion::Extensions.respond_to?(:dispatch_allowed_for_runner?)

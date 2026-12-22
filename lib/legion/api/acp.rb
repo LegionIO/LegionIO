@@ -83,6 +83,8 @@ module Legion
               source:       'acp'
             )
 
+            halt 403, json_error('forbidden', 'Task blocked', status_code: 403) if result[:status] == 'task.blocked'
+
             json_response({ task_id: result[:task_id], status: 'queued' }, status_code: 202)
           end
 

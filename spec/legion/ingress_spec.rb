@@ -29,6 +29,32 @@ RSpec.describe Legion::Ingress do
   end
 
   describe '.run' do
+    context 'when a generic task targets a local operation' do
+      let(:target) { Module.new }
+      let(:runner_class) { 'ExampleOperations' }
+
+      before do
+        stub_const('ExampleOperations', target)
+        allow(target).to receive(:definition_for).with(:do_work).and_return({ remote_invocable: false })
+      end
+
+      it 'checks the function opt-out before runner execution, including unregistered constants' do
+        expect(Legion::Runner).not_to receive(:run)
+        %w[api acp].each do |source|
+          result = described_class.run(payload: {}, runner_class: runner_class, function: function, source: source)
+          expect(result).to include(success: false, status: 'task.blocked')
+          expect(result.dig(:error, :code)).to eq('local_only')
+        end
+      end
+
+      it 'preserves public methods and internal calls to local jobs' do
+        allow(target).to receive(:definition_for).with(:public_work).and_return({ remote_invocable: true })
+        expect(Legion::Runner).to receive(:run).twice
+        described_class.run(payload: {}, runner_class: runner_class, function: :public_work, source: :api)
+        described_class.run(payload: {}, runner_class: runner_class, function: function, source: :cli)
+      end
+    end
+
     context 'without worker_id' do
       it 'does not call Registry.validate_execution!' do
         expect(Legion::DigitalWorker::Registry).not_to receive(:validate_execution!)
