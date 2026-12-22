@@ -31,6 +31,8 @@ module GaiaPartnerSmoke
   module_function
 
   def run(timer: false, **)
+    run_workers(script: __FILE__, steps: [%w[timer_denied alpha]]) if timer
+
     steps = (timer ? ['timer'] : PHASES).flat_map do |phase|
       agents = %w[teach review].include?(phase) ? HISTORIES.keys : ['alpha']
       agents.map { |agent| [phase, agent] }
@@ -208,7 +210,9 @@ module GaiaPartnerSmoke
 
     env = headers(token: token).merge('CONTENT_TYPE' => 'application/json', 'HTTP_ACCEPT' => stream ? 'text/event-stream' : 'application/json',
                                       'HTTP_X_LEGION_CONVERSATION_ID' => "#{scope}:#{thread}", 'HTTP_X_CLIENT_REQUEST_ID' => SecureRandom.uuid)
-    body = Legion::JSON.dump({ model: 'fake-default', stream: stream, instructions: instructions, input: [{ role: 'user', content: input }] })
+    # The human turn was accepted by /api/gaia/ingest. The fixture composed this second request.
+    body = Legion::JSON.dump({ model: 'fake-default', stream: stream, caller: { source: 'internal' },
+                               instructions: instructions, input: [{ role: 'user', content: input }] })
     ::FakeProvider.reset!
     response = ::FakeProvider.with_scenario(stream ? :stream_text : :text) do
       @rack.post('/v1/responses', env.merge(input: body))
@@ -220,9 +224,12 @@ module GaiaPartnerSmoke
     raise 'Caller instructions lost' unless @system.include?(instructions)
     raise 'Requested context was dropped' unless messages.any? { |message| message.role == :user && message.text == input }
 
-    adjustments = (directions + items).map { |item| item.fetch(:id) }
+    # The fixed provider reply never displays a question or onboarding notice.
+    adjustments = (directions + items).filter_map do |item|
+      item.fetch(:id) unless Legion::Gaia::VisibleGrowth::PROMPTS.key?(item[:kind].to_s)
+    end
     if adjustments.any?
-      applied = { delivery_status: :returned, conversation_id: thread, exchange_id: id,
+      applied = { delivery_status: :returned, conversation_id: thread, exchange_id: id, context_key: advice.fetch(:selected).fetch(:context_key),
                   response_id: response_id(response: response, stream: stream), adjustment_ids: adjustments }
       recorded = Legion::Gaia.record_response_applied(advisory_id: advice.fetch(:advisory_id),
                                                       identity: caller.dig(:requested_by, :principal_id), applied: applied)
@@ -262,6 +269,7 @@ module GaiaPartnerSmoke
     goal = report.fetch(:selected_goal)
     raise 'Unexpected goal' unless goal.values_at(:origin, :kind, :focus, :explicit) == ['self', 'prevention', focus, false]
     raise 'Missing preference' unless report.dig(:preferences, :verbosity) == style
+    raise 'Client composition counted as human input' unless report[:observations] == HISTORIES.fetch(agent).length
 
     "formed a goal to check #{focus} safety after #{report.fetch(:observations)} turns"
   end
@@ -316,13 +324,14 @@ module GaiaPartnerSmoke
 
   # Here the real lite service owns discovery, scheduling, persistence and
   # shutdown. The probe only observes completed calls, including idle work.
-  def timer(**)
+  def timer(authorized: true, **)
     isolate!
     require 'legion'
     Legion::Settings[:client].merge!(name: 'offline-timer', ready: false)
     Legion::Settings[:logging].merge!(level: 'fatal', log_stdout: false, log_file: File::NULL, async: false)
     Legion::Settings.set_prop(:network, { watchdog: { enabled: false } })
     Legion::Settings[:extensions][:blocked] = Bundler.load.specs.map(&:name).grep(/\Alex-/) - TIMER_EXTENSIONS
+    configure_timer_worker(authorized: authorized)
     service = Legion::Service.new(role: :lite, api: false, llm: false, log_level: 'fatal')
     begin
       require 'legion/gaia/actors/heartbeat'
@@ -332,27 +341,50 @@ module GaiaPartnerSmoke
       raise 'Expected exactly one tick actor' unless actors.grep(Legion::Extensions::Tick::Actor::Tick).one?
       raise 'Unexpected extra heartbeat actor' if actors.any?(Legion::Gaia::Actors::Heartbeat)
 
-      observe_timer
+      observe_timer(authorized: authorized)
     ensure
       service.shutdown
     end
     raise 'Incomplete timer shutdown' if Legion::Gaia.started? || Legion::Gaia.shutdown_pending? ||
                                          Legion::Data::Local.connected? || actors.any?
 
+    return 'unassigned worker denied, no Executive completion or preparation, clean shutdown' unless authorized
+
     'one Tick actor, two active turns, three idle ticks, one rollback preparation and clean shutdown'
   end
 
-  def watch_executive(**)
+  # Only the synthetic installation may advance the scheduled fixture goal.
+  def configure_timer_worker(authorized: true, **)
+    require 'legion/rbac/settings'
+    Legion::Settings.register_library(:gaia, Legion::Gaia::Settings.default)
+    agent = Legion::Settings[:client][:name]
+    Legion::Settings[:gaia][:agent_id] = agent
+    return unless authorized
+
+    config = Legion::Settings[:rbac]
+    config[:roles][:fixture_goal] = { permissions: [{ resource: 'runners/agentic/executive/runners/goals/advance', actions: ['execute'] }] }
+    config[:static_assignments] << { principal_id: agent, principal_type: 'worker', role: 'fixture_goal' }
+  end
+
+  def watch_executive(include_failures: false, **)
     jobs = Queue.new
     listener = Legion::Events.on('task.completed') do |event|
       jobs << event if event[:runner_class] == Legion::Extensions::Agentic::Executive::Runners::Goals.name && event[:function].to_s == 'advance'
     end
+    Legion::Events.on('task.failed', &listener) if include_failures
     yield jobs
   ensure
     Legion::Events.off('task.completed', listener) if listener
+    Legion::Events.off('task.failed', listener) if listener && include_failures
   end
 
-  def observe_timer(**)
+  def observe_timer(authorized:, **)
+    denied = Queue.new
+    listener = Legion::Events.on('rbac.denied') do |event|
+      next unless event[:principal_type] == 'worker' && event[:principal_id] == Legion::Gaia.agent_id
+
+      denied << true if event[:resource] == 'runners/agentic/executive/runners/goals/advance' && event[:enforce]
+    end
     turns = Queue.new
     observer = ::TracePoint.new(:return) do |event|
       tick = event.return_value
@@ -365,14 +397,23 @@ module GaiaPartnerSmoke
         raise 'Synthetic turn rejected' unless result[:observed]
       end
       check_ticks(turns: turns)
-      raise 'Expected exactly one completed Executive task' unless jobs.pop(timeout: 5) && jobs.empty?
+      if authorized
+        raise 'Expected exactly one completed Executive task' unless jobs.pop(timeout: 5) && jobs.empty?
+      else
+        raise 'Expected denied Executive work' unless denied.pop(timeout: 5) && jobs.empty?
+      end
     end
     report = Legion::Gaia.mind_report(identity: 'fixture')
     prepared = report.fetch(:preparations)
-    raise 'Idle ticks lost or duplicated preparation' unless prepared.one? && prepared.first[:focus] == 'rollback'
+    if authorized
+      raise 'Idle ticks lost or duplicated preparation' unless prepared.one? && prepared.first[:focus] == 'rollback'
+    else
+      raise 'Denied work received preparation credit' unless prepared.empty?
+    end
     raise 'Idle ticks counted as human observations' unless report[:observations] == 2
   ensure
     observer&.disable
+    Legion::Events.off('rbac.denied', listener) if listener
   end
 
   def check_ticks(turns:, **)
@@ -398,11 +439,12 @@ module GaiaPartnerSmoke
   end
 
   def worker(phase:, agent:, **)
-    unless (PHASES.include?(phase) || phase == 'timer') && HISTORIES.key?(agent) && File.identical?(Dir.pwd, Dir.home) &&
+    timer_phase = %w[timer timer_denied].include?(phase)
+    unless (PHASES.include?(phase) || timer_phase) && HISTORIES.key?(agent) && File.identical?(Dir.pwd, Dir.home) &&
            File.basename(Dir.pwd).start_with?('gaia-http-')
       abort 'Run without arguments'
     end
-    message = phase == 'timer' ? timer : replay(phase: phase, agent: agent)
+    message = timer_phase ? timer(authorized: phase == 'timer') : replay(phase: phase, agent: agent)
     $stdout.write("PASS #{agent} / #{phase} — #{message}\n")
   end
 

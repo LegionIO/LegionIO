@@ -58,6 +58,16 @@ module GaiaClientRestart
           results[order][phase.to_sym] = worker(home: homes.fetch(order), agent: agent, phase: phase, order: order)
         end
       end
+      # Repeat the same observed histories on clean installations with the
+      # same agent ID. Only the evidence available at restart changes.
+      pair.each_key do |order|
+        Dir.mktmpdir('review-', shared) do |home|
+          trained = worker(home: home, agent: 'matched', phase: 'learn', order: :original)
+          raise 'Incomplete matched history' unless trained.fetch(:learned) == 12
+
+          results[order][:observed] = worker(home: home, agent: 'matched', phase: 'observed', order: order)
+        end
+      end
       results
     end
   end

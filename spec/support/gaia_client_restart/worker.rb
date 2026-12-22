@@ -77,31 +77,59 @@ class ClientRestart
     raise "#{route} did not return the fixture reply" unless response.body.include?(ReviewProvider::REPLY)
 
     yield response if block_given?
-    wire_id(route: route, response: response, stream: stream)
+    response_id, @answer = wire_reply(route: route, response: response, stream: stream)
+    raise "#{route} omitted the reply from the assistant's text" unless @answer.is_a?(String) && @answer.include?(ReviewProvider::REPLY)
+
+    response_id
   end
 
-  def wire_id(route:, response:, stream:)
-    unless stream
-      json = Legion::JSON.load(response.body)
-      return route == :native ? json.fetch(:data).fetch(:response_id) : json.fetch(:id)
-    end
+  # Read only assistant output. An echo in metadata or a stream trailer
+  # cannot stand in for the text the client actually receives.
+  def wire_reply(route:, response:, stream:)
+    return streamed_reply(route: route, response: response) if stream
 
+    json = Legion::JSON.load(response.body)
+    case route
+    when :chat then [json.fetch(:id), json.dig(:choices, 0, :message, :content)]
+    when :messages
+      [json.fetch(:id), json.fetch(:content).filter_map { |part| part[:text] if part[:type] == 'text' }.join]
+    when :responses
+      parts = json.fetch(:output).select { |item| item[:role] == 'assistant' }.flat_map { |item| item.fetch(:content) }
+      [json.fetch(:id), parts.filter_map { |part| part[:text] if part[:type] == 'output_text' }.join]
+    when :native then json.fetch(:data).fetch_values(:response_id, :content)
+    end
+  end
+
+  def streamed_reply(route:, response:)
     raise "Expected SSE for #{route}" unless response['content-type'].include?('text/event-stream')
 
+    event = nil
     frames = response.body.each_line.filter_map do |line|
-      Legion::JSON.load(line.delete_prefix('data: ')) if line.start_with?('data: {')
+      event = line.delete_prefix('event: ').strip if line.start_with?('event: ')
+      next unless line.start_with?('data: {')
+
+      frame = Legion::JSON.load(line.delete_prefix('data: '))
+      frame[:event] = event if route == :native
+      frame
     end
     case route
     when :chat
       raise 'Incomplete Chat stream' unless response.body.include?('data: [DONE]')
 
-      frames.first.fetch(:id)
+      [frames.first.fetch(:id), frames.filter_map { |row| row.dig(:choices, 0, :delta, :content) }.join]
     when :messages
       raise 'Incomplete Messages stream' unless frames.last[:type] == 'message_stop'
 
-      frames.first.fetch(:message).fetch(:id)
-    when :responses then frames.find { |row| row[:type] == 'response.completed' }.fetch(:response).fetch(:id)
-    when :native then frames.last.fetch(:response_id)
+      text = frames.filter_map { |row| row.dig(:delta, :text) if row.dig(:delta, :type) == 'text_delta' }.join
+      [frames.first.fetch(:message).fetch(:id), text]
+    when :responses
+      text = frames.filter_map { |row| row[:delta] if row[:type] == 'response.output_text.delta' }.join
+      [frames.find { |row| row[:type] == 'response.completed' }.fetch(:response).fetch(:id), text]
+    when :native
+      text = frames.filter_map { |row| row[:delta] if row[:event] == 'text-delta' }.join
+      raise 'Native stream disagreed with the final reply' unless frames.last.fetch(:content) == text
+
+      [frames.last.fetch(:response_id), text]
     end
   end
 
@@ -114,6 +142,8 @@ class ClientRestart
     rows = GaiaPartnerSmoke.receipts.select { |row| row[:identity] == identity && row[:exchange_id] == id }
     raise 'Missing, duplicate or mismatched delivery' unless rows.one? && rows.first.values_at(:response_id, :delivery_status) == [response_id, 'sent']
     raise 'No guidance actually applied' if rows.first.fetch(:adjustment_ids).empty?
+
+    yield rows.first if block_given?
 
     tick = Legion::Gaia.heartbeat
     raise 'Wrong tick owner or action' unless tick.values_at(:identity, :exchange_id) == [identity, id] && tick.dig(:individuality, :recorded)

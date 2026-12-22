@@ -26,14 +26,16 @@ module GaiaInitiativeSmoke
                ::GaiaInitiativeSmoke::SECOND => ['grabado', 'Comparar papeles para un grabado'].freeze }.freeze
     EXAMPLES = {
       'cerámica' => {
-        'checklist' => ['Ficha de esmaltes', 'Numera las muestras de esmalte.',
-                        'Registra el color antes y después de la cocción. Compara solo las piezas con el mismo acabado.'].freeze
+        'diagnostic_questions' => ['Preguntas para comparar esmaltes', '¿Qué esmalte lleva cada muestra?',
+                                   '¿Cómo cambió el color después de la cocción? ¿Tienen todas las piezas el mismo acabado?'].freeze
       }.freeze,
       'grabado'  => {
-        'checklist' => ['Lista de pruebas de papel', 'Marca las hojas con un lápiz.',
-                        'Imprime la misma figura en cada hoja. Compara el borde de la tinta y anota la nitidez del trazo.'].freeze,
-        'draft'     => ['Borrador para el taller', 'Hoy probaremos dos papeles distintos.',
-                        'Usaremos la misma figura y cantidad de tinta. Al final elegiremos el trazo más nítido para la edición.'].freeze
+        'diagnostic_questions' => ['Preguntas para comparar papeles', '¿Qué papel se usó en cada muestra del grabado?',
+                                   '¿Se aplicó la misma cantidad de tinta para comparar la nitidez de los bordes?'].freeze,
+        'checklist'            => ['Lista de pruebas de papel', 'Marca las hojas con un lápiz.',
+                                   'Imprime la misma figura en cada hoja. Compara el borde de la tinta y anota la nitidez del trazo.'].freeze,
+        'draft'                => ['Borrador para el taller', 'Hoy probaremos dos papeles distintos.',
+                                   'Usaremos la misma figura y cantidad de tinta. Al final elegiremos el trazo más nítido para la edición.'].freeze
       }.freeze
     }.freeze
 
@@ -54,6 +56,8 @@ module GaiaInitiativeSmoke
     end
 
     def reply(stage:, input:, **)
+      raise 'A rating or identity reached the model' if Legion::JSON.dump(input).match?(/"(?:helpful|unhelpful|owner-rating|north|south|fixture-[12])"|human:/)
+
       return interpret(input: input) if stage == 'interpret'
 
       topic = input.fetch(:need).fetch(:topic)
@@ -158,8 +162,12 @@ module GaiaInitiativeSmoke
       raise 'Verified excerpt missing from owner report' unless ready.dig(:artifact, :body).include?(line)
 
       response = ask(text: QUESTIONS.fetch(topic), id: "recall-#{topic}")
-      output = Legion::JSON.load(response.body).fetch(:output).flat_map { |message| Array(message[:content]) }.filter_map { |part| part[:text] }.join
+      messages = Legion::JSON.load(response.body).fetch(:output).select { |item| item[:role] == 'assistant' }
+      output = messages.flat_map { |message| Array(message[:content]) }.filter_map { |part| part[:text] if part[:type] == 'output_text' }.join
       raise 'Verified excerpt missing from the signed response' unless output.scan(line).one? && !@system.include?(line)
+
+      alternatives = ::GaiaInitiativeSmoke::Model::EXAMPLES.values.flat_map(&:values).map { |row| row[1] } - [line]
+      raise 'Another approach appeared in the reply' if alternatives.any? { |excerpt| output.include?(excerpt) }
 
       ready
     end
@@ -168,21 +176,22 @@ module GaiaInitiativeSmoke
       raise 'A new relationship inherited a profile' unless @rack.get('/api/gaia/mind', headers(token: @human)).status == 409
 
       goal = pursue(topic: 'cerámica', text: FIRST)
-      raise 'Unequal cold start' unless goal[:approach] == 'checklist'
+      raise 'Unequal cold start' unless goal[:approach] == 'diagnostic_questions'
 
       body = Legion::JSON.dump({ outcome: vote, evidence_id: 'owner-rating' })
       response = @rack.post("/api/gaia/goals/#{goal[:id]}/feedback", headers(token: @human).merge('CONTENT_TYPE' => 'application/json', input: body))
       raise 'Owner feedback was not accepted' unless response.status == 200 && Legion::JSON.load(response.body).dig(:data, :recorded)
 
-      "verified checklist rated #{vote}"
+      "verified diagnostic questions rated #{vote}"
     end
 
     def transfer(vote:, **)
-      expected = vote == 'helpful' ? %w[completed checklist] : %w[abandoned draft]
-      raise 'Prior owner rating did not survive restart' unless current_goal(topic: 'cerámica')[:status] == expected.first
+      expected = vote == 'helpful' ? %w[completed diagnostic_questions] : %w[abandoned checklist]
+      prior = current_goal(topic: 'cerámica')
+      raise 'Prior owner rating did not survive restart' unless prior.values_at(:status, :outcome) == [expected.first, vote]
 
       goal = pursue(topic: 'grabado', text: SECOND)
-      raise 'New decision did not follow the matched history' unless goal[:approach] == expected.last
+      raise 'New decision did not follow the matched history' unless goal[:approach] == expected.last && goal[:constraint_count].zero?
 
       "same new request after restart, #{vote} history selected #{goal[:approach]}"
     end

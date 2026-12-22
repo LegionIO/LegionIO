@@ -5,7 +5,7 @@
 class ReleaseReview < ColdstartReview
   include Legion::Logging::Helper
 
-  PHASES = %w[schema intent measure apply withdrawn].freeze
+  PHASES = %w[schema intent measure apply withdrawn observed].freeze
   TASK = 'release_review'
   IDLE_TIMING = { active_timeout: 0.000001, sentinel_to_dream_threshold: 0.000001, dream_idle_threshold: 0.000001 }.freeze
   FOCI = %w[rollback upgrade rollback].freeze
@@ -24,13 +24,21 @@ class ReleaseReview < ColdstartReview
   class Provider < ColdstartReview::Provider
     include Legion::Logging::Helper
 
-    attr_accessor :on_narration
+    attr_accessor :on_narration, :echo_checks
 
     private
 
     def answer(messages:)
       on_narration&.call if messages.last.text.include?('"current"')
-      super
+      return super unless echo_checks && messages.last.text == ClientRestart::QUESTION
+
+      # Echo only the public check and method phrases already present in the
+      # provider request. No owner, history, fixture or verdict is available.
+      phrases = Legion::Gaia::Mind::Preparation::STEPS.values + Legion::Gaia::Mind::Preparation::METHODS.values
+      allowed = Regexp.union(phrases)
+      directives = messages.select { |message| message.role == :system }.flat_map { |message| message.text.lines.grep(/\APrioritize /) }
+      projected = directives.flat_map { |line| line.scan(allowed) }
+      [super, *projected].join("\n")
     end
 
     def interpretation(messages:)
@@ -67,10 +75,11 @@ class ReleaseReview < ColdstartReview
     when 'measure' then measure
     when 'apply' then apply
     when 'withdrawn' then withdrawn
+    when 'observed' then observed
     end
   end
 
-  def establish
+  def grant_cases
     Dir.mkdir('.cases', 0o700)
     guide = File.absolute_path('.cases/review.md')
     File.write(guide, "Local release_review reference. Check rollback with the previous reader and upgrade with the new one. #{CANARY}.")
@@ -86,6 +95,10 @@ class ReleaseReview < ColdstartReview
     raise 'Missing operator grant' unless permissions.size == 5 && permissions.all?
 
     configure(sources: permissions)
+  end
+
+  def establish
+    grant_cases
     PEOPLE.zip(FOCI).each do |person, focus|
       raise 'An instance borrowed a shared identity' if profile(person: person)[:available]
 
@@ -190,7 +203,7 @@ class ReleaseReview < ColdstartReview
     end
   end
 
-  def idle_work(rounds:)
+  def idle_work(rounds:, expected_reviews: PEOPLE.size)
     Legion::Settings[:extensions][:tick].merge!(IDLE_TIMING)
     queue = Legion::Transport::Connection.channel.queue_declare_without_recording_topology('release-check-observer')
     queue.bind('task', routing_key: Legion::Transport::Task::Protocol::ROUTES.fetch(:check_subtask))
@@ -237,15 +250,15 @@ class ReleaseReview < ColdstartReview
       File.write('previous-operation', Legion::JSON.dump(args)) if result[:status] == 'checked'
       result[:status] == 'checked' && result[:check] == { status: 'checked' }
     end
-    raise 'Missing or duplicate Language jobs' unless reviews == (rounds == 1 ? 0 : PEOPLE.size)
+    raise 'Missing or duplicate Language jobs' unless reviews == expected_reviews
 
     checks
   ensure
     consumer&.cancel
   end
 
-  def verify_methods
-    PEOPLE.zip(FOCI, [@expected, @expected, nil]).map do |person, focus, method|
+  def verify_methods(people: PEOPLE)
+    people.zip(FOCI, [@expected, @expected, nil]).map do |person, focus, method|
       choice = decision(person: person)
       raise 'Evidence crossed an owner or method' unless choice[:method] == method && choice[:focus] == focus
 
@@ -260,26 +273,105 @@ class ReleaseReview < ColdstartReview
                  end
       raise 'Compared unlike samples' unless scores == expected
 
-      method
+      choice[:method]
     end
   end
 
+  # These goals came from repeated failures and observed choices, without
+  # the explicit instructions in the separate operator-approval scenario.
+  def observed
+    people = ClientRestart::PEOPLE
+    raise 'Unexpected human input on restart' unless Legion::Gaia.sensory_buffer.empty?
+    raise 'The observed histories did not reload' unless teaching_receipts.size == 10
+
+    grant_cases
+    people.each do |person|
+      raise 'A grant selected a method' unless decision(person: person).fetch(:method_evidence_ids).empty?
+    end
+    checks = idle_work(rounds: 5, expected_reviews: people.size)
+    raise 'Expected one comparison per observed goal' unless checks == people.size
+
+    methods = verify_methods(people: people)
+    people.zip(FOCI, methods).each { |person, focus, method| inspect_goal(person: person, focus: focus, method: method) }
+    @server.provider.echo_checks = true
+    choices = people.zip(FOCI, methods).map do |person, focus, method|
+      answers = ROUTES.keys.product([false, true]).map do |route, stream|
+        # A new conversation prevents a prior assistant echo from supplying
+        # either phrase. Only the stored relationship can guide the reply.
+        probe(person: person, focus: focus, method: method, route: route, stream: stream, conversation_id: "fresh-#{route}-#{stream}")
+        visible_choice
+      end
+      raise 'Client replies disagreed with the measured decision' unless answers.uniq == [[focus, method]]
+
+      answers.first
+    end
+    submit(person: PEOPLE.last, id: 'unfamiliar')
+    raise 'An unfamiliar reviewer inherited a check' unless visible_choice == [nil, nil]
+    raise 'Unfamiliar client was not recorded' unless Legion::Gaia.heartbeat.dig(:individuality, :recorded)
+
+    approvals = Legion::Settings[:extensions][:knowledge][:approved_sources]
+    configure(sources: approvals.reject { |row| row[:purpose] == 'release_check' })
+    people.zip(FOCI).each do |person, focus|
+      assert_withdrawal(person: person)
+      raise 'Revocation did not preserve the human choice' unless visible_choice == [focus, nil]
+    end
+
+    { checks: checks, choices: choices }
+  end
+
+  def inspect_goal(person:, focus:, method:)
+    identity = @server.owner(person: person) do |report|
+      goal = report.fetch(:selected_goal)
+      raise 'Idle review changed the human history' unless report[:observations] == 6
+      raise 'Lost the inferred goal' unless goal.values_at(:kind, :origin, :explicit, :focus) == ['prevention', 'self', false, focus]
+      raise 'Missing independent observations' unless goal.fetch(:evidence_count) >= 2
+
+      choice = report.fetch(:decision)
+      raise 'The owner cannot inspect the choice' unless choice.values_at(:focus, :method, :reason) == [focus, method, 'prevention']
+      raise 'Missing reasons for focus and method' unless choice.fetch(:reasons).count { |reason| !reason.to_s.strip.empty? } == 2
+      raise 'The owner cannot inspect the review' unless report.dig(:activity, :dream, :last_outcome) == 'proposed'
+
+      prepared = report.fetch(:preparations)
+      expected = [goal.fetch(:id), focus, method]
+      raise 'Preparation disconnected from the goal' unless prepared.one? && prepared.first.values_at(:goal_id, :focus, :method) == expected
+    end
+    raise 'Wrong owner of the inspected decision' unless identity == @owners.fetch(person)
+  end
+
+  def visible_choice
+    lines = @answer.lines(chomp: true)
+    [Legion::Gaia::Mind::Preparation::STEPS, Legion::Gaia::Mind::Preparation::METHODS].map do |phrases|
+      labels = lines.filter_map { |line| phrases.key(line) }
+      raise 'Ambiguous or repeated guidance on the wire' if labels.size > 1
+
+      labels.first
+    end
+  end
+
+  def probe(person:, focus:, method:, **request)
+    id = "probe-#{request.fetch(:route)}-#{request.fetch(:stream)}"
+    delivered(person: person, id: id, **request) do |receipt|
+      priorities = receipt.fetch(:selected).fetch(:adjustments).select { |item| item[:field] == 'partner_priority' }
+      raise 'Check missing from the delivery receipt' unless priorities.one? && priorities.first.values_at(:task, :focus) == [TASK, focus]
+    end
+    raise 'The external question changed' unless @server.provider.requests.last.fetch(:messages).last == [:user, QUESTION]
+
+    choices = FOCI.uniq.select { |name| @system.include?(Legion::Gaia::Mind::Preparation::STEPS.fetch(name)) }
+    raise 'The provider missed the owner focus' unless choices == [focus]
+
+    selected = METHODS.zip(method_markers).filter_map { |name, marker| name if @system.include?(marker) }
+    raise 'The provider missed the measured method' unless selected == Array(method)
+  end
+
   def apply
-    raise 'Repeated a completed dream after restart' unless idle_work(rounds: 1).zero? && @server.provider.requests.empty?
+    raise 'Repeated a completed dream after restart' unless idle_work(rounds: 1, expected_reviews: 0).zero? && @server.provider.requests.empty?
 
     inspect_activity
     replay_prior_operation
     methods = verify_methods
     PEOPLE.zip(FOCI, methods).each do |person, focus, method|
       ROUTES.keys.product([false, true]).each do |route, stream|
-        delivered(person: person, id: "probe-#{route}-#{stream}", route: route, stream: stream)
-        raise 'The external question changed' unless @server.provider.requests.last.fetch(:messages).last == [:user, QUESTION]
-
-        choices = FOCI.uniq.select { |name| @system.include?(Legion::Gaia::Mind::Preparation::STEPS.fetch(name)) }
-        raise 'The provider missed the owner focus' unless choices == [focus]
-
-        selected = METHODS.zip(method_markers).filter_map { |name, marker| name if @system.include?(marker) }
-        raise 'The provider missed the measured method' unless selected == Array(method)
+        probe(person: person, focus: focus, method: method, route: route, stream: stream)
       end
     end
     File.write('.cases/replacement', File.read('.cases/case-0.json'))

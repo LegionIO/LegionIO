@@ -336,7 +336,7 @@ module GaiaConversationSmoke
         raise 'Learning unavailable' unless Legion::Gaia.status[:learning_ready] && Legion::Readiness.status[:gaia]
 
         timer_client
-        watch_executive { |jobs| watch_pursuit(jobs: jobs) }
+        watch_executive(include_failures: true) { |jobs| watch_pursuit(jobs: jobs) }
       ensure
         @model&.resume&.push(true)
         service.shutdown
@@ -363,6 +363,7 @@ module GaiaConversationSmoke
       Legion::Settings[:rbac][:roles][:smoke] = { permissions: permissions }
       Legion::Settings[:rbac][:static_assignments] = [{ principal_id: 'fixture-1', principal_type: 'human', role: 'smoke' }]
       grant_model_access
+      configure_timer_worker
     end
 
     def timer_client(**)
@@ -424,7 +425,13 @@ module GaiaConversationSmoke
     def wait_for_work(jobs:, **)
       WORK.each_with_index do |stage, index|
         remaining = @deadline - monotonic
-        raise "Executive did not finish #{stage}" unless remaining.positive? && jobs.pop(timeout: remaining)
+        job = jobs.pop(timeout: remaining) if remaining.positive?
+        raise "Executive did not finish #{stage}" unless remaining.positive? && job
+
+        # The first verifier rejects a draft. Only its corrected replacement
+        # can earn a successful verification.
+        expected = index == WORK.index('verify') ? 'task.failed' : 'task.completed'
+        raise "Unexpected Executive outcome for #{stage}" unless job[:status] == expected
 
         stages = @model.calls.map(&:first) - ['interpret']
         raise 'Out of sequence Executive step' unless stages[index] == stage

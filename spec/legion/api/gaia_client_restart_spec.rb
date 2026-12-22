@@ -21,6 +21,7 @@ RSpec.describe GaiaClientRestart do
       expect(agent.fetch(:measure)).to include(journals: 3, checks: 2)
       expect(agent.fetch(:apply)).to include(methods: [method, method, nil])
       expect(agent.fetch(:withdrawn)).to include(eligible: 0)
+      expect(agent.fetch(:observed)).to include(checks: 2, choices: [['rollback', method], ['upgrade', method]])
     end
   end
 end

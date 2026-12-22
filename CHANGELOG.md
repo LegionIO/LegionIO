@@ -16,7 +16,10 @@
 - Use the authenticated request identity for Knowledge reads, ingestion, maintenance and monitor operations. Require the process owner for local files, including the monitor aliases.
 - Send `legionio dream` and the chat command `/dream` through the owner’s scheduled GAIA review. Distinguish a queued request from a completed review and report unavailable work. Validate the configured wait limit and polling interval before a request. Keep the built-in chat tool on the same local owner client and return only review metadata for `journal`.
 - Report live Mesh capabilities and peer counts without reusing a stale discovery response.
-- Verify Coldstart, delivery, corrections and release checks across 21 fresh Ruby processes with a fixture provider.
+- Verify Coldstart, delivery, corrections and release checks across 25 fresh Ruby processes. Repeat the same histories while changing source freshness and check the assistant’s HTTP replies.
+- Count each person’s input once in the explicit partner replay and bind delivery to the original context. Leave unseen questions and notices uncredited.
+- Exercise worker denial and one explicitly permitted timer job under enforced access control. Count the planned verification rejection separately from a successful revision.
+- Verify that ratings of an initial diagnostic review change the next signed reply for each person on two installations.
 - Run only nested tool calls the daemon marks as pending client work. Validate the full batch before execution and preserve the original IDs on replay. Require Legion LLM 0.16.68 and GAIA 0.13.4.
 
 ## [1.9.62] - 2026-12-22
