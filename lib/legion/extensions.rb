@@ -326,7 +326,11 @@ module Legion
           @pending_actors << actor
         end
 
-        autobuild_submodules(extension, has_logger)
+        # Keep actual built components with their package. Discovery evaluates
+        # visibility afresh, including any explicit overrides added on reload.
+        components = [extension]
+        autobuild_submodules(extension, has_logger) { |child| components << child }
+        entry[:tool_components] = components.freeze
         extension.log.info "Loaded v#{extension::VERSION}"
         Legion::Events.emit('extension.loaded', name: ext_name, version: entry[:gem_name])
 
@@ -525,7 +529,7 @@ module Legion
 
       private
 
-      def autobuild_submodules(extension, has_logger)
+      def autobuild_submodules(extension, has_logger, &)
         return unless extension.is_a?(Module)
 
         find_extensions unless @packaged_extension_paths
@@ -543,7 +547,7 @@ module Legion
           inject_core_into_subextension!(extension, submod, const_name)
           next unless submod.respond_to?(:autobuild)
 
-          autobuild_one_submodule(extension, submod, const_name, has_logger)
+          autobuild_one_submodule(extension, submod, const_name, has_logger, &)
         rescue NoMethodError, ArgumentError, TypeError
           raise
         rescue StandardError => e
@@ -586,6 +590,7 @@ module Legion
         end
         true
       end
+      public :enabled_path?
 
       def required_services_ready?(extension:, ext_name:, **)
         if extension.data_required? && Legion::Settings[:data]&.[](:connected) != true
@@ -622,7 +627,7 @@ module Legion
         true
       end
 
-      def autobuild_one_submodule(extension, submod, const_name, has_logger)
+      def autobuild_one_submodule(extension, submod, const_name, has_logger, &built)
         if submod.is_a?(Legion::Extensions::Core)
           return unless enabled_path?(settings_path: submod.settings_path)
           return unless required_services_ready?(extension: submod, ext_name: submod.name)
@@ -631,7 +636,8 @@ module Legion
         submod.autobuild
         collect_submodule_actors(submod, has_logger)
         register_submodule_capabilities(extension, submod, const_name)
-        autobuild_submodules(submod, has_logger)
+        built&.call(submod) if submod.is_a?(Legion::Extensions::Core)
+        autobuild_submodules(submod, has_logger, &built)
       end
 
       def collect_submodule_actors(submod, has_logger)
@@ -906,6 +912,22 @@ module Legion
         rescue StandardError => e
           Legion::Logging.warn("[Extensions] loaded_extension_modules: #{e.message}")
           nil
+        end
+      end
+
+      # A private package may deliberately offer one bundled component or
+      # runner. This supplements tool discovery only, never actor or API scans.
+      def bundled_tool_modules(**)
+        Array(@extensions).each_with_object({}) do |entry, modules|
+          components = entry[:tool_components]
+          next unless components && !components.first.mcp_tools? && extension_handle(entry[:gem_name])&.dispatchable?
+
+          components.each do |component|
+            opted_in = component.method(:mcp_tools?).owner != Legion::Extensions::Core && component.mcp_tools?
+            next unless opted_in || component.runner_modules.any? { |runner| runner.respond_to?(:mcp_tools?) && runner.mcp_tools? }
+
+            modules[component] = entry[:gem_name]
+          end
         end
       end
 

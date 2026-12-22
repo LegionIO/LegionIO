@@ -123,19 +123,26 @@ module Legion
       end
 
       def remote_invocable?
-        return true if segments.length < 2
-
-        # Separate gems can share a namespace. Only inherit within the same LEX.
-        parent = Object.const_get(name.rpartition('::').first, false)
-        return true unless parent.is_a?(Legion::Extensions::Core)
-        return true unless extension_path && File.dirname(extension_path) == parent.extension_path
-
-        parent.remote_invocable?
+        parent = bundled_parent
+        parent ? parent.remote_invocable? : true
       end
 
       def mcp_tools?
-        true
+        parent = bundled_parent
+        parent ? parent.mcp_tools? : true
       end
+
+      # Only a bundled component inherits defaults. Independently packaged
+      # extensions may share the namespace, and each can declare its own policy.
+      def bundled_parent
+        return if segments.length < 2
+
+        parent = Object.const_get(name.rpartition('::').first, false)
+        return unless parent.is_a?(Legion::Extensions::Core)
+
+        parent if extension_path && File.dirname(extension_path) == parent.extension_path
+      end
+      private :bundled_parent
 
       def mcp_tools_deferred?
         true

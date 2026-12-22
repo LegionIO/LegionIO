@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/settings/extensions'
+
 module Legion
   module Tools
     module Registry
@@ -66,8 +68,15 @@ module Legion
           all_tools.select { |t| t.respond_to?(:tags) && t.tags.include?(tag) }
         end
 
+        # Retire discovery-owned entries before a new scan. An allowed
+        # replacement can then claim the same public name as a retired owner.
+        def clear_discovered(**)
+          @mutex.synchronize { remove_discovered }
+        end
+
         def clear
           @mutex.synchronize do
+            remove_discovered
             @always.clear
             @deferred.clear
           end
@@ -77,6 +86,7 @@ module Legion
           normalized = normalize_extension(ext_name)
           @mutex.synchronize do
             before = @always.size + @deferred.size
+            remove_discovered(extension: normalized)
             @always.reject! { |t| t.respond_to?(:extension) && normalize_extension(t.extension) == normalized }
             @deferred.reject! { |t| t.respond_to?(:extension) && normalize_extension(t.extension) == normalized }
             before - (@always.size + @deferred.size)
@@ -84,6 +94,32 @@ module Legion
         end
 
         private
+
+        def remove_discovered(extension: nil, **)
+          retired = {}
+          Legion::Settings::Extensions.tools.each do |entry|
+            next unless entry[:source] == :tools_discovery
+            next if extension && normalize_extension(entry[:extension]) != extension
+
+            Legion::Settings::Extensions.unregister_tool(entry[:name])
+            retired[entry[:tool_class]] = entry
+          end
+          return if retired.empty?
+
+          @always.reject! { |tool| retired.key?(tool) }
+          @deferred.reject! { |tool| retired.key?(tool) }
+
+          # The standalone tool registry has no runtime extension handles.
+          return unless defined?(Legion::Extensions) && Legion::Extensions.respond_to?(:extension_handle)
+
+          retired.values.group_by { |entry| entry[:extension] }.each do |owner, entries|
+            handle = Legion::Extensions.extension_handle(owner)
+            next unless handle
+
+            names = entries.map { |entry| entry[:name] }
+            Legion::Extensions.update_extension_handle(owner, tools: handle.tools - names)
+          end
+        end
 
         def normalize_extension(ext_name)
           ext_name.to_s.delete_prefix('lex-').tr('-', '_')

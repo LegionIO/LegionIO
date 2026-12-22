@@ -525,7 +525,7 @@ RSpec.describe Legion::Service do
         define_singleton_method(:[]) { |key| settings[key] }
         define_singleton_method(:[]=) { |key, value| settings[key] = value }
       end
-      stub_const('Legion::Settings', settings_mod)
+      stub_const('Legion::Settings', settings_mod, transfer_nested_constants: [:Extensions])
 
       metrics_mod = Module.new { def self.reset! = nil }
       stub_const('Legion::Metrics', metrics_mod)

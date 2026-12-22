@@ -25,8 +25,9 @@ module Legion
           exts = loaded_extensions
           log&.info("[Tools::Discovery] scanning #{exts.size} extensions")
 
-          exts.each do |ext|
-            discover_runners(ext)
+          Registry.clear_discovered
+          exts.each do |ext, owner|
+            discover_runners(ext, owner: owner)
           rescue StandardError => e
             handle_exception(e, level: :warn, handled: true, operation: :discovery_process_extension)
           end
@@ -41,7 +42,8 @@ module Legion
 
         def loaded_extensions
           if Legion::Extensions.respond_to?(:loaded_extension_modules)
-            Legion::Extensions.loaded_extension_modules || []
+            modules = Array(Legion::Extensions.loaded_extension_modules).to_h { |ext| [ext, nil] }
+            modules.merge(Legion::Extensions.bundled_tool_modules)
           else
             Legion::Extensions.constants(false).filter_map do |const_name|
               mod = Legion::Extensions.const_get(const_name, false)
@@ -55,8 +57,11 @@ module Legion
           end
         end
 
-        def discover_runners(ext)
+        def discover_runners(ext, owner: nil)
           return unless ext.respond_to?(:runner_modules)
+
+          path = ext.settings_path if ext.respond_to?(:settings_path)
+          return if path && Legion::Extensions.respond_to?(:enabled_path?) && !Legion::Extensions.enabled_path?(settings_path: path)
 
           ext.runner_modules.each do |runner_mod|
             next unless runner_mod.respond_to?(:settings) && runner_mod.settings.is_a?(Hash)
@@ -68,7 +73,7 @@ module Legion
 
             is_deferred = resolve_deferred(ext, runner_mod)
             functions.each do |func_name, meta|
-              register_function(ext, runner_mod, func_name, meta, is_deferred)
+              register_function(ext, runner_mod, func_name, meta, deferred: is_deferred, owner: owner)
             end
           end
         end
@@ -110,7 +115,7 @@ module Legion
           schema
         end
 
-        def register_function(ext, runner_mod, func_name, meta, is_deferred)
+        def register_function(ext, runner_mod, func_name, meta, **options)
           defn = runner_mod.respond_to?(:definition_for) ? runner_mod.definition_for(func_name) : nil
 
           ext_default = ext.respond_to?(:mcp_tools?) ? ext.mcp_tools? : true
@@ -121,12 +126,13 @@ module Legion
 
           tool_class = build_tool_class(
             ext: ext, runner_mod: runner_mod, func_name: func_name,
-            meta: meta, defn: defn, deferred: is_deferred
+            meta: meta, defn: defn, deferred: options[:deferred]
           )
+          return if Legion::Settings::Extensions.find_tool(tool_class.tool_name)
           return unless Legion::Tools::Registry.register(tool_class)
 
-          register_in_settings_extensions(tool_class, ext, runner_mod, is_deferred)
-          record_tool_owner(ext, tool_class)
+          register_in_settings_extensions(tool_class, ext, runner_mod, **options)
+          record_tool_owner(ext, tool_class, owner: options[:owner])
         end
 
         def resolve_mcp_tools_enabled(ext, runner_mod)
@@ -217,7 +223,7 @@ module Legion
           end
         end
 
-        def register_in_settings_extensions(tool_class, ext, runner_mod, is_deferred)
+        def register_in_settings_extensions(tool_class, ext, runner_mod, **options)
           return unless defined?(Legion::Settings::Extensions) &&
                         Legion::Settings::Extensions.respond_to?(:register_tool)
 
@@ -227,10 +233,10 @@ module Legion
                                                        input_schema:  tool_class.respond_to?(:input_schema) ? tool_class.input_schema : {},
                                                        tool_class:    tool_class,
                                                        dispatch_type: :class_call,
-                                                       extension:     "lex-#{ext_name}",
+                                                       extension:     options[:owner] || "lex-#{ext_name}",
                                                        runner:        derive_runner_snake(runner_mod),
                                                        source:        :tools_discovery,
-                                                       deferred:      is_deferred,
+                                                       deferred:      options[:deferred],
                                                        trigger_words: tool_class.respond_to?(:trigger_words) ? tool_class.trigger_words : [],
                                                        sticky:        tool_class.respond_to?(:sticky?) ? tool_class.sticky? : true,
                                                        mcp_tier:      tool_class.respond_to?(:mcp_tier) ? tool_class.mcp_tier : nil
@@ -239,11 +245,11 @@ module Legion
           handle_exception(e, level: :warn, handled: true, operation: :register_in_settings_extensions)
         end
 
-        def record_tool_owner(ext, tool_class)
+        def record_tool_owner(ext, tool_class, owner: nil)
           return unless defined?(Legion::Extensions) && Legion::Extensions.respond_to?(:record_extension_resource)
 
           ext_name = derive_extension_name(ext)
-          Legion::Extensions.record_extension_resource("lex-#{ext_name.tr('_', '-')}", :tools, tool_class.tool_name)
+          Legion::Extensions.record_extension_resource(owner || "lex-#{ext_name.tr('_', '-')}", :tools, tool_class.tool_name)
         rescue StandardError => e
           handle_exception(e, level: :warn, handled: true, operation: :record_tool_owner)
         end

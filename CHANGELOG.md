@@ -1,5 +1,10 @@
 # Legion Changelog
 
+## [1.9.64] - 2026-12-22
+
+### Fixed
+- Honor a parent extension’s MCP policy for bundled components. Keep separately packaged extensions and deliberate public tools independent. Remove obsolete discovery entries from the host and settings catalogues on reload.
+
 ## [1.9.63] - 2026-12-22
 
 ### Added
