@@ -29,7 +29,7 @@ module Legion
         Only the local command reads the selected file. No path or content travels over HTTP.
       DESC
       option :dry_run, type: :boolean, default: false, desc: 'Preview without saving or contacting the daemon'
-      option :pattern, type: :string, default: '**/{CLAUDE,MEMORY}.md', desc: 'Glob for an explicit directory preview'
+      option :pattern, type: :string, desc: 'Glob for an explicit directory preview'
       option :approve, type: :boolean, default: false, desc: 'Approve one exact file revision'
       option :revoke, type: :boolean, default: false, desc: 'Remove a local approval for this path, even if the file was deleted'
       option :purpose, type: :string, enum: %w[reference release_check], default: 'reference', desc: 'Permitted use of the document'
@@ -113,7 +113,9 @@ module Legion
           if File.file?(path)
             render_file_result(formatter, reader.preview_ingest(file_path: path))
           elsif File.directory?(path)
-            result = reader.ingest_directory(dir_path: path, pattern: options[:pattern] || '**/{CLAUDE,MEMORY}.md', store_traces: false)
+            selection = { dir_path: path, store_traces: false }
+            selection[:pattern] = options[:pattern] if options[:pattern]
+            result = reader.ingest_directory(**selection)
             render_directory_result(formatter, result)
           else
             raise Legion::CLI::Error, 'Path not found'

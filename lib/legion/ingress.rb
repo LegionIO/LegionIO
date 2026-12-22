@@ -179,11 +179,13 @@ module Legion
       def local_only?(runner_class:, function:, **)
         target = Object
         policy = nil
-        runner_class.to_s.split('::').each do |name|
-          break unless target.is_a?(Module) && name.match?(/\A[A-Z]\w*\z/) && target.const_defined?(name, false)
-          break if target.autoload?(name, false)
+        runner_class.to_s.split('::').each do |part|
+          break unless target.is_a?(Module)
 
-          target = target.const_get(name, false)
+          constant = target.constants(false).find { |declared| declared.to_s == part }
+          break if !constant || target.autoload?(constant, false)
+
+          target = target.const_get(constant, false)
           policy = target if target.respond_to?(:remote_invocable?)
         end
         return true if policy && policy.remote_invocable? == false

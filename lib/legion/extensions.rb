@@ -589,33 +589,33 @@ module Legion
 
       def required_services_ready?(extension:, ext_name:, **)
         if extension.data_required? && Legion::Settings[:data]&.[](:connected) != true
-          Legion::Logging.warn "#{ext_name} requires Legion::Data but isn't enabled, skipping"
+          log.warn "#{ext_name} requires Legion::Data but isn't enabled, skipping"
           return false
         end
 
         if extension.cache_required? && Legion::Settings[:cache]&.[](:connected) != true
-          Legion::Logging.warn "#{ext_name} requires Legion::Cache but isn't enabled, skipping"
+          log.warn "#{ext_name} requires Legion::Cache but isn't enabled, skipping"
           return false
         end
 
         if extension.crypt_required? && Legion::Settings[:crypt]&.[](:cs).nil?
-          Legion::Logging.warn "#{ext_name} requires Legion::Crypt but isn't ready, skipping"
+          log.warn "#{ext_name} requires Legion::Crypt but isn't ready, skipping"
           return false
         end
 
         if extension.vault_required? && Legion::Settings[:crypt]&.[](:vault)&.[](:connected) != true
-          Legion::Logging.warn "#{ext_name} requires Legion::Crypt::Vault but isn't enabled, skipping"
+          log.warn "#{ext_name} requires Legion::Crypt::Vault but isn't enabled, skipping"
           return false
         end
 
         if extension.llm_required? && Legion::Settings[:llm]&.[](:connected) != true
-          Legion::Logging.warn "#{ext_name} requires Legion::LLM but isn't enabled, skipping"
+          log.warn "#{ext_name} requires Legion::LLM but isn't enabled, skipping"
           return false
         end
 
         if extension.respond_to?(:skills_required?) && extension.skills_required? &&
            !Object.const_defined?('Legion::LLM::Skills', false)
-          Legion::Logging.warn "#{ext_name} requires Legion::LLM::Skills but isn't loaded, skipping"
+          log.warn "#{ext_name} requires Legion::LLM::Skills but isn't loaded, skipping"
           return false
         end
 
@@ -785,11 +785,24 @@ module Legion
           raise Timeout::Error, 'subscription preparation timed out'
         end
 
+        activate_prepared_subscriptions(prepared: prepared)
+      rescue NotImplementedError, StandardError
+        # No later phase will own this batch if startup fails.
+        prepared&.each do |entry|
+          entry[:instance].cancel if entry[:instance].respond_to?(:cancel)
+        rescue IOError, SystemCallError, Timeout::Error => e
+          handle_exception(e, level: :warn, operation: :cancel_prepared_subscription, extension: entry[:extension])
+        end
+        raise
+      end
+
+      def activate_prepared_subscriptions(prepared:, **)
         # Phase 2: Activate sequentially (one basic.consume at a time)
         prepared.each do |entry|
           raise entry[:error] if entry[:error]
 
           next unless entry[:instance]
+
           unless subscription_admitted?(actor: entry[:actor_hash], instance: entry[:instance])
             entry[:instance] = nil
             next
@@ -805,14 +818,6 @@ module Legion
           entry[:instance] = nil
         end
         @running_instances.concat(prepared.filter_map { |entry| entry[:instance] })
-      rescue NotImplementedError, StandardError
-        # No later phase will own this batch if startup fails.
-        prepared&.each do |entry|
-          entry[:instance].cancel if entry[:instance].respond_to?(:cancel)
-        rescue IOError, SystemCallError, Timeout::Error => e
-          handle_exception(e, level: :warn, operation: :cancel_prepared_subscription, extension: entry[:extension])
-        end
-        raise
       end
 
       def resolve_subscription_worker_count(actor_hash)

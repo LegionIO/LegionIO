@@ -99,6 +99,9 @@ RSpec.describe Legion::CLI::Coldstart do
       expect(output).to include('Directory preview', 'CLAUDE.md')
       expect(output).to match(/Files Found\s+: 1/)
       expect(output).not_to include('ignored.md')
+      custom = invoke('ingest', @directory, '--pattern', 'ignored.md')
+      expect(custom).to include('ignored.md')
+      expect(custom).not_to include('CLAUDE.md')
     end
 
     it 'fails on absent files and unusable input' do

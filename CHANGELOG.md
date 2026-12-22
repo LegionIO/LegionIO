@@ -8,7 +8,7 @@
 
 ### Fixed
 - Check the parent, child and required services before admitting actors. Recheck subscribers at activation. Keep explicit worker counts and register local subscribers once per load.
-- Honor local-only function and module declarations before generic task dispatch or telemetry.
+- Honor local-only function and module declarations before generic task dispatch or telemetry. Look up policy using the constants the host already loaded.
 - Keep file previews local and require an explicit path. The Coldstart API now returns the current owner binding only. It no longer reads caller-selected files or writes shared traces.
 - During shutdown and reload, drain active writers, flush technical error counters and save the bound Memory checkpoint. Keep storage open for retry after a failed write.
 - Send eligible task completions to Learning once and suppress private work before dispatch. Refresh the observer on reload.
