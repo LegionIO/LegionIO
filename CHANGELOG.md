@@ -20,7 +20,7 @@
 - Count each person’s input once in the explicit partner replay and bind delivery to the original context. Leave unseen questions and notices uncredited.
 - Exercise worker denial and one explicitly permitted timer job under enforced access control. Count the planned verification rejection separately from a successful revision.
 - Verify that ratings of an initial diagnostic review change the next signed reply for each person on two installations.
-- Run only nested tool calls the daemon marks as pending client work. Validate the full batch before execution and preserve the original IDs on replay. Require Legion LLM 0.16.68 and GAIA 0.13.4.
+- Run only nested tool calls the daemon marks as pending client work. Validate the full batch before execution and preserve the original IDs on replay. Require Legion LLM 0.16.83 and GAIA 0.13.4.
 
 ## [1.9.62] - 2026-12-22
 

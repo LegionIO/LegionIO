@@ -160,7 +160,7 @@ now preview locally. Omitting the path never searches the current directory.
 ```shell
 legionio coldstart preview ./guide.md
 legionio coldstart ingest ./guide.md --approve
-legionio gaia status --json
+legionio ai gaia status --json
 legionio coldstart ingest ./guide.md --revoke
 ```
 
@@ -186,7 +186,7 @@ or replaced file. Revocation takes effect on the next decision, even if the
 document has already been removed. It applies only to the current person,
 project, path, purpose and approved revision. Approved references can inform a first
 conversation without counting as human observations. Installation progress
-is available under `coldstart` in `legionio gaia status --json`.
+is available under `coldstart` in `legionio ai gaia status --json`.
 `legionio coldstart status` reports the standalone command process.
 
 ### Test a GAIA partnership
@@ -196,6 +196,20 @@ to exercise the mounted proxy routes. The [client restart spec](spec/legion/api/
 uses the same isolated Unix socket, fixture provider and temporary SQLite
 storage. It checks what the provider receives after restart without asking the
 client to ingest a turn or acknowledge a response through a GAIA endpoint.
+
+The JSON result pairs rollback with concise guidance and upgrade with
+detailed guidance under `original`. The `swapped` pair reverses them.
+The `replica` pair repeats them, and `corrected` shows upgrade with
+detailed guidance. In the two `shared` cases, the available evidence
+selects `fixture_replay` or `contract_diff`. The control has no method.
+
+The 25 processes include a repeat with the same agent, owners and histories.
+Check `shared.stale_contract.observed.choices` against
+`shared.stale_sample.observed.choices`. Switching which source is stale
+changes the method in both HTTP replies. Each person’s first check
+keeps the focus learned from their history, either rollback or upgrade.
+The fixture provider echoes guidance present in its request. This verifies
+storage and HTTP delivery without evaluating a live model.
 
 For a credential-free replay, run `bundle exec ruby scripts/gaia_partner_smoke.rb`
 from this checkout with the sibling development bundle installed. The replays
@@ -216,7 +230,9 @@ Use `bundle exec ruby scripts/gaia_partner_smoke.rb --timer` to check actual
 scheduled work. A disposable lite service loads the tick actor and cognitive
 extensions with no API listener or LLM. It must drain two turns, prepare one
 rollback check while idle, continue ticking, and close the temporary store.
-The check observes the Executive task completion and reads the saved preparation.
+The first run checks that an unassigned worker receives neither successful
+task credit nor a preparation. A fresh run grants one action to the synthetic
+worker and verifies exactly one Executive completion and saved preparation.
 It never drives the heartbeat manually.
 
 To exercise multilingual conversations, run
@@ -232,14 +248,18 @@ replay seven synthetic Spanish turns with recorded responses from a local
 MLX model. The replay makes no live model calls.
 
 Use `bundle exec ruby scripts/gaia_conversation_smoke.rb --timer` to exercise
-the same local model with a real tick actor. It pauses and resumes pursuit,
+a scripted model with a real tick actor. It pauses and resumes pursuit,
 checks that a foreground conversation can continue while GAIA plans, and
 expects the actor to stop work once the person accepts the verified result.
 
 Run `bundle exec ruby scripts/gaia_initiative_smoke.rb` to compare two
 agents serving the same two synthetic people. Each person rates the initial
-work differently on each agent. On a new topic after restart, the replay
-checks whether GAIA chooses a different way to help.
+work differently on each agent. All four first encounters select
+`diagnostic_questions`. On a new topic after restart, a helpful rating
+leads to `diagnostic_questions` and an unhelpful rating to `checklist`.
+Reversing the ratings across the two agents reverses those choices for
+each person. The fixture model receives neither the vote nor the person’s
+identity. The replay checks the selected excerpt in the assistant’s HTTP reply.
 
 ### Local GAIA and authenticated deployments
 
@@ -261,13 +281,31 @@ exact routes for the CLI and the replay. Each `*` matches one ID segment.
 | Inspect | `GET /api/gaia/mind`, `GET /api/gaia/concepts`, `GET /api/gaia/concepts/*`, `GET /api/gaia/goals/*` |
 | Give feedback | `POST /api/gaia/concepts/*/feedback`, `POST /api/gaia/goals/*/feedback` |
 | Forget a concept | `DELETE /api/gaia/concepts/*` |
+| Request and inspect a review | `POST /api/gaia/dream`, `GET /api/gaia/mind` |
 
 Chat also requires the `use` action on `llm/pipeline`. For the default
 role resolution mode, verify that the human has that grant in the active
 role assignment store. This is the database when available, otherwise
 `rbac.static_assignments`. A human login alone grants no such permission.
+
+Scheduled work uses a separate `worker` principal with the installation’s
+GAIA agent ID. With RBAC enforcement, assign only the `execute` permissions
+the worker needs. Executive goal advancement uses
+`runners/agentic/executive/runners/goals/advance`. Language dream review
+uses `runners/agentic/language/runners/dream/review`. These permissions also
+apply in lite mode. Human chat can still run without a worker assignment,
+but an unassigned worker cannot perform those jobs.
+
 The timer replay configures a synthetic assignment inside its temporary
 process. It does not change the daemon or its permissions.
+
+The optional `POST /api/channels/slack/webhook` route requires a running
+Slack adapter, `gaia.channels.slack.enabled`, a configured
+`gaia.channels.slack.signing_secret` and a valid Slack signature on the
+original request body. Host authentication and route permissions still
+apply. A Slack signature alone cannot satisfy a separate host login requirement.
+GAIA accepts original text from a human in a one-to-one direct message.
+The webhook acknowledges the event without generating a chat reply.
 
 A local daemon on `127.0.0.1:4567` with API authentication off uses the named
 human running the process for both conversation and GAIA owner commands.
@@ -287,7 +325,7 @@ bundle exec legion gaia feedback "$GOAL_ID" resolved --evidence-id "$FEEDBACK_ID
 
 Only mark a goal resolved after checking the actual result. Read `GOAL_ID`
 from your report. Use a fresh `FEEDBACK_ID` per outcome and reuse it on retries.
-The same commands are available under `legionio ai gaia`.
+The GAIA commands are also available under `legionio ai gaia`.
 
 For a local check, submit a recurring problem in two signed GAIA turns,
 then inspect the selected goal and its evidence. Restart the daemon with the same
@@ -331,21 +369,57 @@ It does not erase separately saved CLI sessions or an external provider's histor
 New CLI transcripts and newly created session directories are owner-only.
 Existing file and directory permissions stay unchanged.
 
+### Request a dream review
+
+Use `legionio dream` or `/dream` in local chat. GAIA checks the current
+person, project, idle time and budget through the same scheduler used for
+automatic reviews. A request can be `queued`, `not_due` or `unavailable`.
+Check `legion gaia mind` for the latest review outcome.
+
+In an interactive local terminal, the chat tool `legion.trigger_dream`
+uses the same owner client and chat permissions. Its `trigger` action
+requests a review. Its `journal` action returns status and timing only.
+Unbound, headless and remote sessions cannot use this tool.
+
+On a listener requiring human authentication, use
+`legionio dream --identity-token-file "$TOKEN_FILE"`. Add `--tls` off
+loopback. Use `--json` for a receipt or `--wait` to watch the owner report
+after queueing. The default wait is 300 seconds, polling once a second.
+Configure the client’s `gaia.channels.cli.review_wait_timeout` and
+`gaia.channels.cli.review_poll_interval` in seconds. Both must be
+positive and finite, with the interval no longer than the wait. A queued
+or narrating attempt is still in progress. A deferred review, unavailable
+service or timeout exits with a nonzero status.
+
 ### Inspect work and stop a goal
 
-Use `legion gaia mind` to see current goals and their stages. When available,
-the understanding summary shows the latest interpretation status, why a
+Run `legion gaia mind` or `legionio ai gaia mind` for current goals and
+recent activity. The report shows the last dream review and time, the next
+review or wait reason, and work still pending. When the host supplies a
+project, its activity is separate from standing goals and decisions.
+
+For the original fields, run `legion gaia mind --json`. Inspect
+`activity.dream.last_outcome`, `last_attempt_at`, `next_due_at` and
+`reason`. Under `activity.work`, look for `pending_measurements` and the
+selected `focus` and `method` when available.
+
+The understanding summary shows the latest interpretation status, why a
 fallback ran and how many turns used each path. A `partial` status means
 that GAIA could not verify every proposed change. The `goal` command explains
 why GAIA chose the work and shows its steps, number of constraints, replans,
 verification criteria and any verified artifact. Check the result yourself
 before relying on it. Choose one feedback outcome per event.
 
+Use a `GOAL_ID` from `goals` for a standing goal. For feedback on a
+reviewed result, pick a `PURSUIT_ID` from `pursuits` with status `ready`
+and stage `feedback`. Review it before marking it helpful or unhelpful.
+
 ```sh
 bundle exec legion gaia goal "$GOAL_ID" --identity-token-file "$TOKEN_FILE"
-bundle exec legion gaia feedback "$GOAL_ID" helpful --identity-token-file "$TOKEN_FILE"
-bundle exec legion gaia feedback "$GOAL_ID" cancelled --identity-token-file "$TOKEN_FILE"
-bundle exec legion gaia feedback "$GOAL_ID" forgotten --confirm --identity-token-file "$TOKEN_FILE"
+bundle exec legion gaia goal "$PURSUIT_ID" --identity-token-file "$TOKEN_FILE"
+bundle exec legion gaia feedback "$PURSUIT_ID" helpful --identity-token-file "$TOKEN_FILE"
+bundle exec legion gaia feedback "$PURSUIT_ID" cancelled --identity-token-file "$TOKEN_FILE"
+bundle exec legion gaia feedback "$PURSUIT_ID" forgotten --confirm --identity-token-file "$TOKEN_FILE"
 ```
 
 Use `helpful` or `unhelpful` to judge a result and `cancelled` to stop further
@@ -357,13 +431,14 @@ of ownership. Private operations always use the authenticated person's scope.
 
 ### Resolve a pending forget request
 
-When a conversation suggests forgetting a concept or goal, GAIA puts its use
-on hold. Your report flags it with `forget_pending: true`. Check the ID in
-`mind`, `concepts` or the detail view. To keep it, choose the matching command.
+When a conversation suggests forgetting a concept or pursuit, GAIA puts its
+use on hold. Look for `forget_pending: true` in `concepts` or in the
+`pursuits` array of `legion gaia mind --json`. Check the ID before choosing
+the matching command to keep the item.
 
 ```sh
 bundle exec legion gaia keep "$CONCEPT_ID" --identity-token-file "$TOKEN_FILE"
-bundle exec legion gaia feedback "$GOAL_ID" kept --identity-token-file "$TOKEN_FILE"
+bundle exec legion gaia feedback "$PURSUIT_ID" kept --identity-token-file "$TOKEN_FILE"
 ```
 
 To delete it, use the corresponding `forget` or `feedback ... forgotten`
