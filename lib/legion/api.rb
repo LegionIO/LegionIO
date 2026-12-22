@@ -194,6 +194,9 @@ module Legion
     end
 
     # Mount route modules
+    # The v3 monitor aliases must apply the same owner checks as the primary
+    # Knowledge routes before the generic extension path matches them.
+    register Routes::Knowledge
     register Routes::LexDispatch
     register Routes::Tasks
     register Routes::Extensions
@@ -233,7 +236,6 @@ module Legion
     register Routes::Stats
     register Routes::Absorbers
     register Routes::Codegen
-    register Routes::Knowledge
     register Routes::Mesh
     register Routes::Metering
     register Routes::Logs

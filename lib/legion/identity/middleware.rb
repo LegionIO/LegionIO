@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/logging/helper'
+require 'legion/identity/process'
 require 'legion/identity/request'
 
 module Legion
@@ -83,10 +84,9 @@ module Legion
       end
 
       def self.system_identity_attributes(bind:, **)
-        process = defined?(Legion::Identity::Process) ? Legion::Identity::Process : nil
-        canonical = process&.canonical_name
+        canonical = Legion::Identity::Process.canonical_name
         canonical = 'system' if canonical.to_s.strip.empty?
-        kind = process&.kind || :service
+        kind = Legion::Identity::Process.kind || :service
         # Never attribute a shared lite listener's requests to the daemon user.
         kind = :service if bind && !Legion::Identity::Middleware::LOOPBACK_BINDS.include?(bind)
         kind = :service if %w[anonymous system unknown default].include?(canonical.to_s.strip.downcase)
@@ -94,7 +94,7 @@ module Legion
         {
           canonical_name: canonical.to_s,
           kind:           kind,
-          source:         process&.source || :local
+          source:         Legion::Identity::Process.source || :local
         }
       end
       private_class_method :system_identity_attributes

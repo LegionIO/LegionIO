@@ -88,6 +88,13 @@ RSpec.describe 'Coldstart owner binding' do
     expect(last_response.body).not_to include(owner)
   end
 
+  it 'reports an unavailable binding when the API boots with GAIA disabled' do
+    stub_const('Legion::Gaia', Module.new)
+    request_binding(approved: true)
+    expect(last_response.status).to eq(503)
+    expect(Legion::JSON.load(last_response.body).dig(:error, :code)).to eq('gaia_unavailable')
+  end
+
   it 'keeps operator helpers outside both generic task endpoints and task telemetry' do
     allow(gaia).to receive(:remote_invocable?).and_return(false)
     expect(Legion::Runner).not_to receive(:run)

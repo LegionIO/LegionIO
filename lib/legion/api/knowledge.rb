@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/identity/request'
+require 'legion/runner/outcome'
 
 module Legion
   class API < Sinatra::Base
@@ -43,23 +44,31 @@ module Legion
             require_knowledge_ingest!
             body = parse_request_body
 
+            identity = Legion::Identity::Request.from_env(request.env)
             result = if body[:content]
                        Legion::Extensions::Knowledge::Runners::Ingest.ingest_content(
-                         content:     body[:content],
-                         source_type: body[:source] || :text,
-                         metadata:    { tags: body[:tags] || [] }
+                         request_identity: identity,
+                         content:          body[:content],
+                         source_type:      body[:source] || :text,
+                         metadata:         { tags: body[:tags] || [] }
                        )
                      elsif body[:path]
+                       unless Legion::Extensions::Knowledge::Helpers::CorpusIdentity.process_owner?(request_identity: identity)
+                         halt 403, json_error('identity_required', 'A matching local source owner is required', status_code: 403)
+                       end
+
                        if File.directory?(body[:path])
                          Legion::Extensions::Knowledge::Runners::Ingest.ingest_corpus(
-                           path:    body[:path],
-                           force:   body[:force] || false,
-                           dry_run: body[:dry_run] || false
+                           request_identity: identity,
+                           path:             body[:path],
+                           force:            body[:force] || false,
+                           dry_run:          body[:dry_run] || false
                          )
                        else
                          Legion::Extensions::Knowledge::Runners::Ingest.ingest_file(
-                           file_path: body[:path],
-                           force:     body[:force] || false
+                           request_identity: identity,
+                           file_path:        body[:path],
+                           force:            body[:force] || false
                          )
                        end
                      else
@@ -80,7 +89,7 @@ module Legion
                                    'path is required (no knowledge.default_corpus_path configured)')
             end
 
-            result = Legion::Extensions::Knowledge::Runners::Ingest.scan_corpus(path: path)
+            result = Legion::Extensions::Knowledge::Runners::Ingest.scan_corpus(path: path, request_identity: Legion::Identity::Request.from_env(request.env))
             json_response(result)
           end
         end
@@ -89,7 +98,10 @@ module Legion
           app.post '/api/knowledge/health' do
             require_knowledge_maintenance!
             body = parse_request_body
-            result = Legion::Extensions::Knowledge::Runners::Maintenance.health(path: body[:path])
+            result = Legion::Extensions::Knowledge::Runners::Maintenance.health(
+              request_identity: Legion::Identity::Request.from_env(request.env),
+              path:             body[:path]
+            )
             json_response(result)
           end
 
@@ -97,8 +109,9 @@ module Legion
             require_knowledge_maintenance!
             body = parse_request_body
             result = Legion::Extensions::Knowledge::Runners::Maintenance.cleanup_orphans(
-              path:    body[:path],
-              dry_run: body.fetch(:dry_run, true)
+              request_identity: Legion::Identity::Request.from_env(request.env),
+              path:             body[:path],
+              dry_run:          body.fetch(:dry_run, true)
             )
             json_response(result)
           end
@@ -107,7 +120,8 @@ module Legion
             require_knowledge_maintenance!
             body = parse_request_body
             result = Legion::Extensions::Knowledge::Runners::Maintenance.quality_report(
-              limit: body[:limit] || 10
+              request_identity: Legion::Identity::Request.from_env(request.env),
+              limit:            body[:limit] || 10
             )
             json_response(result)
           end
@@ -116,7 +130,7 @@ module Legion
         def self.register_monitor_routes(app)
           monitor_list = lambda do
             require_knowledge_monitor!
-            monitors = Legion::Extensions::Knowledge::Runners::Monitor.list_monitors
+            monitors = Legion::Extensions::Knowledge::Runners::Monitor.list_monitors(request_identity: Legion::Identity::Request.from_env(request.env))
             json_response(monitors)
           end
 
@@ -124,18 +138,22 @@ module Legion
             require_knowledge_monitor!
             body = parse_request_body
             result = Legion::Extensions::Knowledge::Runners::Monitor.add_monitor(
-              path:       body[:path],
-              extensions: body[:extensions],
-              label:      body[:label]
+              request_identity: Legion::Identity::Request.from_env(request.env),
+              path:             body[:path],
+              extensions:       body[:extensions],
+              label:            body[:label]
             )
-            json_response(result, status_code: 201)
+            halt 403, json_error('identity_required', 'A matching local source owner is required', status_code: 403) if result[:error] == 'identity_required'
+
+            json_response(result, status_code: Legion::Runner::Outcome.http_status(result: result, success_status: 201))
           end
 
           monitor_remove = lambda do
             require_knowledge_monitor!
             body = parse_request_body
             result = Legion::Extensions::Knowledge::Runners::Monitor.remove_monitor(
-              identifier: body[:identifier]
+              request_identity: Legion::Identity::Request.from_env(request.env),
+              identifier:       body[:identifier]
             )
             json_response(result)
           end
@@ -157,7 +175,7 @@ module Legion
 
           app.get '/api/knowledge/monitors/status' do
             require_knowledge_monitor!
-            result = Legion::Extensions::Knowledge::Runners::Monitor.monitor_status
+            result = Legion::Extensions::Knowledge::Runners::Monitor.monitor_status(request_identity: Legion::Identity::Request.from_env(request.env))
             json_response(result)
           end
         end

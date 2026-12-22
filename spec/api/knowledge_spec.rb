@@ -1,16 +1,22 @@
 # frozen_string_literal: true
 
 require_relative 'api_spec_helper'
+require 'legion/identity/process'
+require 'legion/extensions/knowledge/helpers/corpus_identity'
 
 RSpec.describe 'Knowledge API' do
   include Rack::Test::Methods
 
   def app = Legion::API
 
+  let(:owner) { Legion::Identity::Request.new(principal_id: 'system:reader', canonical_name: 'reader', kind: :human, source: :system) }
+  let(:owner_env) { { 'CONTENT_TYPE' => 'application/json', 'legion.principal' => owner } }
+
   before(:all) { ApiSpecSetup.configure_settings }
 
   # Stub the Knowledge runners module tree so require_knowledge_ingest! succeeds
   before do
+    allow(Legion::Identity::Process).to receive_messages(db_principal_id: 42, canonical_name: 'reader', kind: :human, source: :system)
     stub_const('Legion::Extensions::Knowledge', Module.new) unless defined?(Legion::Extensions::Knowledge)
     stub_const('Legion::Extensions::Knowledge::Runners', Module.new) unless defined?(Legion::Extensions::Knowledge::Runners)
     stub_const('Legion::Extensions::Knowledge::Runners::Ingest', Module.new) unless defined?(Legion::Extensions::Knowledge::Runners::Ingest)
@@ -36,6 +42,72 @@ RSpec.describe 'Knowledge API' do
     end
   end
 
+  it 'rejects absent, machine and cross-owner identities before checking a path' do
+    path = 'private-selection'
+    allow(File).to receive(:directory?).and_call_original
+    expect(File).not_to receive(:directory?).with(path)
+    expect(Legion::Extensions::Knowledge::Runners::Ingest).not_to receive(:ingest_file)
+    expect(Legion::Extensions::Knowledge::Runners::Ingest).not_to receive(:ingest_corpus)
+    other = Legion::Identity::Request.new(principal_id: 'system:other', canonical_name: 'other', kind: :human, source: :system)
+    service = Legion::Identity::Request.new(principal_id: 'system:reader', canonical_name: 'reader', kind: :service, source: :system)
+    [nil, service, other, { principal_id: 'system:reader' }].each do |request|
+      post '/api/knowledge/ingest', Legion::JSON.dump({ path: path, request_identity: owner.identity_hash }), owner_env.merge('legion.principal' => request)
+      expect(last_response.status).to eq(403)
+      expect(last_response.body).not_to include(path)
+    end
+  end
+
+  it 'passes the calling identity for inline content without treating it as a process file' do
+    input = { content: 'A synthetic note', request_identity: { principal_id: 'other' } }
+    expect(Legion::Extensions::Knowledge::Runners::Ingest).to receive(:ingest_content)
+      .with(content: input[:content], source_type: :text, metadata: { tags: [] }, request_identity: equal(owner)).and_return(success: true)
+    post '/api/knowledge/ingest', Legion::JSON.dump(input), owner_env
+    expect(last_response.status).to eq(200)
+  end
+
+  {
+    health: :health, maintain: :cleanup_orphans, quality: :quality_report
+  }.each do |path, operation|
+    it "forwards the verified request on #{path}" do
+      runner = stub_const('Legion::Extensions::Knowledge::Runners::Maintenance', Module.new)
+      expect(runner).to receive(operation).with(hash_including(request_identity: equal(owner))).and_return(success: true)
+      post "/api/knowledge/#{path}", Legion::JSON.dump({ path: 'sample', user: 'other' }), owner_env
+      expect(last_response.status).to eq(200)
+    end
+  end
+
+  [
+    [:get, '/api/knowledge/monitors', :list_monitors],
+    [:get, '/api/extensions/knowledge/runners/monitors/list', :list_monitors],
+    [:delete, '/api/extensions/knowledge/runners/monitors/delete', :remove_monitor],
+    [:delete, '/api/lex/knowledge/monitors', :remove_monitor],
+    [:get, '/api/knowledge/monitors/status', :monitor_status]
+  ].each do |verb, path, operation|
+    it "does not fall back to the daemon when #{verb} #{path} lacks an identity" do
+      runner = stub_const('Legion::Extensions::Knowledge::Runners::Monitor', Module.new)
+      expect(runner).to receive(operation).with(hash_including(request_identity: nil)).and_return({ success: false, error: 'identity_required' })
+      public_send(verb, path, verb == :get ? {} : Legion::JSON.dump({ path: 'sample' }), 'CONTENT_TYPE' => 'application/json')
+      expect(Legion::JSON.load(last_response.body).dig(:data, :error)).to eq('identity_required')
+    end
+  end
+
+  %w[/api/knowledge/monitors /api/extensions/knowledge/runners/monitors/create /api/lex/knowledge/monitors].each do |path|
+    it "reserves 201 for a created monitor and checks the caller on #{path}" do
+      runner = stub_const('Legion::Extensions::Knowledge::Runners::Monitor', Module.new)
+      input = Legion::JSON.dump({ path: 'sample', request_identity: owner.identity_hash })
+      expect(runner).to receive(:add_monitor).with(hash_including(request_identity: nil)).and_return(success: false, error: 'identity_required')
+      post path, input, 'CONTENT_TYPE' => 'application/json'
+      expect(last_response.status).to eq(403)
+      expect(Legion::JSON.load(last_response.body).dig(:error, :code)).to eq('identity_required')
+      expect(runner).to receive(:add_monitor).with(hash_including(request_identity: equal(owner))).twice
+                                             .and_return({ success: false, error: 'already registered' }, { success: true })
+      post path, input, owner_env
+      expect(last_response.status).to eq(422)
+      post path, input, owner_env
+      expect(last_response.status).to eq(201)
+    end
+  end
+
   describe 'POST /api/knowledge/ingest' do
     let(:tmpfile) do
       path = File.join(Dir.mktmpdir, 'test.md')
@@ -49,15 +121,15 @@ RSpec.describe 'Knowledge API' do
       FileUtils.rm_rf(tmpdir) if File.directory?(tmpdir)
     end
 
-    it 'dispatches a file path to ingest_file with only :file_path and :force' do
+    it 'dispatches a file path with the authenticated process owner and force flag' do
       expect(Legion::Extensions::Knowledge::Runners::Ingest)
         .to receive(:ingest_file)
-        .with(file_path: tmpfile, force: false)
+        .with(file_path: tmpfile, force: false, request_identity: equal(owner))
         .and_return(success: true, chunks_created: 1)
 
       post '/api/knowledge/ingest',
            Legion::JSON.dump({ path: tmpfile, force: false }),
-           { 'CONTENT_TYPE' => 'application/json' }
+           owner_env
 
       expect(last_response.status).to eq(200)
     end
@@ -70,7 +142,7 @@ RSpec.describe 'Knowledge API' do
 
       post '/api/knowledge/ingest',
            Legion::JSON.dump({ path: tmpfile, force: false, dry_run: true }),
-           { 'CONTENT_TYPE' => 'application/json' }
+           owner_env
 
       expect(last_response.status).to eq(200)
     end
@@ -78,12 +150,12 @@ RSpec.describe 'Knowledge API' do
     it 'dispatches a directory path to ingest_corpus with :dry_run honored' do
       expect(Legion::Extensions::Knowledge::Runners::Ingest)
         .to receive(:ingest_corpus)
-        .with(path: tmpdir, force: false, dry_run: true)
+        .with(path: tmpdir, force: false, dry_run: true, request_identity: equal(owner))
         .and_return(success: true, files_scanned: 0)
 
       post '/api/knowledge/ingest',
            Legion::JSON.dump({ path: tmpdir, force: false, dry_run: true }),
-           { 'CONTENT_TYPE' => 'application/json' }
+           owner_env
 
       expect(last_response.status).to eq(200)
     end
@@ -91,7 +163,7 @@ RSpec.describe 'Knowledge API' do
     it 'returns 400 when neither :content nor :path is supplied' do
       post '/api/knowledge/ingest',
            Legion::JSON.dump({ force: false }),
-           { 'CONTENT_TYPE' => 'application/json' }
+           owner_env
 
       expect(last_response.status).to eq(400)
       body = Legion::JSON.load(last_response.body)
@@ -122,7 +194,7 @@ RSpec.describe 'Knowledge API' do
     it 'returns 400 when body path, knowledge.default_corpus_path, and LEGION_CORPUS_PATH are all unset' do
       post '/api/knowledge/status',
            Legion::JSON.dump({}),
-           { 'CONTENT_TYPE' => 'application/json' }
+           owner_env
 
       expect(last_response.status).to eq(400)
       body = Legion::JSON.load(last_response.body)
@@ -134,7 +206,7 @@ RSpec.describe 'Knowledge API' do
 
       post '/api/knowledge/status',
            Legion::JSON.dump({}),
-           { 'CONTENT_TYPE' => 'application/json' }
+           owner_env
 
       expect(last_response.status).to eq(400)
     end
@@ -144,12 +216,12 @@ RSpec.describe 'Knowledge API' do
 
       expect(Legion::Extensions::Knowledge::Runners::Ingest)
         .to receive(:scan_corpus)
-        .with(path: tmpdir)
+        .with(path: tmpdir, request_identity: equal(owner))
         .and_return(success: true, path: tmpdir, file_count: 0, total_bytes: 0)
 
       post '/api/knowledge/status',
            Legion::JSON.dump({}),
-           { 'CONTENT_TYPE' => 'application/json' }
+           owner_env
 
       expect(last_response.status).to eq(200)
     end
@@ -159,12 +231,12 @@ RSpec.describe 'Knowledge API' do
 
       expect(Legion::Extensions::Knowledge::Runners::Ingest)
         .to receive(:scan_corpus)
-        .with(path: tmpdir)
+        .with(path: tmpdir, request_identity: equal(owner))
         .and_return(success: true, path: tmpdir, file_count: 0, total_bytes: 0)
 
       post '/api/knowledge/status',
            Legion::JSON.dump({}),
-           { 'CONTENT_TYPE' => 'application/json' }
+           owner_env
 
       expect(last_response.status).to eq(200)
     end
@@ -175,12 +247,12 @@ RSpec.describe 'Knowledge API' do
 
       expect(Legion::Extensions::Knowledge::Runners::Ingest)
         .to receive(:scan_corpus)
-        .with(path: tmpdir)
+        .with(path: tmpdir, request_identity: equal(owner))
         .and_return(success: true, path: tmpdir, file_count: 0, total_bytes: 0)
 
       post '/api/knowledge/status',
            Legion::JSON.dump({ path: tmpdir }),
-           { 'CONTENT_TYPE' => 'application/json' }
+           owner_env
 
       expect(last_response.status).to eq(200)
     end
@@ -191,12 +263,12 @@ RSpec.describe 'Knowledge API' do
 
       expect(Legion::Extensions::Knowledge::Runners::Ingest)
         .to receive(:scan_corpus)
-        .with(path: tmpdir)
+        .with(path: tmpdir, request_identity: equal(owner))
         .and_return(success: true, path: tmpdir, file_count: 0, total_bytes: 0)
 
       post '/api/knowledge/status',
            Legion::JSON.dump({}),
-           { 'CONTENT_TYPE' => 'application/json' }
+           owner_env
 
       expect(last_response.status).to eq(200)
     end

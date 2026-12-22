@@ -12,7 +12,7 @@
 - Keep file previews local and require an explicit path. The Coldstart API now returns the current owner binding only. It no longer reads caller-selected files or writes shared traces.
 - During shutdown and reload, drain active writers, flush technical error counters and save the bound Memory checkpoint. Keep storage open for retry after a failed write.
 - Send eligible task completions to Learning once and suppress private work before dispatch. Refresh the observer on reload.
-- Use the authenticated request identity for Knowledge queries and retrieval. A body field cannot select a different person.
+- Use the authenticated request identity for Knowledge reads, ingestion, maintenance and monitor operations. Require the process owner for local files, including the monitor aliases.
 - Report live Mesh capabilities and peer counts without reusing a stale discovery response.
 - Verify Coldstart, delivery, corrections and release checks across 21 fresh Ruby processes with a fixture provider.
 - Run only nested tool calls the daemon marks as pending client work. Validate the full batch before execution and preserve the original IDs on replay. Require Legion LLM 0.16.68 and GAIA 0.13.4.
