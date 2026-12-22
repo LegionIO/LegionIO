@@ -42,7 +42,7 @@ module Legion
           @callbacks[event].each { |cb| cb.call(payload) }
         end
 
-        def send_message(message:, on_tool_call: nil, on_tool_result: nil, **, &block)
+        def send_message(message:, on_tool_call: nil, on_tool_result: nil, human_turn: false, **, &block)
           check_budget!
           check_for_absorbable_urls(message)
 
@@ -66,7 +66,12 @@ module Legion
                             end
                           end
 
-          response = @chat.ask(message, &wrapped_block)
+          # Only the editor identifies direct input. The server owns identity.
+          response = if human_turn == true
+                       @chat.send_turn(message: message, human_turn: true, &wrapped_block)
+                     else
+                       @chat.ask(message, &wrapped_block)
+                     end
           @stats[:messages_received] += 1
 
           # Both RubyLLM messages and daemon responses expose token counts.

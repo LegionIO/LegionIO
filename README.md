@@ -127,7 +127,27 @@ curl http://localhost:4567/api/v1/tasks   # REST API (OpenAPI 3.1 spec in legion
 Every CLI command supports `--json`. MCP tools are discovered at runtime from
 installed extensions, so the tool list reflects what your deployment can actually do.
 
+### How GAIA recognizes a chat turn
+
+When GAIA learning is enabled, the LLM routes use the human principal
+established by the host. A caller label cannot establish or change that
+identity. The interactive CLI keeps the existing request format. Text entered
+at a terminal or in its editor sets `caller.source` to `cli`. Generated
+prompts, piped input, headless requests and tool continuations set it to
+`internal` so they do not count as new human turns. The local history setting
+still controls automatic transcript saving.
+
+The LLM routes use Rack's response completion callback to confirm delivery.
+A provider returning an answer is insufficient. A failed write or client
+disconnect must not count as a delivered response.
+
 ### Test a GAIA partnership
+
+Run `bundle exec ruby spec/support/gaia_client_restart.rb` from this checkout
+to exercise the mounted proxy routes. The [client restart spec](spec/legion/api/gaia_client_restart_spec.rb)
+uses the same isolated Unix socket, fixture provider and temporary SQLite
+storage. It checks what the provider receives after restart without asking the
+client to ingest a turn or acknowledge a response through a GAIA endpoint.
 
 For a credential-free replay, run `bundle exec ruby scripts/gaia_partner_smoke.rb`
 from this checkout with the sibling development bundle installed. The replays
@@ -142,7 +162,7 @@ The replay acts as the authenticated client. It submits each human turn to
 `POST /api/gaia/ingest`, requests guidance for the verified owner and sends
 the chosen instructions and quoted context through `POST /v1/responses`.
 It checks what the fixture provider received before acknowledging the response.
-The Responses endpoint alone does not perform these client steps.
+This replay tests the explicit GAIA controls separately from the proxy path.
 
 Use `bundle exec ruby scripts/gaia_partner_smoke.rb --timer` to check actual
 scheduled work. A disposable lite service loads the tick actor and cognitive

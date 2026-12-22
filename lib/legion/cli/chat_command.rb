@@ -389,6 +389,7 @@ module Legion
             turn_tool_calls = []
             @session.send_message(
               message:        stripped,
+              human_turn:     $stdin.tty?,
               on_tool_call:   lambda { |tc|
                 tool_index += 1
                 log.debug "tool_call index=#{tool_index} inputs=#{tc.arguments.size}"

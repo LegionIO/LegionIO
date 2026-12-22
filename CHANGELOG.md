@@ -1,5 +1,12 @@
 # Legion Changelog
 
+## [1.9.62] - 2026-12-22
+
+### Fixed
+- Distinguish text entered in an interactive terminal or editor from generated prompts, piped input and tool continuations using the existing daemon caller source. Only the host establishes identity.
+- Use the LLM routes' Rack completion callback to confirm response delivery. Exercise the mounted client routes across a restart with an isolated fixture provider.
+- Require Legion LLM 0.16.63 and GAIA 0.13.3 for the shared input and delivery handling.
+
 ## [1.9.61] - 2026-12-21
 
 ### Fixed

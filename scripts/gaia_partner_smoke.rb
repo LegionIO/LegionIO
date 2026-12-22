@@ -78,7 +78,7 @@ module GaiaPartnerSmoke
     Legion::Settings.load(config_dir: Dir.pwd)
   end
 
-  def with_host(agent:, learning: {}, callable: nil, **)
+  def with_host(agent:, learning: {}, callable: nil, auth_enabled: true, **)
     isolate!
     require 'legion'
     require 'legion/crypt'
@@ -108,7 +108,7 @@ module GaiaPartnerSmoke
       raise 'GAIA learning storage unavailable' unless Legion::Gaia.status[:learning_ready]
 
       configure_provider(callable: callable)
-      Legion::Service.mount_api_identity(api_settings: { bind: '127.0.0.1', auth: { enabled: true } })
+      Legion::Service.mount_api_identity(api_settings: { bind: '127.0.0.1', auth: { enabled: auth_enabled } })
       @rack = Rack::MockRequest.new(Legion::API)
       @human = Legion::API::Token.issue_human_token(msid: 'fixture-1', name: 'Shared Alias', tenant_id: 'test-tenant')
       yield

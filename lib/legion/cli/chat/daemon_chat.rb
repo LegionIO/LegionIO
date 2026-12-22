@@ -122,7 +122,7 @@ module Legion
         # Executes any tool_calls locally and loops until the LLM stops.
         # Yields response-like chunks for streaming display (Phase 1: single chunk).
         # Returns a Response object compatible with Session#send_message.
-        def send_turn(message:, **, &on_chunk)
+        def send_turn(message:, human_turn: false, **, &on_chunk)
           max_rounds = Legion::Settings[:llm][:tools][:max_rounds]
           raise ArgumentError, 'llm.tools.max_rounds must be a nonnegative integer' unless max_rounds.is_a?(Integer) && max_rounds >= 0
 
@@ -130,7 +130,9 @@ module Legion
           model_usage = Hash.new { |usage, model| usage[model] = { input_tokens: 0, output_tokens: 0, requests: 0 } }
 
           (max_rounds + 1).times do |round|
-            result = call_daemon_inference
+            # A tool continuation is generated even when a person started the turn.
+            origin = human_turn == true && round.zero? ? @caller_context : @caller_context.merge(source: 'internal')
+            result = call_daemon_inference(caller: origin)
 
             raise Legion::CLI::Error, 'Daemon inference error. Check the route and model permissions.' if result[:status] == :denied
             raise Legion::CLI::Error, 'Daemon inference error. Request rejected.' if result[:status] == :error
@@ -157,13 +159,13 @@ module Legion
 
         private
 
-        def call_daemon_inference
+        def call_daemon_inference(caller:, **)
           Legion::LLM::Call::DaemonClient.inference(
             messages:        build_messages,
             tools:           build_tool_schemas,
             model:           @model.id,
             provider:        @provider,
-            caller:          @caller_context,
+            caller:          caller,
             conversation_id: @conversation_id
           )
         end
