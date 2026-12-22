@@ -100,6 +100,46 @@ RSpec.describe Legion::Extensions, 'timer shutdown' do
     end
   end
 
+  it 'keeps the same dispatcher and discovery snapshot until running and queued jobs finish' do
+    Legion::Dispatch.reset!
+    dispatcher = Legion::Dispatch::Local.new(pool_size: 1)
+    Legion::Dispatch.instance_variable_set(:@dispatcher, dispatcher)
+    snapshot = [{ gem_name: 'lex-tick' }]
+    described_class.instance_variable_set(:@extensions, snapshot)
+    Legion::Dispatch.submit do
+      entered << true
+      release.pop(timeout: 5)
+      done << :running
+    end
+    expect(entered.pop(timeout: 2)).to be(true)
+    Legion::Dispatch.submit { done << :queued }
+    2.times do
+      result = Legion::Settings.with_overlay(extensions: { shutdown_timeout: 0.05 }) { described_class.shutdown }
+      expect(result).to eq(:quiescing)
+      expect(described_class.find_extensions).to be(snapshot)
+      expect(Legion::Dispatch.dispatcher).to be(dispatcher)
+    end
+    release << true
+    described_class.shutdown
+    expect(2.times.map { done.pop(timeout: 2) }).to eq(%i[running queued])
+    expect(described_class.instance_variable_get(:@extensions)).to be_nil
+    expect(Legion::Dispatch.dispatcher).not_to be(dispatcher)
+  ensure
+    release << true
+    Legion::Dispatch.reset!
+  end
+
+  it 'retains a subscription worker after a timeout instead of forcing it to stop' do
+    pool = double('subscription pool', shutdown: true)
+    described_class.instance_variable_set(:@subscription_pool, pool)
+    allow(pool).to receive(:wait_for_termination).and_return(false, true)
+    expect(pool).not_to receive(:kill)
+    expect(described_class.shutdown).to eq(:quiescing)
+    expect(described_class.instance_variable_get(:@subscription_pool)).to be(pool)
+    described_class.shutdown
+    expect(described_class.instance_variable_get(:@subscription_pool)).to be_nil
+  end
+
   it 'cancels timers before the subscription pool consumes the shared timeout' do
     actor = busy_actor(base: Legion::Extensions::Actors::Every)
     pool = double('subscription pool', shutdown: true)

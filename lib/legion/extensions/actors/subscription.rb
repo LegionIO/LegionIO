@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/extensions/actors/base'
+require 'legion/extensions/actors/callbacks'
 require 'legion/extensions/actors/dsl'
 require 'legion/extensions/actors/retry_policy'
 require 'date'
@@ -15,6 +16,7 @@ module Legion
         extend Legion::Extensions::Actors::Dsl
         include Concurrent::Async
         include Legion::Extensions::Actors::Base
+        include Legion::Extensions::Actors::Callbacks
         include Legion::Extensions::Helpers::Transport
 
         define_dsl_accessor :consumers, default: 1
@@ -54,16 +56,41 @@ module Legion
         end
 
         def cancel(**)
+          return true unless stop_callbacks
+
+          finish_cancellation
+        end
+
+        def wait_for_callbacks(deadline:, initiator: Thread.current, **)
+          return false unless super
+
+          finish_cancellation
+        end
+
+        def subscription_channel(**)
           # Failed preparation can leave the queue on a shared channel.
           # Only close a channel we own or have subscribed on.
-          channel = @dedicated_channel || (@queue.channel if @consumer)
+          @dedicated_channel || (@queue.channel if @consumer)
+        end
+
+        def finish_cancellation(**)
+          # Both transports can wait for a delivery thread in cancel. Only
+          # the outside caller should do that, after the final acknowledgement.
+          lock = @cancellation_lock ||= Mutex.new
+          acquired = lock.try_lock
+          return false unless acquired
+
+          channel = subscription_channel
           return true unless channel&.open?
 
           log.debug { "Closing subscription for #{self.class}" }
           @consumer&.cancel
           channel.close
           true
+        ensure
+          lock.unlock if acquired
         end
+        private :subscription_channel, :finish_cancellation
 
         def prepare(**)
           @dedicated_channel = create_dedicated_channel
@@ -77,7 +104,7 @@ module Legion
           consumer_tag = "#{Legion::Settings[:client][:name]}_#{lex_name}_#{runner_name}_#{SecureRandom.uuid}"
           @consumer = Legion::Transport::CONNECTOR::Consumer.new(@queue.channel, @queue, consumer_tag, !manual_ack, false)
           @consumer.on_delivery do |delivery_info, metadata, payload|
-            receive_delivery(delivery_info: delivery_info, metadata: metadata, payload: payload)
+            with_callback { receive_delivery(delivery_info: delivery_info, metadata: metadata, payload: payload) }
           end
           log.info "[Subscription] prepared: #{lex_name}/#{runner_name}"
         rescue StandardError
@@ -169,7 +196,7 @@ module Legion
 
           @consumer = @queue.subscribe(manual_ack: manual_ack, block: false, consumer_tag: consumer_tag,
                                        on_cancellation: on_cancellation) do |delivery_info, metadata, payload|
-            receive_delivery(delivery_info: delivery_info, metadata: metadata, payload: payload)
+            with_callback { receive_delivery(delivery_info: delivery_info, metadata: metadata, payload: payload) }
           end
           log.info "[Subscription] subscribed: #{lex_name}/#{runner_name} (consumer registered)"
         end

@@ -27,10 +27,12 @@ module Legion
           @timer_lock.synchronize { @timer_cancelled && !@executing }
         end
 
-        def wait_for_timer(deadline:, **)
+        def wait_for_timer(deadline:, initiator: Thread.current, **)
           return true unless @timer_lock
 
           @timer_lock.synchronize do
+            return false if @executing.equal?(initiator)
+
             while @executing && (remaining = deadline - ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)).positive?
               @timer_idle.wait(@timer_lock, remaining)
             end
@@ -75,7 +77,7 @@ module Legion
           @timer_lock.synchronize do
             return false if @timer_cancelled || @executing
 
-            @executing = true
+            @executing = Thread.current
           end
         end
       end

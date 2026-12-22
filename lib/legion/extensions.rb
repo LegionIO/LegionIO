@@ -64,11 +64,9 @@ module Legion
         @running_instances&.any? { |actor| actor.is_a?(Legion::Extensions::Actors::Timed) && !actor.timer_drained? } == true
       end
 
-      def shutdown(**)
-        return nil if @loaded_extensions.nil?
-
+      def shutdown(deadline: nil, initiator: Thread.current, reopen_dispatch: true, **)
         shutdown_start = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
-        deadline = shutdown_start + Legion::Settings[:extensions][:shutdown_timeout]
+        deadline ||= shutdown_start + Legion::Settings[:extensions][:shutdown_timeout]
 
         transition_loaded_extensions(:stopping)
 
@@ -81,24 +79,37 @@ module Legion
         if @subscription_pool
           @subscription_pool.shutdown
           remaining = deadline - ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
-          @subscription_pool.kill unless remaining.positive? && @subscription_pool.wait_for_termination(remaining)
+          unless @subscription_pool.wait_for_termination([remaining, 0].max)
+            log.warn 'Subscription workers are still active. Keeping their dependencies open.'
+            return :quiescing
+          end
           @subscription_pool = nil
         end
 
         # Stop every producer before waiting. A shared deadline bounds the
         # entire drain, even when several long-running timers are active.
         @running_instances&.grep(Legion::Extensions::Actors::Timed)&.each do |actor|
-          next if actor.wait_for_timer(deadline: deadline)
+          next if actor.wait_for_timer(deadline: deadline, initiator: initiator)
 
           log.warn "Timer callback still active for #{actor.class}. Keeping its dependencies open."
           return :quiescing
         end
 
+        @running_instances&.grep(Legion::Extensions::Actors::Callbacks)&.each do |actor|
+          next if actor.wait_for_callbacks(deadline: deadline, initiator: initiator)
+
+          log.warn "Callback still active for #{actor.class}. Keeping its dependencies open."
+          return :quiescing
+        end
         drain_remaining_actors(deadline: deadline)
 
-        @running_instances&.clear
+        remaining = deadline - ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+        unless Legion::Dispatch.reset!(timeout: [remaining, 0].max, initiator: initiator, reopen: reopen_dispatch)
+          log.warn 'Local jobs are still running. Keeping their dependencies open.'
+          return :quiescing
+        end
 
-        Legion::Dispatch.reset!
+        @running_instances&.clear
 
         transition_loaded_extensions(:stopped) { |name| unregister_capabilities(name) }
         @extensions = nil
@@ -110,7 +121,7 @@ module Legion
       def drain_remaining_actors(deadline:, **)
         while (remaining = deadline - ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)).positive?
           active = @running_instances&.any? do |inst|
-            next false if inst.is_a?(Legion::Extensions::Actors::Timed)
+            next false if inst.is_a?(Legion::Extensions::Actors::Timed) || inst.is_a?(Legion::Extensions::Actors::Callbacks)
 
             timer = inst.instance_variable_get(:@timer)
             (inst.respond_to?(:channel) && inst.instance_variable_get(:@queue)&.channel&.open?) ||
@@ -122,7 +133,7 @@ module Legion
         end
 
         @running_instances&.each do |inst|
-          next if inst.is_a?(Legion::Extensions::Actors::Timed)
+          next if inst.is_a?(Legion::Extensions::Actors::Timed) || inst.is_a?(Legion::Extensions::Actors::Callbacks)
 
           queue = inst.instance_variable_get(:@queue)
           queue&.channel&.close if queue&.channel.respond_to?(:close) && queue.channel.open?

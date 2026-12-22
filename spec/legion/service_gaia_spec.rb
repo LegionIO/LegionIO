@@ -205,6 +205,7 @@ RSpec.describe Legion::Service do
       service.instance_variable_set(:@gaia_boot_attempted, true)
       allow(gaia).to receive(:started?).and_return(true)
       allow(gaia).to receive(:shutdown_pending?).and_return(false)
+      allow(gaia).to receive(:shutdown_retryable?).and_return(false)
     end
 
     it 'joins the cooperative drain without injecting Timeout::Error into a final write' do
@@ -233,6 +234,38 @@ RSpec.describe Legion::Service do
     ensure
       gate << :finished
       service.instance_variable_get(:@gaia_drain)&.join(1)
+    end
+
+    it 'retains shared services on a failed final tracker write and lets the next caller retry it' do
+      allow(Legion::Events).to receive(:emit)
+      allow(service).to receive(:shutdown_network_watchdog)
+      allow(service).to receive(:shutdown_api)
+      allow(service).to receive(:shutdown_apm)
+      allow(service).to receive(:drain_extensions).and_return(false)
+      allow(gaia).to receive(:started?).and_return(true, true, false)
+      incomplete = false
+      allow(gaia).to receive(:shutdown_pending?) { incomplete }
+      allow(gaia).to receive(:shutdown_retryable?) { incomplete }
+      allow(gaia).to receive(:shutdown) do
+        incomplete = !incomplete
+        { stopped: !incomplete, quiescing: incomplete, retryable: incomplete }
+      end
+      expect(service).not_to receive(:sleep)
+      expect(service).not_to receive(:shutdown_component)
+      expect(service.reload).to eq(stopped: false, quiescing: true, component: :gaia)
+      expect(service).not_to have_received(:drain_extensions)
+      expect(service.reload).to eq(stopped: false, quiescing: true, component: :extensions)
+      expect(gaia).to have_received(:shutdown).twice
+    end
+
+    it 'stops waiting when a deferred final write becomes retryable' do
+      allow(gaia).to receive(:shutdown).and_return(stopped: false, quiescing: true)
+      allow(gaia).to receive(:shutdown_pending?).and_return(true)
+      allow(gaia).to receive(:shutdown_retryable?).and_return(false, true)
+      allow(service).to receive(:sleep)
+      expect(service.drain_gaia).to be(false)
+      expect(service).to have_received(:sleep).once
+      expect(gaia).to have_received(:shutdown).once
     end
 
     %i[shutdown reload].each do |operation|

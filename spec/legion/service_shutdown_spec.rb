@@ -121,9 +121,11 @@ RSpec.describe Legion::Service do
 
     it 'applies the configured extension timeout and shuts down JWKS refresh' do
       allow(Legion::Settings).to receive(:[]).with(:extensions).and_return(shutdown_timeout: 4)
-      allow(service).to receive(:shutdown_component).and_call_original
+      earliest = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) + 4
       service.shutdown
-      expect(service).to have_received(:shutdown_component).with(name: 'Extensions', timeout: 4)
+      latest = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) + 4
+      expect(Legion::Extensions).to have_received(:shutdown).with(deadline: a_value_between(earliest, latest), initiator: Thread.current,
+                                                                  reopen_dispatch: false)
       expect(Legion::Crypt::JwksClient).to have_received(:stop_background_refresh!).once
     end
 
@@ -132,20 +134,167 @@ RSpec.describe Legion::Service do
       expect(service).to have_received(:shutdown_network_watchdog)
     end
 
-    it 'keeps shared dependencies open while a cancelled timer finishes' do
-      allow(Legion::Extensions).to receive(:shutdown).and_return(:quiescing)
-      expect(service.shutdown).to eq(stopped: false, quiescing: true, component: :extensions)
-      expect(Legion::Cache).not_to have_received(:shutdown)
-      expect(Legion::Transport::Connection).not_to have_received(:shutdown)
-      expect(Legion::Crypt).not_to have_received(:shutdown)
+    %i[shutdown reload].each do |operation|
+      it "keeps tools and shared dependencies open while a cancelled timer finishes during #{operation}" do
+        expect(Legion::Dispatch).not_to receive(:shutdown)
+        expect(Legion::Tools::Registry).not_to receive(:clear)
+        expect(Legion::Tools::EmbeddingCache).not_to receive(:clear_memory)
+        allow(Legion::Extensions).to receive(:shutdown).and_return(:quiescing)
+        expect(service.public_send(operation)).to eq(stopped: false, quiescing: true, component: :extensions)
+        expect(Legion::Settings[:client]).to include(ready: false, shutting_down: true)
+        expect(Legion::Cache).not_to have_received(:shutdown)
+        expect(Legion::Transport::Connection).not_to have_received(:shutdown)
+        expect(Legion::Crypt).not_to have_received(:shutdown)
+      end
     end
 
-    it 'does not reload over an active callback when the outer shutdown timeout expires' do
+    it 'does not reload over interrupted extension cleanup even when the timer has returned' do
       allow(Legion::Extensions).to receive(:shutdown).and_raise(Timeout::Error)
-      allow(Legion::Extensions).to receive(:timers_pending?).and_return(true)
+      allow(Legion::Extensions).to receive(:timers_pending?).and_return(false)
       expect(Legion::Data).not_to receive(:shutdown)
       expect(service.reload).to eq(stopped: false, quiescing: true, component: :extensions)
       expect(Legion::Cache).not_to have_received(:shutdown)
+    end
+
+    it 'does not interpret an exited worker as a completed drain' do
+      attempts = 0
+      allow(Legion::Extensions).to receive(:shutdown) do
+        attempts += 1
+        Thread.exit if attempts == 1
+      end
+      expect(service.shutdown).to eq(stopped: false, quiescing: true, component: :extensions)
+      expect(Legion::Cache).not_to have_received(:shutdown)
+      2.times { service.shutdown }
+      expect(Legion::Extensions).to have_received(:shutdown).twice
+      expect(Legion::Cache).to have_received(:shutdown).once
+    end
+
+    it 'returns promptly when the active local job requests shutdown and keeps admission closed until restart' do
+      keys = %i[@loaded_extensions @running_instances @subscription_pool @extensions @packaged_extension_paths]
+      previous = keys.to_h { |key| [key, Legion::Extensions.instance_variable_get(key)] }
+      Legion::Extensions.instance_variable_set(:@loaded_extensions, [])
+      Legion::Extensions.instance_variable_set(:@running_instances, Concurrent::Array.new)
+      Legion::Extensions.instance_variable_set(:@subscription_pool, nil)
+      allow(Legion::Extensions).to receive(:shutdown).and_call_original
+      allow(Legion::Settings).to receive(:[]).with(:extensions).and_return(shutdown_timeout: 8)
+      result = Queue.new
+      release = Queue.new
+      Legion::Dispatch.reset!
+      Legion::Dispatch.submit do
+        result << service.shutdown
+        release.pop(timeout: 10)
+      end
+      expect(result.pop(timeout: 2)).to eq(stopped: false, quiescing: true, component: :extensions)
+      expect(Legion::Cache).not_to have_received(:shutdown)
+      expect(Legion::Dispatch.submit { result << :early }).to be(false)
+      release << true
+      service.shutdown
+      expect(Legion::Cache).to have_received(:shutdown).once
+      expect(Legion::Dispatch.submit { result << :late }).to be(false)
+      service.setup_dispatch
+      Legion::Dispatch.submit { result << :restarted }
+      expect(result.pop(timeout: 2)).to eq(:restarted)
+    ensure
+      release << true
+      service.instance_variable_get(:@extension_drain)&.join(2)
+      Legion::Dispatch.reset!
+      previous.each { |key, value| Legion::Extensions.instance_variable_set(key, value) }
+    end
+
+    it 'rejects an invalid deadline instead of leaving the host permanently quiescent' do
+      [0, -1, nil, Float::INFINITY, Float::NAN].each do |invalid|
+        allow(Legion::Settings).to receive(:[]).with(:extensions).and_return(shutdown_timeout: invalid)
+        expect { service.drain_extensions }.to raise_error(ArgumentError, /extensions.shutdown_timeout/)
+      end
+      expect(Legion::Extensions).not_to have_received(:shutdown)
+    end
+
+    it 'preserves an admitted drain when the caller is interrupted' do
+      entered = Queue.new
+      release = Queue.new
+      allow(Legion::Extensions).to receive(:shutdown) do
+        entered << true
+        release.pop(timeout: 5)
+      end
+      caller_thread = Thread.new do
+        Thread.current.report_on_exception = false
+        service.shutdown
+      end
+      expect(entered.pop(timeout: 2)).to be(true)
+      caller_thread.raise(Interrupt)
+      expect { caller_thread.value }.to raise_error(Interrupt)
+      release << true
+      expect(service.instance_variable_get(:@extension_drain).join(2)).not_to be_nil
+      service.shutdown
+      expect(Legion::Extensions).to have_received(:shutdown).once
+      expect(Legion::Cache).to have_received(:shutdown).once
+    ensure
+      release << true
+      caller_thread.join(2) if caller_thread&.alive?
+      service.instance_variable_get(:@extension_drain)&.join(2)
+    end
+
+    it 'reports an overdue drain and rejoins the same worker without interrupting the final write' do
+      entered = Queue.new
+      release = Queue.new
+      written = Queue.new
+      allow(Legion::Settings).to receive(:[]).with(:extensions).and_return(shutdown_timeout: 0.1)
+      allow(Legion::Extensions).to receive(:shutdown) do
+        entered << true
+        release.pop(timeout: 5)
+        written << true
+      end
+      expect(service.shutdown).to eq(stopped: false, quiescing: true, component: :extensions)
+      expect(entered.pop(timeout: 2)).to be(true)
+      expect(Legion::Cache).not_to have_received(:shutdown)
+      release << true
+      expect(written.pop(timeout: 2)).to be(true)
+      service.shutdown
+      expect(Legion::Extensions).to have_received(:shutdown).once
+      expect(Legion::Cache).to have_received(:shutdown).once
+    ensure
+      release << true
+      service.instance_variable_get(:@extension_drain)&.join(2)
+    end
+
+    it 'retries a partial drain reported after the first caller stopped waiting' do
+      release = Queue.new
+      allow(Legion::Settings).to receive(:[]).with(:extensions).and_return(shutdown_timeout: 0.1)
+      first = true
+      allow(Legion::Extensions).to receive(:shutdown) do
+        if first
+          first = false
+          release.pop(timeout: 5)
+          :quiescing
+        end
+      end
+      expect(service.drain_extensions).to be(false)
+      release << true
+      expect(service.drain_extensions).to be(true)
+      expect(Legion::Extensions).to have_received(:shutdown).twice
+    ensure
+      release << true
+      service.instance_variable_get(:@extension_drain)&.join(2)
+    end
+
+    it 'keeps a concurrent reload or shutdown from releasing another caller’s drain lock' do
+      entered = Queue.new
+      release = Queue.new
+      allow(service).to receive(:drain_gaia) do
+        entered << true
+        release.pop(timeout: 5)
+        false
+      end
+      owner = Thread.new { service.reload }
+      expect(entered.pop(timeout: 2)).to be(true)
+      expect(service.reload).to eq(stopped: false, quiescing: true, component: :service)
+      expect(service.shutdown).to eq(stopped: false, quiescing: true, component: :service)
+      release << true
+      expect(owner.value).to eq(stopped: false, quiescing: true, component: :gaia)
+      expect(service).to have_received(:drain_gaia).once
+    ensure
+      release << true
+      owner&.join(2)
     end
 
     it 'wraps each component shutdown in a timeout' do
@@ -158,8 +307,8 @@ RSpec.describe Legion::Service do
       expect(elapsed).to be < 2.0
     end
 
-    it 'continues shutting down other components when one times out' do
-      allow(Legion::Extensions).to receive(:shutdown).and_raise(Timeout::Error)
+    it 'continues shutting down other components when an independent cache teardown times out' do
+      allow(Legion::Cache).to receive(:shutdown).and_raise(Timeout::Error)
 
       service.shutdown
 

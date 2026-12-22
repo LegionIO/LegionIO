@@ -359,12 +359,19 @@ GAIA readiness after startup and lets outstanding writes drain before closing
 the store. If GAIA cannot finish within the bounded drain window, the host
 reports incomplete shutdown or reload and leaves shared services open.
 
-The same rule applies to active `Every` and `Poll` callbacks. The host
-cancels further ticks, then waits up to the shared
-`extensions.shutdown_timeout` deadline. If a callback remains active,
-shutdown or reload returns `{ stopped: false, quiescing: true, component: :extensions }`.
-An embedded host can retry once the callback finishes. The CLI reports an
-incomplete shutdown with exit status 1.
+Shutdown and reload first set `client.shutting_down` so background work can
+finish its current checkpoint. GAIA keeps a failed final tracker write available
+for the next attempt. The host cancels new ticks and waits for admitted
+`Every`, `Poll`, `Once` and `Loop` callbacks, subscription deliveries and queued
+local jobs. They share the `extensions.shutdown_timeout` limit, which must be
+a positive number of seconds. Tools and storage stay available until work
+finishes. A subscription can acknowledge an admitted delivery before closing
+its channel. A successful reload starts with fresh discovery and dispatch.
+
+An incomplete call returns `{ stopped: false, quiescing: true, component: :extensions }`
+for outstanding extension work, `:gaia` for GAIA work or `:service` when another
+lifecycle call is active. An embedded host can retry the same operation to
+finish the drain. The CLI reports incomplete shutdown with exit status 1.
 
 ## Verify the claims yourself
 

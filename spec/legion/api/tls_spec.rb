@@ -52,8 +52,22 @@ RSpec.describe Legion::Service do
         allow(service).to receive(:sleep)
         allow(Thread).to receive(:new) do |&job|
           @api_job = job
-          double(join: nil)
+          double(join: nil, kill: nil)
         end
+      end
+
+      it 'distinguishes an intentional reload from an unexpected listener exit' do
+        quit = Concurrent::AtomicBoolean.new(false)
+        allow(Legion::Process).to receive(:quit_flag).and_return(quit)
+        allow(service).to receive(:port_in_use?).and_return(false)
+        service.setup_api
+        old_listener = @api_job
+        service.shutdown_api
+        service.setup_api
+        old_listener.call
+        expect(quit.true?).to be(false)
+        @api_job.call
+        expect(quit.true?).to be(true)
       end
 
       it 'makes one initial attempt plus the configured retries without starting a listener' do

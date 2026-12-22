@@ -1,7 +1,8 @@
 # frozen_string_literal: true
 
-require_relative 'base'
-require_relative 'dsl'
+require 'legion/extensions/actors/base'
+require 'legion/extensions/actors/callbacks'
+require 'legion/extensions/actors/dsl'
 
 module Legion
   module Extensions
@@ -9,36 +10,39 @@ module Legion
       class Once
         extend Legion::Extensions::Actors::Dsl
         include Legion::Extensions::Actors::Base
+        include Legion::Extensions::Actors::Callbacks
 
         define_dsl_accessor :delay, default: 1.0
 
-        def initialize
+        def initialize(**)
+          @tasks = []
           return unless enabled?
 
           if respond_to? :functions
             functions.each do
               function
-              @task = Concurrent::ScheduledTask.execute(delay) do
-                use_runner? ? runner : manual
-              end
+              schedule_once
             end
           else
-            @task = Concurrent::ScheduledTask.execute(delay) do
-              use_runner? ? runner : manual
-            end
+            schedule_once
           end
-        rescue StandardError => e
-          Legion::Logging.error e
         end
 
         def delay
           1.0
         end
 
-        def cancel
-          return unless enabled?
+        def cancel(**)
+          stop_callbacks
+          @tasks.each(&:cancel)
+        end
 
-          @task.cancel unless @task.cancelled?
+        private
+
+        def schedule_once(**)
+          @tasks << Concurrent::ScheduledTask.execute(delay) do
+            with_callback { use_runner? ? runner : manual }
+          end
         end
       end
     end

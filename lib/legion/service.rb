@@ -149,8 +149,8 @@ module Legion
     def prewarm_mcp(**)
       Thread.new do
         require 'legion/mcp'
+        # Server.build populates the embedding index after registering its tools.
         Legion::MCP.server
-        Legion::MCP::Server.populate_embedding_index
       rescue FrozenError
         raise
       rescue LoadError, RuntimeError, SystemCallError, IOError => e
@@ -415,6 +415,9 @@ module Legion
 
       register_extension_routes_with_api_router
 
+      # Each listener owns its exit signal. A late exit from an old listener
+      # must not request a process shutdown after a replacement has started.
+      stop_requested = @api_stop_requested = Concurrent::AtomicBoolean.new(false)
       @api_thread = Thread.new do
         max_retries = api_settings[:bind_retries]
         retry_wait = api_settings[:bind_retry_wait]
@@ -433,7 +436,7 @@ module Legion
           end
         end
       ensure
-        Legion::Process.quit_flag&.make_true unless @shutdown
+        Legion::Process.quit_flag&.make_true unless stop_requested.true?
       end
       Legion::Readiness.mark_ready(:api)
     rescue LoadError => e
@@ -612,6 +615,7 @@ module Legion
 
     def setup_dispatch
       require 'legion/dispatch'
+      Legion::Dispatch.resume!
       Legion::Dispatch.dispatcher.start
       log.info "[Service] Dispatch started (strategy: #{Legion::Dispatch.dispatcher.class.name})"
     end
@@ -851,6 +855,7 @@ module Legion
     def shutdown_api
       return unless @api_thread
 
+      @api_stop_requested.make_true
       Legion::API.quit! if defined?(Legion::API) && Legion::API.running?
       @api_thread.kill
       @api_thread = nil
@@ -860,8 +865,34 @@ module Legion
     end
 
     def shutdown(**)
+      with_lifecycle_lock do
+        next @shutdown_result if @shutdown_complete
+
+        @shutdown_result = shutdown_services
+        @shutdown_complete = !(@shutdown_result.is_a?(Hash) && @shutdown_result[:quiescing])
+        @shutdown_result
+      end
+    end
+
+    def reload(**)
+      with_lifecycle_lock { reload_services }
+    end
+
+    # SIGHUP, the network watchdog and the process shutdown path can race.
+    # Only the caller that acquired the lock may retire shared resources.
+    def with_lifecycle_lock(**)
+      lock = @lifecycle_lock ||= Mutex.new
+      acquired = lock.try_lock
+      return { stopped: false, quiescing: true, component: :service } unless acquired
+
+      yield
+    ensure
+      lock.unlock if acquired
+    end
+
+    def shutdown_services(**)
       log.info('Legion::Service.shutdown was called')
-      @shutdown = true
+      Legion::Settings[:client][:ready] = false
       Legion::Settings[:client][:shutting_down] = true
       Legion::Events.emit('service.shutting_down')
 
@@ -870,20 +901,16 @@ module Legion
       shutdown_api
       shutdown_apm
 
-      Legion::Metrics.reset!
-
       return { stopped: false, quiescing: true, component: :gaia } unless drain_gaia
+      return { stopped: false, quiescing: true, component: :extensions } unless drain_extensions
 
+      Legion::Metrics.reset!
       if @cluster_leader
         @cluster_leader.stop
         @cluster_leader = nil
       end
 
-      shutdown_component(name: 'Dispatch') { Legion::Dispatch.shutdown }
-
       Legion::Tools::Registry.clear
-
-      return { stopped: false, quiescing: true, component: :extensions } unless drain_extensions
 
       Legion::Readiness.mark_not_ready(:extensions)
 
@@ -926,27 +953,24 @@ module Legion
       shutdown_component(name: 'Crypt') { Legion::Crypt.shutdown }
       Legion::Readiness.mark_not_ready(:crypt)
 
-      Legion::Settings[:client][:ready] = false
       Legion::Events.emit('service.shutdown')
     end
 
-    def reload(**)
-      return if @reloading
-
+    def reload_services(**)
       @reloading = true
       log.info 'Legion::Service.reload was called'
       Legion::Settings[:client][:ready] = false
+      Legion::Settings[:client][:shutting_down] = true
 
       shutdown_network_watchdog
       shutdown_api
       shutdown_apm
 
       return { stopped: false, quiescing: true, component: :gaia } unless drain_gaia
+      return { stopped: false, quiescing: true, component: :extensions } unless drain_extensions
 
       Legion::Tools::Registry.clear
       Legion::Tools::EmbeddingCache.clear_memory
-
-      return { stopped: false, quiescing: true, component: :extensions } unless drain_extensions
 
       Legion::Readiness.mark_not_ready(:extensions)
 
@@ -965,9 +989,7 @@ module Legion
 
       Legion::Readiness.wait_until_not_ready(:transport, :data, :cache, :crypt)
 
-      Legion::Settings.load(force: true, config_dirs: Legion::Settings::Loader.default_directories.select { |d| Dir.exist?(d) })
-      Legion::Identity::Resolver.sync_mesh_client!
-      Legion::Readiness.mark_ready(:settings)
+      reload_settings
 
       Legion::Crypt.start
       @crypt_started = true
@@ -1003,6 +1025,7 @@ module Legion
       setup_apollo
       setup_gaia
 
+      Legion::Dispatch.resume!
       setup_supervision
       load_extensions
       rediscover_gaia
@@ -1035,6 +1058,15 @@ module Legion
     ensure
       @reloading = false
     end
+
+    def reload_settings(**)
+      Legion::Settings.load(force: true, config_dirs: Legion::Settings::Loader.default_directories.select { |d| Dir.exist?(d) })
+      @shutdown_complete = false
+      Legion::Settings[:client][:shutting_down] = false
+      Legion::Identity::Resolver.sync_mesh_client!
+      Legion::Readiness.mark_ready(:settings)
+    end
+    private :with_lifecycle_lock, :shutdown_services, :reload_services, :reload_settings
 
     def load_extensions
       require 'legion/runner'
@@ -1131,19 +1163,25 @@ module Legion
     # Timeout::Error can interrupt that critical section and strand its barrier.
     def drain_gaia(**)
       return true unless @gaia_boot_attempted || @gaia_drain
+
+      if @gaia_drain && !@gaia_drain.alive?
+        previous = @gaia_drain
+        @gaia_drain = nil
+        return true if previous.value
+      end
       return true unless @gaia_drain || Legion::Gaia.started? || Legion::Gaia.shutdown_pending?
 
       Legion::Readiness.mark_not_ready(:gaia)
       @gaia_drain ||= Thread.new do
         Thread.current.report_on_exception = false
-        Legion::Gaia.shutdown if Legion::Gaia.started?
+        Legion::Gaia.shutdown if Legion::Gaia.started? || Legion::Gaia.shutdown_retryable?
         wait_for_gaia_shutdown
       end
       # Use the same validated interval as the heartbeat worker.
       timeout = Legion::Settings[:gaia][:shutdown][:heartbeat_wait_timeout]
       return true if @gaia_drain.join(timeout + Legion::Readiness::DRAIN_TIMEOUT)&.value
 
-      log.warn 'GAIA is still draining. Shared services remain open. Retry shutdown or reload once the heartbeat finishes.'
+      log.warn 'GAIA shutdown is incomplete. Shared services remain open. Retry shutdown or reload to finish pending work.'
       false
     rescue FrozenError
       raise
@@ -1159,6 +1197,7 @@ module Legion
     def wait_for_gaia_shutdown(**)
       (Legion::Readiness::DRAIN_TIMEOUT * 20).times do
         break unless Legion::Gaia.shutdown_pending?
+        return false if Legion::Gaia.shutdown_retryable?
 
         sleep 0.05
       end
@@ -1166,13 +1205,53 @@ module Legion
     end
 
     def drain_extensions(**)
-      status = shutdown_component(name: 'Extensions', timeout: Legion::Settings[:extensions][:shutdown_timeout]) do
-        Legion::Extensions.shutdown
+      timeout = Legion::Settings[:extensions][:shutdown_timeout]
+      unless timeout.is_a?(Numeric) && timeout.real? && timeout.finite? && timeout.positive?
+        raise ArgumentError, 'extensions.shutdown_timeout must be a positive, finite number'
       end
-      return true unless status == :quiescing || (status == :interrupted && Legion::Extensions.timers_pending?)
 
-      log.warn 'Extension timers are still draining. Shared services remain open until shutdown or reload is retried.'
+      deadline = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) + timeout
+      # A prior call may have timed out just before the worker reported a
+      # partial drain. Collect that result before retrying the retained work.
+      attempts = @extension_drain ? 2 : 1
+      attempts.times do
+        status = wait_for_extension_drain(deadline: deadline)
+        break if status == :waiting
+        return true if status == :drained
+      end
+
+      log.warn 'Extension workers are still draining. Shared services remain open until shutdown or reload is retried.'
       false
+    rescue FrozenError
+      raise
+    rescue RuntimeError, IOError, SystemCallError, Timeout::Error => e
+      Legion::Exception::PrivateError.isolate(error: e, message: 'Extension shutdown failed') do |failure|
+        handle_exception(failure, level: :warn, operation: 'service.drain_extensions', error_class: failure.error_class)
+      end
+      false
+    end
+
+    # Bound the caller's wait, never inject a timeout into cancellation,
+    # dispatch retirement or a final extension write.
+    def wait_for_extension_drain(deadline:, **)
+      remaining = deadline - ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+      return :waiting unless remaining.positive?
+
+      initiator = Thread.current
+      worker = @extension_drain ||= Thread.new do
+        Thread.current.report_on_exception = false
+        status = Legion::Extensions.shutdown(deadline: deadline, initiator: initiator, reopen_dispatch: false)
+        %i[quiescing interrupted].include?(status) ? status : :drained
+      end
+      return :waiting unless worker.join(remaining)
+
+      status = worker.value
+      @extension_drain = nil
+      status
+    ensure
+      # An interrupted caller may miss a successful completion. Leave it for
+      # the next caller. Only an exception from the worker has no result.
+      @extension_drain = nil if worker && worker.status.nil?
     end
 
     def shutdown_component(name:, timeout: 5, **, &)

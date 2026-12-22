@@ -535,7 +535,7 @@ RSpec.describe Legion::Service do
 
       extensions_mod = Module.new do
         def self.respond_to?(method, *) = method == :shutdown ? true : super
-        def self.shutdown = nil
+        def self.shutdown(**) = nil
       end
       stub_const('Legion::Extensions', extensions_mod)
 
@@ -656,7 +656,7 @@ RSpec.describe Legion::Service do
       extensions_mod = Module.new do
         def self.respond_to?(mth, *) = %i[flush_pending_registrations! shutdown loaded_extension_modules].include?(mth) || super
         def self.flush_pending_registrations! = nil
-        def self.shutdown = nil
+        def self.shutdown(**) = nil
         def self.loaded_extension_modules = []
       end
       tools_mod = Module.new { def self.clear = nil }
@@ -701,6 +701,19 @@ RSpec.describe Legion::Service do
         expect(Legion::Crypt).to receive(:start).ordered
         expect(Legion::Crypt).to receive(:fetch_bootstrap_rmq_creds).ordered
         service.reload
+      end
+
+      it 'retries a partial drain before clearing the shutdown signal or restarting services' do
+        allow(Legion::Extensions).to receive(:shutdown).and_return(:quiescing, :drained)
+        allow(Legion::Crypt).to receive(:start)
+        expect(service.reload).to eq(stopped: false, quiescing: true, component: :extensions)
+        expect(Legion::Settings[:client]).to include(shutting_down: true, ready: false)
+        expect(Legion::Crypt).not_to have_received(:start)
+        expect(service).to receive(:setup_gaia).ordered
+        expect(Legion::Dispatch).to receive(:resume!).ordered.and_call_original
+        service.reload
+        expect(Legion::Settings[:client]).to include(shutting_down: false, ready: true)
+        expect(Legion::Crypt).to have_received(:start).once
       end
     end
 

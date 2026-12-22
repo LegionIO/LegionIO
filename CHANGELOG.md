@@ -1,5 +1,21 @@
 # Legion Changelog
 
+## [1.9.61] - 2026-12-21
+
+### Fixed
+- Keep tools, dispatch and storage available while admitted callbacks and queued jobs finish. A timed-out caller can rejoin the drain without interrupting a final write.
+- Wait for active Once and Loop jobs and subscription deliveries. Stop admitting work on cancellation and let the final delivery acknowledge before closing its channel.
+- Retry a failed GAIA tracker flush on the next shutdown or reload. Signal shutdown to background work before draining and clear the signal before starting replacement services.
+- Serialize shutdown and reload attempts. Stop the old API listener during reload without requesting process exit.
+- Rebuild extension discovery and retire the local dispatcher only after the last worker has finished.
+- Require MCP 0.9.6 for model-scoped tool embedding cache entries and serialized shared server startup.
+- Use Legion LLM 0.16.62 with GAIA 0.13.2 and Imagination 0.1.17. CI and security checks share all 26 companion revisions.
+
+## [1.9.60] - 2026-12-21
+
+### Fixed
+- Let the MCP server build its tool embedding index once during startup. Prewarming no longer requests a second pass over the same registry.
+
 ## [1.9.59] - 2026-12-20
 
 ### Changed

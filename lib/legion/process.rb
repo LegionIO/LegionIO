@@ -71,7 +71,7 @@ module Legion
       log.info('Legion is shutting down!')
       result = Legion.shutdown
       if result.is_a?(Hash) && result[:quiescing]
-        component = result[:component] == :gaia ? 'GAIA' : 'Extensions'
+        component = { gaia: 'GAIA', extensions: 'Extensions' }.fetch(result[:component], 'Service')
         log.warn("#{component} did not finish draining before process exit")
         exit(1)
       end

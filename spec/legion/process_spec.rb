@@ -57,6 +57,17 @@ RSpec.describe Legion::Process do
     expect { process.run! }.to raise_error(SystemExit) { |error| expect(error.status).to eq(1) }
   end
 
+  it 'identifies a concurrent service transition on incomplete shutdown' do
+    allow(process).to receive(:check_pid)
+    allow(process).to receive(:write_pid)
+    allow(process).to receive(:trap_signals)
+    allow(process).to receive(:retrap_after_puma)
+    allow(process).to receive(:quit).and_return(true)
+    allow(Legion).to receive(:shutdown).and_return(stopped: false, quiescing: true, component: :service)
+    expect(process.log).to receive(:warn).with(/Service did not finish draining/)
+    expect { process.run! }.to raise_error(SystemExit) { |error| expect(error.status).to eq(1) }
+  end
+
   describe '.quit_flag' do
     it 'is a class-level accessor' do
       flag = Concurrent::AtomicBoolean.new(false)
