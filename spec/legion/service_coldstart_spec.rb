@@ -90,6 +90,61 @@ RSpec.describe Legion::Service, 'Coldstart owner selection' do
     expect(gaia).not_to have_received(:bootstrap_owner)
   end
 
+  describe 'handoff to an optional Memory snapshot owner' do
+    let(:snapshot) { Module.new }
+    let(:scope) { { agent_id: 'orchard', generation: Object.new.freeze }.freeze }
+    let(:handle) { double('Memory', dispatchable?: true) }
+
+    before do
+      stub_const('Legion::Extensions::Agentic::Memory::Trace::Helpers::Snapshot', snapshot)
+      allow(Legion::Extensions::Agentic::Memory::Trace).to receive(:bind_maintenance!)
+      allow(Legion::Extensions).to receive(:extension_handle).with('lex-agentic-memory').and_return(handle)
+      allow(snapshot).to receive(:bind_boot!).and_return({ success: true, bound: true })
+      allow(snapshot).to receive(:checkpoint_after_drain).and_return({ success: true })
+    end
+
+    it 'binds the real generation after discovery and retains a prepared checkpoint for retries' do
+      allow(gaia).to receive(:memory_snapshot_scope).and_return(scope)
+      expect(snapshot).to receive(:bind_boot!).with(boot: equal(scope)).once.and_return({ success: true, bound: true })
+      expect(snapshot).to receive(:prepare_checkpoint).with(boot: equal(scope)).once.and_return(true)
+      service.rediscover_gaia
+      2.times { service.send(:prepare_memory_checkpoint) }
+      expect(gaia).to have_received(:memory_snapshot_scope).twice
+      expect(service.instance_variable_get(:@memory_checkpoint)).to equal(snapshot)
+    end
+
+    it 'arms public maintenance on the same generation and disarms it before an opted-out checkpoint' do
+      trace = Legion::Extensions::Agentic::Memory::Trace
+      allow(gaia).to receive(:memory_snapshot_scope).and_return(scope)
+      expect(trace).to receive(:bind_maintenance!).with(boot: equal(scope)).ordered
+      expect(snapshot).to receive(:bind_boot!).with(boot: equal(scope)).ordered.and_return({ success: true, bound: false })
+      expect(trace).to receive(:bind_maintenance!).with(boot: nil).ordered
+      expect(snapshot).to receive(:prepare_checkpoint).with(boot: equal(scope)).ordered.and_return(false)
+      service.rediscover_gaia
+      service.send(:prepare_memory_checkpoint)
+      expect(gaia).to have_received(:memory_snapshot_scope).twice
+      expect(service.instance_variable_get(:@memory_checkpoint)).to be_nil
+    end
+
+    it 'does not revive a revoked generation' do
+      allow(gaia).to receive(:memory_snapshot_scope).and_return(scope, nil)
+      expect(snapshot).to receive(:prepare_checkpoint).with(boot: nil).and_return(false)
+      service.rediscover_gaia
+      service.send(:prepare_memory_checkpoint)
+      expect(service.instance_variable_get(:@memory_checkpoint)).to be_nil
+    end
+
+    it 'waits for a dispatchable package before offering a live generation' do
+      allow(gaia).to receive(:memory_snapshot_scope).and_return(scope)
+      allow(handle).to receive(:dispatchable?).and_return(false, true)
+      service.rediscover_gaia
+      expect(snapshot).to have_received(:bind_boot!).with(boot: nil)
+      expect(gaia).not_to have_received(:memory_snapshot_scope)
+      service.rediscover_gaia
+      expect(snapshot).to have_received(:bind_boot!).with(boot: equal(scope))
+    end
+  end
+
   it 'does nothing when GAIA is not active' do
     allow(gaia).to receive(:started?).and_return(false)
     service.rediscover_gaia

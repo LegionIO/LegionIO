@@ -132,9 +132,14 @@ RSpec.describe Legion::Service do
     describe 'the optional Memory checkpoint' do
       let(:snapshot) { Module.new }
 
-      before { stub_const('Legion::Extensions::Agentic::Memory::Trace::Helpers::Snapshot', snapshot) }
+      before do
+        stub_const('Legion::Extensions::Agentic::Memory::Trace::Helpers::Snapshot', snapshot)
+        allow(Legion::Extensions::Agentic::Memory::Trace).to receive(:bind_maintenance!)
+      end
 
-      it 'leaves a legacy event-only implementation unchanged' do
+      it 'keeps the ordinary event and shutdown path when the Memory plugin is not loaded' do
+        hide_const('Legion::Extensions::Agentic::Memory::Trace::Helpers::Snapshot')
+        expect(Legion::Extensions::Agentic::Memory::Trace).not_to receive(:bind_maintenance!)
         expect(snapshot).not_to receive(:prepare_checkpoint)
         service.shutdown
         expect(Legion::Events).to have_received(:emit).with('service.shutting_down')
@@ -142,7 +147,7 @@ RSpec.describe Legion::Service do
       end
 
       it 'does not wait for an unbound or disabled plugin' do
-        allow(snapshot).to receive(:prepare_checkpoint).and_return(false)
+        expect(snapshot).to receive(:prepare_checkpoint).with(boot: nil).and_return(false)
         expect(snapshot).not_to receive(:checkpoint_after_drain)
         service.shutdown
         expect(Legion::Events).to have_received(:emit).with('service.shutting_down')
@@ -211,11 +216,12 @@ RSpec.describe Legion::Service do
         allow(tracer).to receive(:active?).and_return(true)
       end
 
-      it 'does not start a disabled package or retire a legacy worker through the new contract' do
+      it 'does not start a disabled package or retire an inactive tracer' do
         allow(handle).to receive(:dispatchable?).and_return(false)
         service.send(:setup_memory_tracing)
         expect(tracer).not_to have_received(:setup)
         allow(handle).to receive(:dispatchable?).and_return(true)
+        allow(tracer).to receive(:active?).and_return(false)
         service.send(:setup_memory_tracing)
         expect(tracer).not_to receive(:shutdown)
         service.shutdown
@@ -223,7 +229,7 @@ RSpec.describe Legion::Service do
       end
 
       it 'retries failed counter persistence before saving the snapshot without draining actors again' do
-        allow(tracer).to receive(:flush)
+        allow(Legion::Extensions::Agentic::Memory::Trace).to receive(:bind_maintenance!)
         service.send(:setup_memory_tracing)
         snapshot = stub_const('Legion::Extensions::Agentic::Memory::Trace::Helpers::Snapshot', Module.new)
         allow(snapshot).to receive(:prepare_checkpoint).and_return(true)

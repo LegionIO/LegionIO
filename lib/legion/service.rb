@@ -593,6 +593,7 @@ module Legion
 
       Legion::Gaia.registry&.rediscover
       Legion::Gaia.refresh_bootstrap
+      bind_memory_snapshot
       return unless personal_gaia_listener? && !Legion::Gaia.router_mode?
 
       principal = Legion::Identity::Middleware.system_principal(bind: Legion::Settings[:api][:bind])
@@ -1230,7 +1231,25 @@ module Legion
 
       tracer = Legion::Extensions::Agentic::Memory::Trace::Helpers::ErrorTracer
       tracer.setup
-      @error_tracer = tracer if tracer.respond_to?(:flush) && tracer.respond_to?(:active?) && tracer.active?
+      @error_tracer = tracer if tracer.active?
+    end
+
+    # Keep the live generation inside this process. The optional Memory
+    # plugin can arrive after GAIA starts and before rediscovery finishes.
+    def memory_snapshot_scope(**)
+      return unless @gaia_boot_attempted && gaia_requested?
+      return unless Legion::Extensions.extension_handle('lex-agentic-memory')&.dispatchable?
+
+      Legion::Gaia.memory_snapshot_scope
+    end
+
+    def bind_memory_snapshot(**)
+      return unless defined?(Legion::Extensions::Agentic::Memory::Trace::Helpers::Snapshot)
+
+      boot = memory_snapshot_scope
+      Legion::Extensions::Agentic::Memory::Trace.bind_maintenance!(boot: boot)
+      result = Legion::Extensions::Agentic::Memory::Trace::Helpers::Snapshot.bind_boot!(boot: boot)
+      log.warn 'Memory could not bind the current snapshot. Its checkpoint stays disabled.' unless result[:success]
     end
 
     # Only an active, cooperating Memory installation owns this checkpoint.
@@ -1239,10 +1258,9 @@ module Legion
       return if @memory_checkpoint
       return unless defined?(Legion::Extensions::Agentic::Memory::Trace::Helpers::Snapshot)
 
+      Legion::Extensions::Agentic::Memory::Trace.bind_maintenance!(boot: nil)
       snapshot = Legion::Extensions::Agentic::Memory::Trace::Helpers::Snapshot
-      return unless snapshot.respond_to?(:prepare_checkpoint) && snapshot.respond_to?(:checkpoint_after_drain)
-
-      @memory_checkpoint = snapshot if snapshot.prepare_checkpoint == true
+      @memory_checkpoint = snapshot if snapshot.prepare_checkpoint(boot: memory_snapshot_scope) == true
     end
 
     def retire_extensions(deadline:, initiator:, **)
@@ -1269,7 +1287,7 @@ module Legion
       log.warn 'The Memory checkpoint is pending. Keeping local storage open for retry.'
       :quiescing
     end
-    private :setup_memory_tracing, :prepare_memory_checkpoint, :retire_extensions
+    private :setup_memory_tracing, :memory_snapshot_scope, :bind_memory_snapshot, :prepare_memory_checkpoint, :retire_extensions
 
     def drain_extensions(**)
       timeout = Legion::Settings[:extensions][:shutdown_timeout]

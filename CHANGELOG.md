@@ -10,7 +10,7 @@
 - Check the parent, child and required services before admitting actors. Recheck subscribers at activation. Keep explicit worker counts and register local subscribers once per load.
 - Honor local-only function and module declarations before generic task dispatch or telemetry. Look up policy using the constants the host already loaded.
 - Keep file previews local and require an explicit path. The Coldstart API now returns the current owner binding only. It no longer reads caller-selected files or writes shared traces.
-- During shutdown and reload, drain active writers, flush technical error counters and save the bound Memory checkpoint. Keep storage open for retry after a failed write.
+- Bind public Memory maintenance, restoration and the final checkpoint to the same active GAIA boot. Drain writers and flush technical error counters before saving. Keep storage available to retry a failed write.
 - Send eligible task completions to Learning once and suppress private work before dispatch. Refresh the observer on reload.
 - Use the authenticated request identity for Knowledge reads, ingestion, maintenance and monitor operations. Require the process owner for local files, including the monitor aliases.
 - Report live Mesh capabilities and peer counts without reusing a stale discovery response.
