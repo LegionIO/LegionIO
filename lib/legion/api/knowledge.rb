@@ -20,7 +20,7 @@ module Legion
             body = parse_request_body
             result = Legion::Extensions::Knowledge::Runners::Query.query(
               question:         body[:question],
-              top_k:            body[:top_k] || 5,
+              top_k:            body[:top_k],
               synthesize:       body.fetch(:synthesize, true),
               request_identity: Legion::Identity::Request.from_env(request.env)
             )
@@ -32,7 +32,7 @@ module Legion
             body = parse_request_body
             result = Legion::Extensions::Knowledge::Runners::Query.retrieve(
               question:         body[:question],
-              top_k:            body[:top_k] || 5,
+              top_k:            body[:top_k],
               request_identity: Legion::Identity::Request.from_env(request.env)
             )
             json_response(result)
@@ -80,16 +80,18 @@ module Legion
           app.post '/api/knowledge/status' do
             require_knowledge_ingest!
             body = parse_request_body
+            ingest = Legion::Extensions::Knowledge::Runners::Ingest
             path = body[:path] ||
+                   ingest.settings[:corpus_path] ||
                    Legion::Settings.dig(:knowledge, :default_corpus_path) ||
                    ENV.fetch('LEGION_CORPUS_PATH', nil)
 
             if path.nil? || path.to_s.empty?
               halt 400, json_error('missing_param',
-                                   'path is required (no knowledge.default_corpus_path configured)')
+                                   'path is required when no Knowledge corpus path is configured')
             end
 
-            result = Legion::Extensions::Knowledge::Runners::Ingest.scan_corpus(path: path, request_identity: Legion::Identity::Request.from_env(request.env))
+            result = ingest.scan_corpus(path: path, request_identity: Legion::Identity::Request.from_env(request.env))
             json_response(result)
           end
         end
@@ -121,7 +123,7 @@ module Legion
             body = parse_request_body
             result = Legion::Extensions::Knowledge::Runners::Maintenance.quality_report(
               request_identity: Legion::Identity::Request.from_env(request.env),
-              limit:            body[:limit] || 10
+              limit:            body[:limit]
             )
             json_response(result)
           end

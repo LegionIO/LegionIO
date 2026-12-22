@@ -189,6 +189,14 @@ conversation without counting as human observations. Installation progress
 is available under `coldstart` in `legionio ai gaia status --json`.
 `legionio coldstart status` reports the standalone command process.
 
+Knowledge queries and retrieval use `extensions.knowledge.query.top_k`
+when the caller omits `top_k` or sends `null`. Quality reports do the same
+for `limit` using `extensions.knowledge.maintenance.quality_report_limit`.
+For `POST /api/knowledge/status`, an explicit `path` takes priority over
+`extensions.knowledge.corpus_path`, then the legacy
+`knowledge.default_corpus_path` and `LEGION_CORPUS_PATH` settings.
+The host still requires the process owner for access to local files.
+
 ### Test a GAIA partnership
 
 Run `bundle exec ruby spec/support/gaia_client_restart.rb` from this checkout

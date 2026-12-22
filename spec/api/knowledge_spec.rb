@@ -2,7 +2,13 @@
 
 require_relative 'api_spec_helper'
 require 'legion/identity/process'
-require 'legion/extensions/knowledge/helpers/corpus_identity'
+require 'legion/extensions/helpers/lex'
+require 'legion/extensions/helpers/llm'
+require 'legion/extensions/helpers/knowledge'
+require 'legion/extensions/knowledge/settings'
+require 'legion/extensions/knowledge/runners/ingest'
+require 'legion/extensions/knowledge/runners/query'
+require 'legion/extensions/knowledge/runners/maintenance'
 
 RSpec.describe 'Knowledge API' do
   include Rack::Test::Methods
@@ -14,12 +20,46 @@ RSpec.describe 'Knowledge API' do
 
   before(:all) { ApiSpecSetup.configure_settings }
 
-  # Stub the Knowledge runners module tree so require_knowledge_ingest! succeeds
   before do
     allow(Legion::Identity::Process).to receive_messages(db_principal_id: 42, canonical_name: 'reader', kind: :human, source: :system)
-    stub_const('Legion::Extensions::Knowledge', Module.new) unless defined?(Legion::Extensions::Knowledge)
-    stub_const('Legion::Extensions::Knowledge::Runners', Module.new) unless defined?(Legion::Extensions::Knowledge::Runners)
-    stub_const('Legion::Extensions::Knowledge::Runners::Ingest', Module.new) unless defined?(Legion::Extensions::Knowledge::Runners::Ingest)
+  end
+
+  context 'with configured Knowledge limits' do
+    around do |example|
+      policy = Legion::Extensions::Knowledge.default_settings
+      policy[:query][:top_k] = 13
+      policy[:maintenance][:quality_report_limit] = 7
+      Legion::Settings.with_overlay(extensions: { knowledge: policy }) { example.run }
+    end
+
+    %i[query retrieve].each do |operation|
+      it "lets #{operation} resolve an absent or null top_k and honors an explicit value" do
+        apollo = stub_const('Legion::Extensions::Apollo::Runners::Knowledge', Module.new)
+        allow(apollo).to receive(:retrieve_relevant).and_return(success: true, entries: [])
+
+        [{}, { top_k: nil }, { top_k: 3 }].each do |options|
+          input = { question: 'Seasonal schedule?', synthesize: false, **options }
+          post "/api/knowledge/#{operation}", Legion::JSON.dump(input), owner_env
+          expect(Legion::JSON.load(last_response.body).dig(:data, :success)).to be(true)
+        end
+
+        expect(apollo).to have_received(:retrieve_relevant).with(hash_including(requesting_principal_id: 42, limit: 13)).twice
+        expect(apollo).to have_received(:retrieve_relevant).with(hash_including(requesting_principal_id: 42, limit: 3)).once
+      end
+    end
+
+    it 'lets the maintenance runner choose the report limit for each quality category' do
+      database = Sequel.mock
+      allow(Legion::Data).to receive(:connected?).and_return(true)
+      stub_const('Legion::Data::Model::Apollo::Entry', database[:samples])
+      stub_const('Legion::Data::Model::Apollo::AccessLog', database[:queries])
+
+      [[{}, 7], [{ limit: nil }, 7], [{ limit: 4 }, 4]].each do |payload, expected|
+        post '/api/knowledge/quality', Legion::JSON.dump(payload), owner_env
+        expect(Legion::JSON.load(last_response.body).dig(:data, :success)).to be(true)
+        expect(database.sqls.count { |statement| statement.end_with?("LIMIT #{expected}") }).to eq(3)
+      end
+    end
   end
 
   %i[query retrieve].each do |operation|
@@ -209,6 +249,21 @@ RSpec.describe 'Knowledge API' do
            owner_env
 
       expect(last_response.status).to eq(400)
+    end
+
+    it 'uses the extension corpus path before legacy settings and still honors the request path' do
+      Legion::Settings.loader.settings[:knowledge] = { default_corpus_path: 'legacy' }
+      ENV['LEGION_CORPUS_PATH'] = 'environment'
+      runner = Legion::Extensions::Knowledge::Runners::Ingest
+      expect(runner).to receive(:scan_corpus).with(path: 'configured', request_identity: equal(owner)).ordered.and_return(success: true)
+      expect(runner).to receive(:scan_corpus).with(path: 'explicit', request_identity: equal(owner)).ordered.and_return(success: true)
+
+      Legion::Settings.with_overlay(extensions: { knowledge: { corpus_path: 'configured' } }) do
+        [{}, { path: 'explicit' }].each do |body|
+          post '/api/knowledge/status', Legion::JSON.dump(body), owner_env
+          expect(last_response.status).to eq(200)
+        end
+      end
     end
 
     it 'uses knowledge.default_corpus_path when set and body has no path' do

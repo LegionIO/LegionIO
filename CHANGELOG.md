@@ -14,6 +14,7 @@
 - Bind public Memory maintenance, restoration and the final checkpoint to the same active GAIA boot. Drain writers and flush technical error counters before saving. Keep storage available to retry a failed write.
 - Send eligible task completions to Learning once and suppress private work before dispatch. Refresh the observer on reload.
 - Use the authenticated request identity for Knowledge reads, ingestion, maintenance and monitor operations. Require the process owner for local files, including the monitor aliases.
+- Honor configured Knowledge query and quality limits when clients omit them. Check the extension corpus path before legacy settings for status requests.
 - Send `legionio dream` and the chat command `/dream` through the owner’s scheduled GAIA review. Distinguish a queued request from a completed review and report unavailable work. Validate the configured wait limit and polling interval before a request. Keep the built-in chat tool on the same local owner client and return only review metadata for `journal`.
 - Report live Mesh capabilities and peer counts without reusing a stale discovery response.
 - Verify Coldstart, delivery, corrections and release checks across 25 fresh Ruby processes. Repeat the same histories while changing source freshness and check the assistant’s HTTP replies.
