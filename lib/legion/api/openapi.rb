@@ -129,7 +129,7 @@ module Legion
           { name: 'Lex',           description: 'Auto-registered LEX runner routes' },
           { name: 'Workers',       description: 'Digital worker lifecycle management' },
           { name: 'Teams',         description: 'Team-level worker and cost views' },
-          { name: 'Coldstart',     description: 'Cold-start memory ingestion (requires lex-coldstart + lex-agentic-memory)' },
+          { name: 'Coldstart',     description: 'Personal source approval bindings for the local operator command' },
           { name: 'Gaia',          description: 'Gaia cognitive layer status' },
           { name: 'Apollo',        description: 'Apollo knowledge graph (requires lex-apollo + legion-data)' },
           { name: 'OpenAPI',       description: 'OpenAPI spec endpoint' }
@@ -1406,27 +1406,28 @@ module Legion
           '/api/coldstart/ingest' => {
             post: {
               tags:        ['Coldstart'],
-              summary:     'Ingest a file or directory into agentic memory',
-              description: 'Requires lex-coldstart and lex-agentic-memory to be loaded.',
+              summary:     'Resolve the current person and installation for a local source decision',
+              description: 'The local command manages files. This route accepts no paths, content, agent IDs or caller-selected scopes.',
               operationId: 'coldstartIngest',
               requestBody: {
                 required: true,
                 content:  json_content({
-                                         type:       'object',
-                                         required:   ['path'],
-                                         properties: {
-                                           path:    { type: 'string', description: 'File or directory path to ingest' },
-                                           pattern: { type: 'string', description: 'Glob pattern (directory only)',
-                                         default: '**/{CLAUDE,MEMORY}.md' }
-                                         }
+                                         oneOf: %w[approved revoke].map do |action|
+                                           { type: 'object', required: [action], additionalProperties: false,
+                                             properties: { action => { type: 'boolean', enum: [true] } } }
+                                         end
                                        })
               },
               responses:   {
-                '201' => ok_response('Ingest result', { type: 'object', additionalProperties: true }),
+                '200' => ok_response('Current owner, agent and authorized scope.', {
+                                       type: 'object', required: %w[agent_id owner scope], properties: {
+                                         agent_id: { type: 'string' }, owner: { type: 'string' }, scope: { type: 'string' }
+                                       }
+                                     }),
                 '401' => UNAUTH_RESPONSE,
-                '404' => NOT_FOUND_RESPONSE,
+                '409' => { description: 'Owner scope unavailable' },
                 '422' => UNPROCESSABLE_RESPONSE,
-                '503' => { description: 'lex-coldstart or lex-agentic-memory not loaded' }
+                '503' => { description: 'GAIA is not started' }
               }
             }
           }

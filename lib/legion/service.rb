@@ -97,6 +97,8 @@ module Legion
       end
       setup_cluster if data
 
+      require 'legion/api/default_settings'
+      @api_enabled = api && Legion::Settings[:api][:enabled]
       setup_identity_before_llm(extensions: extensions, transport: transport)
 
       @llm_requested ? setup_llm : Legion::Readiness.mark_skipped(:llm)
@@ -117,7 +119,7 @@ module Legion
       # Re-run identity after full extension load so any providers with autobuild-time
       # registration can upgrade the pre-LLM identity.
       db_available = Legion::Settings[:data][:connected] == true
-      setup_identity if transport || db_available
+      setup_identity if transport || db_available || personal_gaia_listener?
       register_credential_providers if extensions && (transport || db_available)
 
       register_core_tools
@@ -135,10 +137,6 @@ module Legion
 
       prewarm_mcp
 
-      require 'sinatra/base'
-      require 'legion/api/default_settings'
-      api_settings = Legion::Settings[:api]
-      @api_enabled = api && api_settings[:enabled]
       setup_apm if @api_enabled
       setup_api if @api_enabled
       setup_network_watchdog
@@ -595,7 +593,26 @@ module Legion
       return unless gaia_requested? && @gaia_boot_attempted && Legion::Gaia.started?
 
       Legion::Gaia.registry&.rediscover
+      Legion::Gaia.refresh_bootstrap
+      return unless personal_gaia_listener? && !Legion::Gaia.router_mode?
+
+      principal = Legion::Identity::Middleware.system_principal(bind: Legion::Settings[:api][:bind])
+      identity = principal.to_caller_hash.dig(:requested_by, :principal_id)
+      Legion::Gaia.bootstrap_owner(identity: identity) if identity
     end
+
+    # A shared listener has no person at boot. Its first verified human
+    # request will select the owner using the normal request middleware.
+    def personal_gaia_listener?(**)
+      return false unless @api_enabled && gaia_requested? && Legion::Settings[:gaia][:learning][:enabled] == true
+      return false unless Legion::Mode.agent? || Legion::Mode.lite?
+
+      require 'legion/identity/middleware'
+      api = Legion::Settings[:api]
+      api[:enabled] == true && api[:auth].is_a?(Hash) && api[:auth][:enabled] == false &&
+        Legion::Identity::Middleware::LOOPBACK_BINDS.include?(api[:bind])
+    end
+    private :personal_gaia_listener?
 
     def setup_apollo(**)
       log.info 'Setting up Legion::Apollo'
@@ -1028,13 +1045,13 @@ module Legion
       Legion::Dispatch.resume!
       setup_supervision
       load_extensions
-      rediscover_gaia
       Legion::Readiness.mark_ready(:extensions)
 
       # Phase 5: re-run identity resolution after extensions are loaded so that
       # any identity providers registered by lex-identity-* extensions are
       # available to the resolver (mirrors the boot-time ordering).
       setup_identity
+      rediscover_gaia
 
       db_available = Legion::Settings[:data][:connected] == true
       transport_available = Legion::Transport::Connection.session_open?
@@ -1080,7 +1097,7 @@ module Legion
                                                         Legion::Extensions.respond_to?(:require_identity_extensions)
 
       db_available = defined?(Legion::Data) && Legion::Data.respond_to?(:connected?) && Legion::Data.connected?
-      setup_identity if transport || db_available
+      setup_identity if transport || db_available || personal_gaia_listener?
     rescue StandardError => e
       handle_exception(e, level: :warn, operation: 'service.setup_identity_before_llm')
     end

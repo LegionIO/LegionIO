@@ -11,6 +11,8 @@ module Legion
       SKIP_PATHS     = %w[/api/health /api/ready /api/openapi.json /metrics].freeze
       LOOPBACK_BINDS = %w[127.0.0.1 ::1 localhost].freeze
 
+      def self.remote_invocable?(**) = false
+
       def initialize(app, require_auth: false, bind: nil)
         @app          = app
         @require_auth = require_auth
@@ -33,7 +35,7 @@ module Legion
                   else
                     # No auth required (loopback bind, lite mode, etc.).
                     # Set a system-level principal so audit trails always have an identity.
-                    system_principal
+                    @system_principal = Legion::Identity::Middleware.system_principal(bind: @bind, previous: @system_principal)
                   end
 
         env['legion.principal'] = request
@@ -69,6 +71,33 @@ module Legion
 
         true
       end
+
+      # Boot and requests must agree on the local identity even if extension
+      # discovery upgraded the process identity since the previous request.
+      def self.system_principal(bind:, previous: nil, **)
+        attrs = system_identity_attributes(bind: bind)
+        source = Legion::Identity::Request::SOURCE_NORMALIZATION.fetch(attrs[:source], attrs[:source])
+        return previous if previous&.canonical_name == attrs[:canonical_name] && previous.kind == attrs[:kind] && previous.source == source
+
+        Legion::Identity::Request.new(principal_id: "system:#{attrs[:canonical_name]}", **attrs)
+      end
+
+      def self.system_identity_attributes(bind:, **)
+        process = defined?(Legion::Identity::Process) ? Legion::Identity::Process : nil
+        canonical = process&.canonical_name
+        canonical = 'system' if canonical.to_s.strip.empty?
+        kind = process&.kind || :service
+        # Never attribute a shared lite listener's requests to the daemon user.
+        kind = :service if bind && !Legion::Identity::Middleware::LOOPBACK_BINDS.include?(bind)
+        kind = :service if %w[anonymous system unknown default].include?(canonical.to_s.strip.downcase)
+
+        {
+          canonical_name: canonical.to_s,
+          kind:           kind,
+          source:         process&.source || :local
+        }
+      end
+      private_class_method :system_identity_attributes
 
       private
 
@@ -126,47 +155,6 @@ module Legion
         return :service if claims.values_at(:owner_msid, :act, :actor, :purpose).any?
 
         :human
-      end
-
-      def system_principal
-        attrs = system_identity_attributes
-
-        if @system_principal&.canonical_name != attrs[:canonical_name] ||
-           @system_principal&.kind != attrs[:kind] ||
-           @system_principal&.source != Legion::Identity::Request::SOURCE_NORMALIZATION.fetch(attrs[:source], attrs[:source])
-          @system_principal = Legion::Identity::Request.new(
-            principal_id:   "system:#{attrs[:canonical_name]}",
-            canonical_name: attrs[:canonical_name],
-            kind:           attrs[:kind],
-            groups:         [],
-            source:         attrs[:source]
-          )
-        end
-        @system_principal
-      end
-
-      def system_identity_attributes
-        process = defined?(Legion::Identity::Process) ? Legion::Identity::Process : nil
-        canonical = process_value(process, :canonical_name)
-        canonical = 'system' if canonical.to_s.strip.empty?
-        kind = process_value(process, :kind) || :service
-        # Never attribute a shared lite listener's requests to the daemon user.
-        kind = :service if @bind && !LOOPBACK_BINDS.include?(@bind)
-        kind = :service if %w[anonymous system unknown default].include?(canonical.to_s.strip.downcase)
-
-        {
-          canonical_name: canonical.to_s,
-          kind:           kind,
-          source:         process_value(process, :source) || :local
-        }
-      end
-
-      def process_value(process, method_name)
-        return nil unless process.respond_to?(method_name)
-
-        process.public_send(method_name)
-      rescue StandardError
-        nil
       end
     end
   end

@@ -52,7 +52,7 @@ RSpec.describe Legion::API::Middleware::RequestLogger do
     end
 
     %w[/api/gaia/concepts/private-placeholder/feedback /api/gaia/goals/private-placeholder
-       /api/llm/inference /v1/responses /v1/messages /api/auth/callback /api/channels/teams/webhook].each do |path|
+       /api/coldstart/ingest /api/llm/inference /v1/responses /v1/messages /api/auth/callback /api/channels/teams/webhook].each do |path|
       it "does not log raw request fields on #{path}" do
         messages = []
         allow(app.log).to receive(:info) { |message| messages << message }

@@ -306,7 +306,7 @@ module Legion
 
         def sensitive_key?(key)
           name = key.to_s.downcase
-          name.match?(/(?:\A|_)(?:password|secret|token|key|credential|auth)\z/)
+          name == 'approved_sources' || name.match?(/(?:\A|_)(?:password|secret|token|key|credential|auth)\z/)
         end
 
         def print_nested(out, hash, indent: 0)

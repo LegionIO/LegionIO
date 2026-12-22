@@ -10,7 +10,7 @@ module Legion
         include Legion::Logging::Helper
         extend Legion::Logging::Helper
 
-        PRIVATE_PATHS = %w[/api/auth /api/channels /api/gaia /api/llm /v1].freeze
+        PRIVATE_PATHS = %w[/api/auth /api/channels /api/coldstart /api/gaia /api/llm /v1].freeze
 
         # Report only the endpoint family on private surfaces. Paths, headers
         # and queries can all contain personal names, record IDs or tokens.

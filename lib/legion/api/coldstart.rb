@@ -1,49 +1,37 @@
 # frozen_string_literal: true
 
+require 'legion/logging/helper'
+require 'legion/identity/request'
+
 module Legion
   class API < Sinatra::Base
     module Routes
       module Coldstart
-        def self.registered(app)
+        extend Legion::Logging::Helper
+
+        # The local operator command fingerprints the file. The running
+        # service supplies only the current authenticated relationship.
+        def self.registered(app, **)
           app.post '/api/coldstart/ingest' do
-            Legion::Logging.debug "API: POST /api/coldstart/ingest params=#{params.keys}"
+            cache_control :private, :no_store
             body = parse_request_body
-            path = body[:path]
-            if path.nil? || path.empty?
-              Legion::Logging.warn 'API POST /api/coldstart/ingest returned 422: path is required'
-              halt 422, json_error('missing_field', 'path is required', status_code: 422)
+            revoke = body == { revoke: true }
+            unless request.query_string.empty? && (revoke || body == { approved: true })
+              halt 422, json_error('invalid_request', 'Request only an approval or a revocation binding', status_code: 422)
             end
 
-            unless defined?(Legion::Extensions::Coldstart)
-              Legion::Logging.warn 'API POST /api/coldstart/ingest returned 503: lex-coldstart is not loaded'
-              halt 503, json_error('coldstart_unavailable', 'lex-coldstart is not loaded', status_code: 503)
-            end
+            halt 503, json_error('gaia_unavailable', 'GAIA is not started', status_code: 503) unless defined?(Legion::Gaia::Routes) && Legion::Gaia.started?
 
-            unless defined?(Legion::Extensions::Agentic::Memory::Trace)
-              Legion::Logging.warn 'API POST /api/coldstart/ingest returned 503: lex-agentic-memory is not loaded'
-              halt 503, json_error('memory_unavailable', 'lex-agentic-memory is not loaded', status_code: 503)
-            end
+            identity = Legion::Gaia::Routes.authenticated_identity(env: request.env)
+            halt 401, json_error('authentication_required', 'A human principal is required', status_code: 401) unless identity
 
-            runner = Object.new.extend(Legion::Extensions::Coldstart::Runners::Ingest)
-            runner.define_singleton_method(:log) { Legion::Logging } unless runner.respond_to?(:log)
+            principal = Legion::Identity::Request.from_env(request.env)
+            project = principal.to_caller_hash.dig(:requested_by, :project)
+            owner = Legion::Gaia.partner_scope(identity: identity, allow_paused: revoke)
+            scope = Legion::Gaia.bootstrap_scope(identity: identity, project: project, allow_paused: revoke)
+            halt 409, json_error('unavailable', 'This operation is unavailable for the current person', status_code: 409) unless owner && scope
 
-            result = if File.file?(path)
-                       runner.ingest_file(file_path: File.expand_path(path))
-                     elsif File.directory?(path)
-                       runner.ingest_directory(
-                         dir_path: File.expand_path(path),
-                         pattern:  body[:pattern] || '**/{CLAUDE,MEMORY}.md'
-                       )
-                     else
-                       Legion::Logging.warn "API POST /api/coldstart/ingest returned 404: path not found: #{path}"
-                       halt 404, json_error('path_not_found', "path not found: #{path}", status_code: 404)
-                     end
-
-            Legion::Logging.info "API: coldstart ingest completed for path=#{path}"
-            json_response(result, status_code: 201)
-          rescue StandardError => e
-            Legion::Logging.error "API POST /api/coldstart/ingest: #{e.class} — #{e.message}"
-            json_error('execution_error', e.message, status_code: 500)
+            json_response({ agent_id: Legion::Gaia.agent_id, owner: owner, scope: scope })
           end
         end
       end

@@ -141,6 +141,46 @@ The LLM routes use Rack's response completion callback to confirm delivery.
 A provider returning an answer is insufficient. A failed write or client
 disconnect must not count as a delivered response.
 
+### Approve a local source for GAIA
+
+Run the local service and the CLI as the same operating-system user with
+the same settings directory. Start with a document you selected. Previewing
+an explicit Markdown file or directory stays in the CLI and stores nothing.
+Both `legionio coldstart ingest PATH` and `legionio coldstart ingest PATH --dry-run`
+now preview locally. Omitting the path never searches the current directory.
+
+```shell
+legionio coldstart preview ./guide.md
+legionio coldstart ingest ./guide.md --approve
+legionio gaia status --json
+legionio coldstart ingest ./guide.md --revoke
+```
+
+The service supplies the active installation and verified human binding.
+On a personal loopback listener with authentication off it uses the same
+process principal as chat. With authentication enabled, supply the existing
+`--identity-token-file` to the approval and revocation commands. Use `--port`
+or `--tls` when the local listener requires it. A shared listener waits for
+the person to authenticate. The host applies the project already bound to that person, when present.
+These operations work with local storage alone.
+
+Approval authorizes one Markdown or text revision as reference material.
+For a separate release check, use a JSON file and `--purpose release_check`
+on both commands. An optional `--expires-at` accepts an ISO 8601 timestamp
+with a time zone. The command sends only the requested action to
+`POST /api/coldstart/ingest`. A path, document, identity or scope in that
+request is rejected. Knowledge keeps permission metadata in an owner-only
+file under `.knowledge-sources` in the first settings directory. The default
+directory is `~/.legionio/settings`.
+
+GAIA rechecks permission and file revision before use. Reapprove an edited
+or replaced file. Revocation takes effect on the next decision, even if the
+document has already been removed. It applies only to the current person,
+project, path, purpose and approved revision. Approved references can inform a first
+conversation without counting as human observations. Installation progress
+is available under `coldstart` in `legionio gaia status --json`.
+`legionio coldstart status` reports the standalone command process.
+
 ### Test a GAIA partnership
 
 Run `bundle exec ruby spec/support/gaia_client_restart.rb` from this checkout

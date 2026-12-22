@@ -124,7 +124,7 @@ module Legion
       end
 
       def self.private_command?(args:, **)
-        args.intersect?(%w[chat ask gaia]) || args.any? { |arg| arg.start_with?('--identity-token-file', '--identity_token_file') }
+        args.intersect?(%w[chat ask gaia coldstart]) || args.any? { |arg| arg.start_with?('--identity-token-file', '--identity_token_file') }
       end
       private_class_method :private_command?
 
@@ -269,7 +269,7 @@ module Legion
       desc 'schedule SUBCOMMAND', 'Manage schedules'
       subcommand 'schedule', Legion::CLI::Schedule
 
-      desc 'coldstart SUBCOMMAND', 'Cold start bootstrap and Claude memory ingestion'
+      desc 'coldstart SUBCOMMAND', 'Preview local documents or manage personal source approvals'
       subcommand 'coldstart', Legion::CLI::Coldstart
 
       # --- Health & maintenance ---

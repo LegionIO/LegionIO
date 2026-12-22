@@ -11,6 +11,45 @@ RSpec.describe 'Settings API' do
 
   before(:all) { ApiSpecSetup.configure_settings }
 
+  describe 'operator source permissions' do
+    let(:approval) { { path: 'private-selection.md', sha256: '3' * 64, scope: '4' * 64, approved: true } }
+    let(:extensions) { { knowledge: { approved_sources: [approval], enabled: true } } }
+
+    before do
+      allow(Legion::Settings.get).to receive(:to_hash).and_return({ extensions: extensions })
+      allow(Legion::Settings).to receive(:[]).and_call_original
+      allow(Legion::Settings).to receive(:[]).with(:extensions).and_return(extensions)
+    end
+
+    it 'redacts the full array without changing the underlying approvals' do
+      %w[/api/settings /api/settings/extensions].each do |path|
+        get path
+        expect(last_response.status).to eq(200)
+        expect(last_response.body).to include('[REDACTED]', 'enabled')
+        approval.values_at(:path, :sha256, :scope).each { |value| expect(last_response.body).not_to include(value) }
+      end
+      expect(extensions.dig(:knowledge, :approved_sources)).to eq([approval])
+    end
+
+    it 'rejects section replacement, including omitting or changing an installed policy' do
+      expect(Legion::Settings).not_to receive(:set_prop)
+      [nil, {}, { knowledge: { approved_sources: [] } }].each do |value|
+        put '/api/settings/extensions', Legion::JSON.dump({ value: value }), 'CONTENT_TYPE' => 'application/json'
+        expect(last_response.status).to eq(403)
+      end
+    end
+
+    it 'prevents forging the first approval without disabling unrelated updates' do
+      extensions.clear
+      put '/api/settings/extensions', Legion::JSON.dump({ value: { knowledge: { approved_sources: [approval] } } }), 'CONTENT_TYPE' => 'application/json'
+      expect(last_response.status).to eq(403)
+      expect(last_response.body).not_to include(approval[:path])
+      expect(Legion::Settings).to receive(:set_prop).with(:extensions, { sample: { enabled: true } })
+      put '/api/settings/extensions', Legion::JSON.dump({ value: { sample: { enabled: true } } }), 'CONTENT_TYPE' => 'application/json'
+      expect(last_response.status).to eq(200)
+    end
+  end
+
   describe 'GET /api/settings' do
     it 'returns settings with sensitive values redacted' do
       get '/api/settings'

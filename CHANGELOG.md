@@ -2,9 +2,14 @@
 
 ## [1.9.63] - 2026-12-22
 
+### Added
+- Use `legionio coldstart ingest PATH --approve` or `--revoke` to manage one local source for the verified person. Knowledge checks the approval and exact file revision at each decision.
+- Refresh Coldstart after extension discovery and final identity selection on startup and reload. A personal loopback installation can prepare approved sources without inventing a conversation. Shared listeners wait for the verified person.
+
 ### Fixed
 - Check the parent, child and required services before admitting actors. Recheck subscribers at activation. Keep explicit worker counts and register local subscribers once per load.
 - Honor local-only function and module declarations before generic task dispatch or telemetry.
+- Keep file previews local and require an explicit path. The Coldstart API now returns the current owner binding only. It no longer reads caller-selected files or writes shared traces.
 
 ## [1.9.62] - 2026-12-22
 

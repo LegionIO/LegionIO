@@ -8,12 +8,12 @@ module Legion
       module Settings
         extend Legion::Logging::Helper
 
-        SENSITIVE_KEYS = %i[password secret token key cert private_key api_key].freeze
+        SENSITIVE_KEYS = %i[password secret token key cert private_key api_key approved_sources].freeze
         READONLY_SECTIONS = %i[crypt transport identity rbac api].freeze
 
         def self.registered(app, **)
           app.get '/api/settings' do
-            redacted = redact_hash(hash: Legion::Settings.get.to_hash)
+            redacted = redact_hash(hash: Legion::Settings.get.to_hash, sensitive_keys: Legion::API::Routes::Settings::SENSITIVE_KEYS)
             json_response(redacted)
           end
 
@@ -26,7 +26,7 @@ module Legion
             end
 
             value = Legion::Settings[key]
-            value = redact_hash(hash: value) if value.is_a?(Hash)
+            value = redact_hash(hash: value, sensitive_keys: Legion::API::Routes::Settings::SENSITIVE_KEYS) if value.is_a?(Hash)
             json_response({ key: key, value: value })
           end
 
@@ -45,9 +45,21 @@ module Legion
               halt 422, json_error('missing_field', 'value is required', status_code: 422)
             end
 
+            if key == :extensions && Legion::API::Routes::Settings.replaces_knowledge?(value: body[:value])
+              halt 403, json_error('forbidden', 'Knowledge source settings are operator-managed', status_code: 403)
+            end
+
             Legion::Settings.set_prop(key, body[:value])
             log.info "API: updated setting #{key}"
             json_response({ key: key, value: body[:value] })
+          end
+        end
+
+        # PUT replaces the entire section. Omitting an installed policy
+        # would remove it just as surely as submitting a new one.
+        def self.replaces_knowledge?(value:, **)
+          [Legion::Settings.get.to_hash[:extensions], value].any? do |section|
+            section.is_a?(Hash) && (section.key?(:knowledge) || section.key?('knowledge'))
           end
         end
       end

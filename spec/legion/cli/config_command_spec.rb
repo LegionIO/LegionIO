@@ -16,7 +16,7 @@ RSpec.describe Legion::CLI::Config do
     end
 
     context 'keys that should be redacted' do
-      %w[password secret token key credential auth].each do |word|
+      %w[password secret token key credential auth approved_sources].each do |word|
         it "redacts '#{word}'" do
           expect(sensitive?(word)).to be(true)
         end
