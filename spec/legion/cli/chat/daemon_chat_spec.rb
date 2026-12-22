@@ -62,6 +62,45 @@ RSpec.describe Legion::CLI::Chat::DaemonChat do
       expect(chat.caller_context).to eq(source: 'cli', client: 'legion-chat')
     end
 
+    it 'sends exactly the declared daemon fields for a chat turn and a generated follow-up' do
+      allow(Legion::LLM::Call::DaemonClient).to receive(:daemon_url).and_return('http://127.0.0.1:4567')
+      http = instance_double(Net::HTTP)
+      allow(Net::HTTP).to receive(:new).with('127.0.0.1', 4567, any_args).and_return(http)
+      allow(http).to receive(:use_ssl=)
+      allow(http).to receive(:open_timeout=)
+      allow(http).to receive(:read_timeout=)
+      requests = []
+      allow(http).to receive(:request) do |request|
+        expect(request).to be_a(Net::HTTP::Post)
+        expect(request.path).to eq('/api/llm/inference')
+        expect(request['Authorization']).to be_nil
+        requests << Legion::JSON.load(request.body)
+        instance_double(Net::HTTPOK, code: '200', body: Legion::JSON.dump({ data: { content: 'reply' } }))
+      end
+      tool = Class.new do
+        def self.tool_name = 'lookup'
+        def self.description = 'Look up an item'
+        def self.parameters = { type: 'object' }
+      end
+
+      chat.with_tools(tool)
+      chat.send_turn(message: 'first')
+      chat.ask('generated follow-up')
+
+      shared = {
+        tools:           [{ name: 'lookup', description: 'Look up an item', parameters: { type: 'object' } }],
+        model:           'claude-sonnet-4-6',
+        provider:        'bedrock',
+        caller:          { source: 'cli', client: 'legion-chat' },
+        conversation_id: chat.conversation_id
+      }
+      first = { role: 'user', content: 'first' }
+      history = [first, { role: 'assistant', content: 'reply' }, { role: 'user', content: 'generated follow-up' }]
+      first_body = shared.merge(messages: [first])
+      next_body = shared.merge(messages: history)
+      expect(requests).to eq([first_body, next_body])
+    end
+
     it 'passes caller and conversation_id to DaemonClient.inference' do
       stub_inference
       chat.ask('test')
