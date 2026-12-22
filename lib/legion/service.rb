@@ -125,9 +125,7 @@ module Legion
       register_core_tools
 
       rediscover_gaia
-
-      # The Memory trace listener is provided only by the optional lex-agentic-memory plugin.
-      Legion::Extensions::Agentic::Memory::Trace::Helpers::ErrorTracer.setup if defined?(Legion::Extensions::Agentic::Memory::Trace::Helpers::ErrorTracer)
+      setup_memory_tracing
 
       Legion::Crypt.cs if crypt
 
@@ -911,7 +909,9 @@ module Legion
       log.info('Legion::Service.shutdown was called')
       Legion::Settings[:client][:ready] = false
       Legion::Settings[:client][:shutting_down] = true
-      Legion::Events.emit('service.shutting_down')
+      prepare_memory_checkpoint
+      notification = @memory_checkpoint ? { checkpoint_deferred: true } : {}
+      Legion::Events.emit('service.shutting_down', **notification)
 
       shutdown_network_watchdog
       shutdown_audit_archiver
@@ -978,6 +978,7 @@ module Legion
       log.info 'Legion::Service.reload was called'
       Legion::Settings[:client][:ready] = false
       Legion::Settings[:client][:shutting_down] = true
+      prepare_memory_checkpoint
 
       shutdown_network_watchdog
       shutdown_api
@@ -1052,6 +1053,7 @@ module Legion
       # available to the resolver (mirrors the boot-time ordering).
       setup_identity
       rediscover_gaia
+      setup_memory_tracing
 
       db_available = Legion::Settings[:data][:connected] == true
       transport_available = Legion::Transport::Connection.session_open?
@@ -1221,6 +1223,53 @@ module Legion
       !Legion::Gaia.shutdown_pending? && !Legion::Gaia.started?
     end
 
+    def setup_memory_tracing(**)
+      return unless defined?(Legion::Extensions::Agentic::Memory::Trace::Helpers::ErrorTracer)
+      return unless Legion::Extensions.extension_handle('lex-agentic-memory')&.dispatchable?
+
+      tracer = Legion::Extensions::Agentic::Memory::Trace::Helpers::ErrorTracer
+      tracer.setup
+      @error_tracer = tracer if tracer.respond_to?(:flush) && tracer.respond_to?(:active?) && tracer.active?
+    end
+
+    # Only an active, cooperating Memory installation owns this checkpoint.
+    # Capture the binding before GAIA releases its in-process generation.
+    def prepare_memory_checkpoint(**)
+      return if @memory_checkpoint
+      return unless defined?(Legion::Extensions::Agentic::Memory::Trace::Helpers::Snapshot)
+
+      snapshot = Legion::Extensions::Agentic::Memory::Trace::Helpers::Snapshot
+      return unless snapshot.respond_to?(:prepare_checkpoint) && snapshot.respond_to?(:checkpoint_after_drain)
+
+      @memory_checkpoint = snapshot if snapshot.prepare_checkpoint == true
+    end
+
+    def retire_extensions(deadline:, initiator:, **)
+      unless @checkpoint_writers_drained
+        status = Legion::Extensions.shutdown(deadline: deadline, initiator: initiator, reopen_dispatch: false)
+        return status if %i[quiescing interrupted].include?(status)
+        return :drained unless @memory_checkpoint || @error_tracer
+
+        @checkpoint_writers_drained = true
+      end
+      return :quiescing if ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) >= deadline
+
+      if @error_tracer&.active?
+        result = @error_tracer.shutdown
+        return :quiescing if result.is_a?(Hash) && result[:success] == false
+      end
+      @error_tracer = nil
+      return :drained unless @memory_checkpoint
+      return :quiescing if ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) >= deadline
+
+      receipt = @memory_checkpoint.checkpoint_after_drain
+      return :drained if receipt.is_a?(Hash) && receipt[:success] == true
+
+      log.warn 'The Memory checkpoint is pending. Keeping local storage open for retry.'
+      :quiescing
+    end
+    private :setup_memory_tracing, :prepare_memory_checkpoint, :retire_extensions
+
     def drain_extensions(**)
       timeout = Legion::Settings[:extensions][:shutdown_timeout]
       unless timeout.is_a?(Numeric) && timeout.real? && timeout.finite? && timeout.positive?
@@ -1257,12 +1306,15 @@ module Legion
       initiator = Thread.current
       worker = @extension_drain ||= Thread.new do
         Thread.current.report_on_exception = false
-        status = Legion::Extensions.shutdown(deadline: deadline, initiator: initiator, reopen_dispatch: false)
-        %i[quiescing interrupted].include?(status) ? status : :drained
+        retire_extensions(deadline: deadline, initiator: initiator)
       end
       return :waiting unless worker.join(remaining)
 
       status = worker.value
+      if status == :drained
+        @memory_checkpoint = nil
+        @checkpoint_writers_drained = false
+      end
       @extension_drain = nil
       status
     ensure

@@ -129,6 +129,117 @@ RSpec.describe Legion::Service do
       expect(Legion::Crypt::JwksClient).to have_received(:stop_background_refresh!).once
     end
 
+    describe 'the optional Memory checkpoint' do
+      let(:snapshot) { Module.new }
+
+      before { stub_const('Legion::Extensions::Agentic::Memory::Trace::Helpers::Snapshot', snapshot) }
+
+      it 'leaves a legacy event-only implementation unchanged' do
+        expect(snapshot).not_to receive(:prepare_checkpoint)
+        service.shutdown
+        expect(Legion::Events).to have_received(:emit).with('service.shutting_down')
+        expect(Legion::Cache).to have_received(:shutdown).once
+      end
+
+      it 'does not wait for an unbound or disabled plugin' do
+        allow(snapshot).to receive(:prepare_checkpoint).and_return(false)
+        expect(snapshot).not_to receive(:checkpoint_after_drain)
+        service.shutdown
+        expect(Legion::Events).to have_received(:emit).with('service.shutting_down')
+        expect(Legion::Cache).to have_received(:shutdown).once
+      end
+
+      it 'waits for both sets of writers, then saves once before storage closes' do
+        expect(snapshot).to receive(:prepare_checkpoint).ordered.and_return(true)
+        expect(Legion::Events).to receive(:emit).with('service.shutting_down', checkpoint_deferred: true).ordered
+        expect(service).to receive(:drain_gaia).ordered.and_return(true)
+        expect(Legion::Extensions).to receive(:shutdown).ordered
+        expect(snapshot).to receive(:checkpoint_after_drain).ordered.and_return({ success: true })
+        expect(Legion::Cache).to receive(:shutdown).ordered
+        2.times { service.shutdown }
+      end
+
+      %i[shutdown reload].each do |action|
+        it "keeps storage open for an unacknowledged #{action} checkpoint and retries only the save" do
+          allow(snapshot).to receive(:prepare_checkpoint).and_return(true)
+          allow(snapshot).to receive(:checkpoint_after_drain).and_return({ success: false }, { success: true })
+          expect(Legion::Data).not_to receive(:shutdown)
+          expect(service.public_send(action)).to eq(stopped: false, quiescing: true, component: :extensions)
+          expect(Legion::Cache).not_to have_received(:shutdown)
+          service.shutdown
+          expect(snapshot).to have_received(:prepare_checkpoint).once
+          expect(snapshot).to have_received(:checkpoint_after_drain).twice
+          expect(Legion::Extensions).to have_received(:shutdown).once
+          expect(Legion::Cache).to have_received(:shutdown).once
+        end
+      end
+
+      it 'rejoins an overdue checkpoint without starting a second write or preparing it again' do
+        entered = Queue.new
+        release = Queue.new
+        allow(Legion::Settings).to receive(:[]).with(:extensions).and_return(shutdown_timeout: 0.1)
+        allow(snapshot).to receive(:prepare_checkpoint).and_return(true)
+        allow(snapshot).to receive(:checkpoint_after_drain) do
+          entered << true
+          release.pop(timeout: 5)
+          { success: true }
+        end
+        expect(service.shutdown).to include(quiescing: true)
+        expect(entered.pop(timeout: 2)).to be(true)
+        expect(service.shutdown).to include(quiescing: true)
+        expect(Legion::Cache).not_to have_received(:shutdown)
+        release << true
+        service.instance_variable_get(:@extension_drain).join(2)
+        service.shutdown
+        expect(snapshot).to have_received(:prepare_checkpoint).once
+        expect(snapshot).to have_received(:checkpoint_after_drain).once
+        expect(Legion::Cache).to have_received(:shutdown).once
+      ensure
+        release << true
+        service.instance_variable_get(:@extension_drain)&.join(2)
+      end
+    end
+
+    describe 'Memory error counters' do
+      let(:tracer) { Module.new }
+      let(:handle) { double('Memory', dispatchable?: true) }
+
+      before do
+        stub_const('Legion::Extensions::Agentic::Memory::Trace::Helpers::ErrorTracer', tracer)
+        allow(Legion::Extensions).to receive(:extension_handle).with('lex-agentic-memory').and_return(handle)
+        allow(tracer).to receive(:setup)
+        allow(tracer).to receive(:active?).and_return(true)
+      end
+
+      it 'does not start a disabled package or retire a legacy worker through the new contract' do
+        allow(handle).to receive(:dispatchable?).and_return(false)
+        service.send(:setup_memory_tracing)
+        expect(tracer).not_to have_received(:setup)
+        allow(handle).to receive(:dispatchable?).and_return(true)
+        service.send(:setup_memory_tracing)
+        expect(tracer).not_to receive(:shutdown)
+        service.shutdown
+        expect(tracer).to have_received(:setup).once
+      end
+
+      it 'retries failed counter persistence before saving the snapshot without draining actors again' do
+        allow(tracer).to receive(:flush)
+        service.send(:setup_memory_tracing)
+        snapshot = stub_const('Legion::Extensions::Agentic::Memory::Trace::Helpers::Snapshot', Module.new)
+        allow(snapshot).to receive(:prepare_checkpoint).and_return(true)
+        allow(snapshot).to receive(:checkpoint_after_drain).and_return({ success: true })
+        allow(tracer).to receive(:shutdown).and_return({ success: false }, { success: true })
+        expect(service.reload).to include(quiescing: true, component: :extensions)
+        expect(snapshot).not_to have_received(:checkpoint_after_drain)
+        expect(Legion::Cache).not_to have_received(:shutdown)
+        service.shutdown
+        expect(Legion::Extensions).to have_received(:shutdown).once
+        expect(tracer).to have_received(:shutdown).twice
+        expect(snapshot).to have_received(:checkpoint_after_drain).once
+        expect(Legion::Cache).to have_received(:shutdown).once
+      end
+    end
+
     it 'shuts down the network watchdog first' do
       service.shutdown
       expect(service).to have_received(:shutdown_network_watchdog)
