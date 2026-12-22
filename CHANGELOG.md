@@ -13,6 +13,7 @@
 - During shutdown and reload, drain active writers, flush technical error counters and save the bound Memory checkpoint. Keep storage open for retry after a failed write.
 - Send eligible task completions to Learning once and suppress private work before dispatch. Refresh the observer on reload.
 - Use the authenticated request identity for Knowledge queries and retrieval. A body field cannot select a different person.
+- Report live Mesh capabilities and peer counts without reusing a stale discovery response.
 
 ## [1.9.62] - 2026-12-22
 

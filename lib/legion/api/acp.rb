@@ -31,14 +31,12 @@ module Legion
         end
 
         def discover_capabilities
-          if defined?(Legion::Extensions::Mesh::Helpers::Registry)
-            Legion::Extensions::Mesh::Helpers::Registry.new.capabilities.keys.map(&:to_s)
-          else
-            []
-          end
-        rescue StandardError => e
-          Legion::Logging.warn "Acp#discover_capabilities failed: #{e.message}"
-          []
+          return [] unless defined?(Legion::Extensions::Mesh::Helpers::Registry.instance)
+
+          registry = Legion::Extensions::Mesh::Helpers::Registry.instance
+          return [] unless registry.respond_to?(:live_capabilities)
+
+          registry.live_capabilities.map(&:to_s)
         end
 
         def find_task(id)
