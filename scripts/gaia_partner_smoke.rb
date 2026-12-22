@@ -78,7 +78,7 @@ module GaiaPartnerSmoke
     Legion::Settings.load(config_dir: Dir.pwd)
   end
 
-  def with_host(agent:, learning: {}, callable: nil, auth_enabled: true, **)
+  def with_host(agent:, learning: {}, callable: nil, auth_enabled: true, **options)
     isolate!
     require 'legion'
     require 'legion/crypt'
@@ -104,7 +104,7 @@ module GaiaPartnerSmoke
     begin
       Legion::Data::Local.setup(database: File.absolute_path('test.sqlite3'))
       Legion::Apollo::Local.start
-      Legion::Gaia.boot(agent_id: agent)
+      options[:startup] ? options[:startup].call(agent: agent) : Legion::Gaia.boot(agent_id: agent)
       raise 'GAIA learning storage unavailable' unless Legion::Gaia.status[:learning_ready]
 
       configure_provider(callable: callable)

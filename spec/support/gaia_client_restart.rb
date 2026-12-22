@@ -19,10 +19,11 @@ module GaiaClientRestart
     { original: 'one', swapped: 'one', replica: 'two' }.each do |order, agent|
       Dir.mktmpdir('review-', root) do |home|
         trained = worker(home: home, agent: agent, phase: 'learn', order: order)
-        raise 'Training did not finish' unless trained.fetch(:learned) == 8
+        raise 'Training did not finish' unless trained.fetch(:learned) == 12
 
         # Start a clean VM with only the installation directory carried over.
         results[order] = worker(home: home, agent: agent, phase: 'review', order: order).fetch(:choices)
+        results[:corrected] = worker(home: home, agent: agent, phase: 'corrected', order: order) if order == :original
       end
     end
     Dir.mktmpdir('review-', root) do |home|
@@ -31,11 +32,36 @@ module GaiaClientRestart
     Dir.mktmpdir('review-', root) do |home|
       results[:loopback] = worker(home: home, agent: 'loopback', phase: 'loopback', order: :original).fetch(:loopback)
     end
+    Dir.mktmpdir('review-', root) do |home|
+      results[:coldstart] = worker(home: home, agent: 'orchard', phase: 'arrival', order: :original)
+      results[:graduation] = worker(home: home, agent: 'orchard', phase: 'return', order: :original)
+      results[:after_removal] = worker(home: home, agent: 'orchard', phase: 'forget', order: :original)
+    end
+    results[:shared] = shared_pair(root: root)
     raise 'Choices did not follow history' unless results[:original].uniq.size == 2 && results[:swapped] == results[:original].reverse
     raise 'Instance name changed the choice' unless results[:replica] == results[:original]
 
     results
   end
+
+  # The two agents share one fully migrated backend. Their Data Local,
+  # Apollo, signing keys, case permissions and relationships stay separate.
+  def self.shared_pair(root:)
+    Dir.mktmpdir('review-', root) do |shared|
+      worker(home: shared, agent: 'schema', phase: 'schema', order: :setup)
+      pair = { stale_contract: 'first', stale_sample: 'second' }
+      homes = pair.transform_values { Dir.mktmpdir('review-', shared) }
+      results = {}
+      %w[intent measure apply withdrawn].each do |phase|
+        pair.each do |order, agent|
+          results[order] ||= {}
+          results[order][phase.to_sym] = worker(home: homes.fetch(order), agent: agent, phase: phase, order: order)
+        end
+      end
+      results
+    end
+  end
+  private_class_method :shared_pair
 
   def self.worker(home:, agent:, phase:, order:, **)
     env = {
@@ -43,7 +69,7 @@ module GaiaClientRestart
       'BUNDLE_GEMFILE' => Bundler.default_gemfile.expand_path.to_s,
       'BUNDLE_LOCKFILE' => Bundler.default_lockfile.expand_path.to_s,
       'BUNDLE_FROZEN' => 'true', 'BUNDLE_IGNORE_CONFIG' => 'true', 'LEGION_DNS_BOOTSTRAP' => 'false',
-      'LEGION_MODE' => 'lite', 'RACK_ENV' => 'test', 'LANG' => 'en_US.UTF-8'
+      'LEGION_MODE' => phase == 'schema' ? 'infra' : 'lite', 'RACK_ENV' => 'test', 'LANG' => 'en_US.UTF-8'
     }
     path = Bundler.settings.path
     env['BUNDLE_PATH'] = File.expand_path(path.base_path, Bundler.root) unless path.use_system_gems?
@@ -51,7 +77,10 @@ module GaiaClientRestart
     out, err, status = Open3.capture3(env, RbConfig.ruby, '-rbundler/setup', script, agent, phase, order.to_s, chdir: home, unsetenv_others: true)
     unless status.success?
       location = err.lines.filter_map { |line| line[%r{gaia_client_restart/\w+\.rb:\d+}] }.first
-      raise "#{phase} failed for #{order} (#{status.exitstatus}) at #{location}"
+      source = err[/[\w-]+\.rb:\d+:in [^\n]*\(([\w:]+)\)$/]
+      detail = source && [source.split(':in').first, source[/\(([\w:]+)\)$/, 1]].join(' ')
+      count = err[/dispatch count \d+ HTTP \d{3}/]
+      raise "#{phase} failed for #{order} (#{status.exitstatus}) at #{location} #{detail} #{count}".strip
     end
 
     line = out.lines.find { |row| row.start_with?('ACCEPTED ') }

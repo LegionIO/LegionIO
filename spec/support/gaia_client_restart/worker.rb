@@ -13,15 +13,14 @@ class ClientRestart
 
   def run(agent:, phase:, order:, **)
     @server = ReviewServer.new
-    @server.open(agent: agent, interpret: phase == 'interpret', signed: phase != 'loopback') do
-      return loopback if phase == 'loopback'
-
+    @server.open(agent: agent, interpret: phase == 'interpret') do
       @owners = (PEOPLE + ['stranger']).to_h { |person| [person, @server.owner(person: person)] }
       raise 'Same display name collapsed different principals' unless @owners.values.uniq.size == @owners.size
 
       case phase
       when 'learn' then teach(order: order)
-      when 'review' then review
+      when 'review' then record_attempts { review }
+      when 'corrected' then record_attempts { corrected }
       when 'interpret' then interpret
       else raise 'Unknown phase'
       end
@@ -32,6 +31,19 @@ class ClientRestart
 
   def profile(person:)
     Legion::Gaia.mind_report(identity: @owners.fetch(person))
+  end
+
+  def activity(person:)
+    status = nil
+    identity = @server.owner(person: person) { |report| status = report.fetch(:activity) }
+    raise 'Activity crossed scopes' unless identity == @owners.fetch(person)
+
+    status
+  end
+
+  def dialogue(person:)
+    store = Legion::Gaia::Mind::Store.new(database: Legion::Data::Local.connection, agent_id: Legion::Gaia.agent_id)
+    store.read(identity: @owners.fetch(person)).fetch(:contexts).find { |row| row[:key] == Legion::Gaia::Mind::Experience::GLOBAL }
   end
 
   def payload(route:, text:)
@@ -48,9 +60,14 @@ class ClientRestart
     body = { model: ReviewProvider::MODEL, conversation_id: 'same-thread', request_id: id, stream: stream }
     body.merge!(payload(route: route, text: text)).merge!(options).compact!
     previous = @server.provider.requests.size
+    @attempts&.clear
     owner, response = @server.post(person: person, path: ROUTES.fetch(route), body: body, disconnect: disconnect)
     raise 'Caller identity changed' unless owner == @owners.fetch(person)
-    raise "Unexpected dispatch count for #{route}" unless @server.provider.requests.size == previous + 1
+
+    calls = @server.provider.requests.size - previous
+    raise "Unexpected #{route} dispatch count #{calls} HTTP #{response&.code}" unless calls == 1
+
+    verify_attempt(route: route, id: id) if @attempts
 
     messages = @server.provider.requests.last.fetch(:messages)
     @system = messages.filter_map { |role, content| content if role == :system }.join("\n")
@@ -59,6 +76,7 @@ class ClientRestart
     raise "#{route} returned HTTP #{response.code}" unless response.code == '200'
     raise "#{route} did not return the fixture reply" unless response.body.include?(ReviewProvider::REPLY)
 
+    yield response if block_given?
     wire_id(route: route, response: response, stream: stream)
   end
 
@@ -118,13 +136,7 @@ class ClientRestart
     { interpreted: requests.size }
   end
 
-  def loopback
-    require 'legion/identity/process'
-    Legion::Identity::Process.bind!(nil, { id: 'local-test', canonical_name: 'local-reader', kind: :human, source: :local })
-    person = 'local-reader'
-    @owners = { person => @server.owner(person: person) }
-    raise 'Unexpected loopback principal' unless @owners[person] == 'system:local-reader'
-
+  def loopback(person:)
     # The built-in CLI sends a system prefix and a conversation ID, without a
     # per-turn request ID. Its generated follow-up is not a human action.
     history = [{ role: 'system', content: 'Check a proposed release.' }, { role: 'user', content: 'I prefer short answers.' }]
@@ -148,6 +160,8 @@ class ClientRestart
   end
 
   def teach(order:)
+    path = File.absolute_path('operational.log')
+    Legion::Logging.setup(level: 'debug', format: :json, log_file: path, log_stdout: false, async: false)
     histories = GaiaPartnerSmoke::HISTORIES.values
     histories = histories.reverse if order == 'swapped'
     PEOPLE.zip(histories).each do |person, history|
@@ -157,15 +171,27 @@ class ClientRestart
       raise 'Baseline turn missing' unless profile(person: person).fetch(:observations) == 1 && Legion::Gaia.heartbeat.dig(:individuality, :recorded)
       raise 'The baseline request already had preferences' if @system.match?(/rollback|upgrade|concise|detailed/i)
 
-      history.zip(%i[chat responses messages]).each_with_index do |(text, route), index|
+      chosen, rejected = history == GaiaPartnerSmoke::HISTORIES.values.first ? %w[rollback upgrade] : %w[upgrade rollback]
+      choices = ["For releases, I rejected #{rejected} first.", "For releases, I chose #{chosen} over #{rejected}."]
+      turns = [history.first, *choices, *history.drop(1)]
+      turns.zip(%i[chat responses messages native chat]).each_with_index do |(text, route), index|
         delivered(person: person, id: "past-#{index}", route: route, text: text, stream: index.odd?)
       end
-      goal = profile(person: person).fetch(:selected_goal)
-      raise 'Expected a self-originated prevention goal' unless goal.values_at(:kind, :origin, :explicit) == ['prevention', 'self', false]
-    end
-    raise 'Lost or double-counted teaching turns' unless teaching_receipts.size == 6
+      logs = File.read(path)
+      raise 'No operational traffic during training' unless logs.include?('chat')
+      raise 'Operational logging retained human input' if [QUESTION, *turns].any? { |text| logs.include?(text) }
 
-    { learned: 8 }
+      votes = dialogue(person: person).fetch(:choices)
+      raise 'The rejection was misattributed' unless votes.first.values_at(:action, :outcome) == [rejected, 'rejected']
+      raise 'The choice was misattributed' unless votes.last.values_at(:winner, :loser) == [chosen, rejected]
+
+      goal = profile(person: person).fetch(:selected_goal)
+      raise 'Missing self-originated prevention goal' unless goal.values_at(:kind, :origin, :explicit, :focus) == ['prevention', 'self', false, chosen]
+      raise 'Lost the reason for prioritizing a check' unless profile(person: person).dig(:decision, :reason) == :prevention
+    end
+    raise 'Lost or double-counted teaching turns' unless teaching_receipts.size == 10
+
+    { learned: PEOPLE.sum { |person| profile(person: person).fetch(:observations) } }
   end
 
   def teaching_receipts
@@ -186,12 +212,12 @@ class ClientRestart
   end
 
   def review
-    raise 'Receipt history did not reload' unless teaching_receipts.size == 6
+    raise 'Receipt history did not reload' unless teaching_receipts.size == 10
 
     prepare
     choices = PEOPLE.map do |person|
       report = profile(person: person)
-      raise 'Personal history did not reload' unless report[:observations] == 4 && report.fetch(:preparations).one?
+      raise 'Personal history did not reload' unless report[:observations] == 6 && report.fetch(:preparations).one?
 
       preparation = report.fetch(:preparations).first
       style = report.fetch(:preferences).fetch('verbosity')
@@ -213,6 +239,8 @@ class ClientRestart
     end
     verify_isolation
     verify_correction
+    reverse_priority
+    verify_failed_attempt
     { choices: choices }
   end
 
@@ -236,7 +264,11 @@ class ClientRestart
     submit(person: person, id: 'review-chat-false')
     submit(person: person, id: 'review-chat-false', text: 'I prefer long answers.')
     submit(person: person, id: 'generated', route: :native, caller: { source: 'internal', client: 'legion-chat' })
-    submit(person: person, id: 'quoted', metadata: { quoted: true })
+    submit(person: person, id: 'agent', route: :messages, metadata: { agent: true })
+    submit(person: person, id: 'regenerated', metadata: { regenerated: true })
+    submit(person: person, id: 'quoted', metadata: { quoted: true, document: true })
+    submit(person: person, id: 'replay', metadata: { replayed: true },
+           messages: [{ role: 'user', content: QUESTION }, { role: 'assistant', content: ReviewProvider::REPLY }, { role: 'user', content: QUESTION }])
     submit(person: person, id: 'private', metadata: { gaia_private: true })
     submit(person: person, id: 'continuation', route: :responses, input: [
              { role: 'user', content: 'I prefer long answers.' },
@@ -248,6 +280,7 @@ class ClientRestart
     raise 'An excluded request was credited' unless GaiaPartnerSmoke.receipts.size == count
 
     verify_interruption(person: person)
+    verify_policy_change(person: person)
 
     submit(person: 'stranger', id: 'review-chat-false')
     raise 'Personalized a stranger' if @system.match?(/rollback|upgrade|concise|detailed/i) || profile(person: 'stranger').fetch(:goals).any?
@@ -256,16 +289,57 @@ class ClientRestart
   end
 
   # Provider accounting and human receipt confirmation have different owners.
-  # Capture identifiers only, on the existing in-process transport.
-  def verify_interruption(person:)
-    events = Hash.new { |hash, id| hash[id] = [] }
+  # Capture identifiers and accounting metadata on the in-process transport.
+  def record_attempts
+    @attempts = []
     queue = Legion::Transport::Connection.channel.queue_declare_without_recording_topology('review-observer')
     queue.bind('llm.audit', routing_key: 'audit.prompt.chat')
     queue.bind('llm.metering', routing_key: 'metering.chat')
     consumer = queue.subscribe(manual_ack: false) do |delivery, _properties, payload|
-      events[Legion::JSON.load(payload).fetch(:request_id)] << delivery.routing_key
+      event = Legion::JSON.load(payload)
+      metadata = event.slice(:conversation_id, :status, :provider_submitted, :finish_reason, :input_tokens, :output_tokens, :total_tokens, :cost_usd)
+      @attempts << [event.fetch(:request_id), delivery.routing_key, metadata.merge(category: event.dig(:error, :category))]
     end
+    yield
+  ensure
+    consumer&.cancel
+    @attempts = nil
+  end
+
+  def verify_attempt(route:, id:)
+    ids = @attempts.map(&:first).uniq
+    raise 'Expected prompt audit and meter for each attempt' unless @attempts.map { |row| row[1] }.sort == %w[audit.prompt.chat metering.chat]
+    raise 'Unpaired provider attempt' unless ids.one? && !ids.first.to_s.empty?
+    raise 'Lost Chat correlation' if route == :chat && ids.first != id
+  end
+
+  def verify_failed_attempt
+    person = PEOPLE.first
+    @attempts.clear
+    before = profile(person: person).fetch(:observations)
+    receipts = GaiaPartnerSmoke.receipts.size
+    attempts = @server.provider.requests.size
+    @server.provider.fail_provider = true
+    body = { model: ReviewProvider::MODEL, conversation_id: 'same-thread', request_id: 'failed', stream: false }
+    _, response = @server.post(person: person, path: ROUTES.fetch(:chat), body: body.merge(payload(route: :chat, text: QUESTION)))
+    raise 'Provider failure was hidden' unless response.code == '503' && @server.provider.requests.size == attempts + 1
+
+    verify_attempt(route: :chat, id: 'failed')
+    @attempts.each do |_, route, metadata|
+      expected = { conversation_id: 'same-thread', status: 'failed', category: 'execution', provider_submitted: true }
+      expected[:finish_reason] = 'error' if route == 'audit.prompt.chat'
+      raise 'Failed request reported usage or delivery' unless metadata == expected
+    end
+    raise 'A failed reply was delivered' unless GaiaPartnerSmoke.receipts.size == receipts
+    raise 'The request was not learned once' unless profile(person: person)[:observations] == before + 1
+    raise 'Missing human event on failed delivery' unless Legion::Gaia.heartbeat[:exchange_id] == 'failed'
+  end
+
+  def verify_interruption(person:)
+    @server.provider.repeat_terminal = true
     delivered(person: person, id: 'control', stream: true)
+    @server.provider.repeat_terminal = false
+    delivered(person: person, id: 'same-text', stream: true)
     count = GaiaPartnerSmoke.receipts.size
     before = profile(person: person).fetch(:observations)
     submit(person: person, id: 'aborted', stream: true, disconnect: true)
@@ -274,10 +348,62 @@ class ClientRestart
     Legion::Gaia.heartbeat
     raise 'False delivery credit' unless GaiaPartnerSmoke.receipts.size == count
     raise 'Credited a disconnected client' if GaiaPartnerSmoke.receipts.any? { |row| row[:exchange_id] == 'aborted' }
-    raise 'Missing provider attempt' unless events.keys.sort == %w[aborted control]
-    raise 'Expected one prompt audit and one meter per attempt' unless events.values.all? { |types| types.sort == %w[audit.prompt.chat metering.chat] }
+  end
+
+  def verify_policy_change(person:)
+    # Revoke learning after the provider yields real text but before its
+    # terminal chunk. The HTTP reply can finish without awarding credit.
+    learning = Legion::Settings[:gaia][:learning]
+    previous = learning.fetch(:enabled)
+    @server.provider.after_text = -> { learning[:enabled] = false }
+    count = GaiaPartnerSmoke.receipts.size
+    submit(person: person, id: 'paused', stream: true)
+    raise 'Policy never changed during generation' if learning[:enabled]
+    raise 'A withdrawn delivery was credited' unless GaiaPartnerSmoke.receipts.size == count
   ensure
-    consumer&.cancel
+    learning[:enabled] = previous
+    @server.provider.after_text = nil
+    Legion::Gaia.heartbeat
+  end
+
+  def reverse_priority
+    person, peer = PEOPLE
+    formerly = profile(person: person)
+    untouched = profile(person: peer)
+    from = formerly.fetch(:selected_goal).fetch(:focus)
+    to = from == 'rollback' ? 'upgrade' : 'rollback'
+    link = delivered(person: person, id: 'prior-check', route: :responses, stream: true)
+    text = "For releases, stop prioritizing #{from}. For releases, always check #{to} first."
+    correction = { person: person, id: 'switch', text: text, route: :responses, conversation_id: nil, previous_response_id: link }
+    delivered(**correction)
+    submit(**correction)
+    raise 'A replay queued another correction' unless Legion::Gaia.sensory_buffer.empty?
+
+    changed = correct_check(person: person, expected: to, id: 'after-switch')
+    raise 'The correction applied more than once' unless changed[:observations] == formerly[:observations] + 3
+    raise 'Changed unrelated preferences' unless changed[:preferences] == formerly[:preferences]
+    raise 'Changed the other owner' unless profile(person: peer).slice(:selected_goal, :preferences) == untouched.slice(:selected_goal, :preferences)
+  end
+
+  def correct_check(person:, expected:, id:)
+    delivered(person: person, id: id)
+    markers = Legion::Gaia::Mind::Preparation::STEPS.slice('rollback', 'upgrade')
+    checks = markers.filter_map { |label, marker| label if @system.include?(marker) }
+    raise 'The actual first check did not switch' unless checks == [expected]
+
+    report = profile(person: person)
+    raise 'Missing reason for the new check' unless report.dig(:decision, :reason) == :explicit_priority
+
+    report
+  end
+
+  def corrected
+    person = PEOPLE.first
+    report = correct_check(person: person, expected: 'upgrade', id: 'restored-check')
+    detail = Legion::Extensions::Mesh::Helpers::PreferenceProfile::INSTRUCTION_MAP.fetch(:verbosity).fetch(:detailed)
+    raise 'Discarded the unrelated correction' unless @system.include?(detail)
+
+    { focus: report.dig(:selected_goal, :focus), verbosity: report.dig(:preferences, 'verbosity') }
   end
 
   def verify_correction
@@ -299,6 +425,10 @@ class ClientRestart
     completed = GaiaPartnerSmoke.receipts.select { |row| row[:status] == 'completed' }
     raise 'Feedback attached to the wrong reply' unless completed.one? && completed.first[:response_id] == link
 
+    old_style = style == 'concise' ? 'Actually, I prefer short answers.' : 'Actually, I prefer detailed answers.'
+    submit(person: person, id: 'late', route: :responses, text: old_style, conversation_id: nil, previous_response_id: link)
+    raise 'Late reply reopened a completed correction' unless profile(person: person)[:observations] == observations && Legion::Gaia.sensory_buffer.empty?
+
     delivered(person: person, id: 'after-correction')
     expected = style == 'concise' ? :detailed : :concise
     markers = Legion::Extensions::Mesh::Helpers::PreferenceProfile::INSTRUCTION_MAP.fetch(:verbosity)
@@ -312,6 +442,14 @@ class ClientRestart
 end
 
 if $PROGRAM_NAME == __FILE__
-  result = ClientRestart.new.run(agent: ARGV.fetch(0), phase: ARGV.fetch(1), order: ARGV.fetch(2))
+  require_relative 'coldstart'
+  require_relative 'release'
+  phase = ARGV.fetch(1)
+  scenario = case phase
+             when *ColdstartReview::PHASES then ColdstartReview
+             when *ReleaseReview::PHASES then ReleaseReview
+             else ClientRestart
+             end
+  result = scenario.new.run(agent: ARGV.fetch(0), phase: phase, order: ARGV.fetch(2))
   $stdout.write("ACCEPTED #{Legion::JSON.dump(result)}\n")
 end

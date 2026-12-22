@@ -10,7 +10,7 @@ class ReviewProvider
   MODEL = 'release-fixture'
   REPLY = 'Review recorded.'
   attr_reader :requests, :interpretations
-  attr_accessor :after_text
+  attr_accessor :after_text, :repeat_terminal, :fail_provider
 
   def initialize(**)
     @requests = []
@@ -33,7 +33,9 @@ class ReviewProvider
     else
       captured = messages.map { |message| [message.role, message.text.to_s.dup.freeze].freeze }.freeze
       @requests << { model: model.to_s.dup.freeze, messages: captured, tools: Legion::JSON.dump(tools).freeze }.freeze
-      text = REPLY
+      raise IOError, 'Fixture provider failure' if fail_provider
+
+      text = answer(messages: messages)
     end
     Legion::Extensions::Llm::Canonical::Response.build(
       text: text, model: model, stop_reason: :end_turn,
@@ -46,7 +48,9 @@ class ReviewProvider
     id = SecureRandom.uuid
     yield Legion::Extensions::Llm::Canonical::Chunk.text_delta(delta: response.text, request_id: id, block_index: 0, item_id: 'reply')
     after_text&.call
-    yield Legion::Extensions::Llm::Canonical::Chunk.done(request_id: id, usage: response.usage, stop_reason: :end_turn)
+    terminal = Legion::Extensions::Llm::Canonical::Chunk.done(request_id: id, usage: response.usage, stop_reason: :end_turn)
+    yield terminal
+    yield terminal if repeat_terminal
     response
   end
 
@@ -57,6 +61,8 @@ class ReviewProvider
   def disconnect(**) = nil
 
   private
+
+  def answer(**) = REPLY
 
   def interpretation(messages:)
     input = Legion::JSON.load(messages.last.text)

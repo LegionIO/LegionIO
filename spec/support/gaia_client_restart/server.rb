@@ -14,13 +14,30 @@ class ReviewServer
 
   attr_reader :provider
 
-  def open(agent:, interpret:, signed: true, **)
-    raise 'Expected a private test home' unless File.identical?(Dir.home, Dir.pwd) && File.basename(Dir.pwd).start_with?('review-')
+  def schema
+    check_home
+    @shared = File.absolute_path('shared.sqlite3')
+    raise 'Expected a fresh synthetic database' if File.exist?(@shared) || ENV['LEGION_MODE'] != 'infra'
+
+    isolate!
+    raise 'Shared migration did not run' unless Legion::Settings[:data][:migrations][:ran]
+
+    { migrated: true }
+  ensure
+    Legion::Data::Connection.shutdown if @connected
+  end
+
+  def open(agent:, interpret:, signed: true, **options)
+    check_home
+    if options[:shared]
+      @shared = File.absolute_path('../shared.sqlite3')
+      raise 'Missing shared fixture' unless File.basename(File.dirname(Dir.pwd)).start_with?('review-') && File.file?(@shared)
+    end
 
     @finished = Queue.new
     @signed = signed
-    @provider = ReviewProvider.new
-    with_host(agent: agent, learning: { understand_conversations: interpret }, auth_enabled: signed) do
+    @provider = options.fetch(:provider) { ReviewProvider.new }
+    result = with_host(agent: agent, learning: { understand_conversations: interpret }, auth_enabled: signed, startup: options[:startup]) do
       require 'legion/transport/connection'
       require 'legion/dispatch'
       require 'legion/ingress'
@@ -29,7 +46,7 @@ class ReviewServer
       require 'legion/extensions/tick/runners/tick'
       raise 'Expected in-process transport' unless Legion::Transport::Connection.lite_mode?
 
-      Legion::Transport::Connection.setup
+      Legion::Transport::Connection.setup unless Legion::Settings[:transport][:connected]
       server = Puma::Server.new(self, nil, min_threads: 1, max_threads: 1)
       server.add_unix_listener('review.sock', 0o077)
       server.run
@@ -40,6 +57,11 @@ class ReviewServer
         Legion::Transport::Connection.shutdown
       end
     end
+    raise 'A personal trace reached the shared backend' if @connected && !Legion::Data::Model::Memory::Trace.empty?
+
+    result
+  ensure
+    Legion::Data::Connection.shutdown if @connected
   end
 
   # Registered first, called last by Puma. Do not inspect a receipt until
@@ -56,6 +78,7 @@ class ReviewServer
     identity, response = send_request(person: person, request: Net::HTTP::Get.new('/api/gaia/mind'))
     raise "Owner report failed HTTP #{response.code}" unless %w[200 409].include?(response.code)
 
+    yield Legion::JSON.load(response.body).fetch(:data) if block_given?
     identity
   end
 
@@ -68,7 +91,32 @@ class ReviewServer
     send_request(person: person, request: request, disconnect: disconnect)
   end
 
+  def forget(person:, concept_id:, confirm: false, **)
+    request = Net::HTTP::Delete.new("/api/gaia/concepts/#{concept_id}", 'Content-Type' => 'application/json')
+    request.body = Legion::JSON.dump({ evidence_id: 'withdraw-approval', confirm: confirm })
+    send_request(person: person, request: request).last.code
+  end
+
   private
+
+  def check_home
+    raise 'Expected a private test home' unless File.identical?(Dir.home, Dir.pwd) && File.basename(Dir.pwd).start_with?('review-')
+  end
+
+  # Shared models bind to the global database before local setup, as they
+  # do at host startup. Only the dedicated infra process runs migrations.
+  def isolate!(**)
+    super
+    return unless @shared
+
+    require 'legion'
+    require 'legion/data'
+    Legion::Settings.register_library(:data, Legion::Data::Settings.default)
+    Legion::Settings[:data].merge!(adapter: 'sqlite', creds: { database: @shared }, enabled: true)
+    Legion::Data.setup_global
+    @connected = Legion::Data.connected?
+    raise 'Expected shared storage' unless @connected && Legion::Settings[:data][:models][:loaded]
+  end
 
   def send_request(person:, request:, disconnect: false)
     request['Host'] = 'localhost'
