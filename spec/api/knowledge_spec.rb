@@ -16,6 +16,26 @@ RSpec.describe 'Knowledge API' do
     stub_const('Legion::Extensions::Knowledge::Runners::Ingest', Module.new) unless defined?(Legion::Extensions::Knowledge::Runners::Ingest)
   end
 
+  %i[query retrieve].each do |operation|
+    describe "POST /api/knowledge/#{operation}" do
+      let(:query) { stub_const('Legion::Extensions::Knowledge::Runners::Query', Module.new) }
+      let(:input) { { question: 'Seasonal schedule?', request_identity: { principal_id: 'other' } } }
+
+      it 'passes the identical server-resolved request object and ignores body identity' do
+        person = Legion::Identity::Request.new(principal_id: 'system:reader', canonical_name: 'reader', kind: :human)
+        expect(query).to receive(operation).with(hash_including(request_identity: equal(person), question: input[:question])).and_return(success: true)
+        post "/api/knowledge/#{operation}", Legion::JSON.dump(input), 'CONTENT_TYPE' => 'application/json', 'legion.principal' => person
+        expect(last_response.status).to eq(200)
+      end
+
+      it 'passes explicit absence so a request cannot fall back to standalone ownership' do
+        expect(query).to receive(operation).with(hash_including(request_identity: nil)).and_return(success: false, error: 'identity_required')
+        post "/api/knowledge/#{operation}", Legion::JSON.dump(input), 'CONTENT_TYPE' => 'application/json'
+        expect(Legion::JSON.load(last_response.body)[:data]).to eq(success: false, error: 'identity_required')
+      end
+    end
+  end
+
   describe 'POST /api/knowledge/ingest' do
     let(:tmpfile) do
       path = File.join(Dir.mktmpdir, 'test.md')

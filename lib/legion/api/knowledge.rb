@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/identity/request'
+
 module Legion
   class API < Sinatra::Base
     module Routes
@@ -16,9 +18,10 @@ module Legion
             require_knowledge_query!
             body = parse_request_body
             result = Legion::Extensions::Knowledge::Runners::Query.query(
-              question:   body[:question],
-              top_k:      body[:top_k] || 5,
-              synthesize: body.fetch(:synthesize, true)
+              question:         body[:question],
+              top_k:            body[:top_k] || 5,
+              synthesize:       body.fetch(:synthesize, true),
+              request_identity: Legion::Identity::Request.from_env(request.env)
             )
             json_response(result)
           end
@@ -27,8 +30,9 @@ module Legion
             require_knowledge_query!
             body = parse_request_body
             result = Legion::Extensions::Knowledge::Runners::Query.retrieve(
-              question: body[:question],
-              top_k:    body[:top_k] || 5
+              question:         body[:question],
+              top_k:            body[:top_k] || 5,
+              request_identity: Legion::Identity::Request.from_env(request.env)
             )
             json_response(result)
           end
