@@ -18,7 +18,7 @@ module Legion
       end
 
       def self.transport(**)
-        { subscription_pool_size: 16, subscription_prepare_timeout: 30 }
+        { subscription_pool_size: 16, subscription_prepare_timeout: 30, task_update_attempts: 3 }
       end
     end
   end

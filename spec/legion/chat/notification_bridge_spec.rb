@@ -64,7 +64,7 @@ RSpec.describe Legion::Chat::NotificationBridge do
     alerts = Legion::Alerts.dup
     alerts.reset!
     stub_const('Legion::Alerts', alerts)
-    hide_const('Legion::Audit')
+    allow(Legion::Audit).to receive(:record)
     allow(Legion::Settings).to receive(:[]).and_call_original
     allow(Legion::Settings).to receive(:[]).with(:alerts).and_return(rules: nil)
     allow(Legion::Settings).to receive(:dig).and_call_original

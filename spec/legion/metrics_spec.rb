@@ -123,6 +123,10 @@ RSpec.describe Legion::Metrics do
   context 'with a registry that records exported samples' do
     let(:sample_registry) { MetricsSpecSupport::Registry.new }
 
+    around do |example|
+      Legion::Settings.with_overlay(telemetry: { safety: { enabled: true } }) { example.run }
+    end
+
     before do
       Legion::Telemetry::SafetyMetrics.instance_variable_set(:@escalation_count, 0)
       Legion::Telemetry::SafetyMetrics.instance_variable_set(:@governance_count, 0)
@@ -130,7 +134,6 @@ RSpec.describe Legion::Metrics do
       stub_const('Prometheus::Client', Module.new)
       stub_const('Prometheus::Client::Registry', Class.new)
       allow(Prometheus::Client::Registry).to receive(:new).and_return(sample_registry)
-      allow(Legion::Settings).to receive(:dig).with(:telemetry, :safety, :enabled).and_return(true)
       described_class.setup
       Legion::Telemetry::SafetyMetrics.start
     end

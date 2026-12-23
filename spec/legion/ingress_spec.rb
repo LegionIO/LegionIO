@@ -29,6 +29,20 @@ RSpec.describe Legion::Ingress do
   end
 
   describe '.run' do
+    [false, true].each do |local|
+      it "preserves the subscription callback outside the payload when local execution is #{local}" do
+        allow(described_class).to receive(:local_runner?).and_return(local)
+        seen = []
+        allow(Legion::Runner).to receive(:run) do |**options, &report|
+          expect(options.values).not_to include(a_kind_of(Proc))
+          report.call(error: nil, task_id: 88)
+          { success: true }
+        end
+        described_class.run(payload: {}, runner_class: runner_class, function: function, source: 'amqp') { |**fields| seen << fields }
+        expect(seen).to eq([{ error: nil, task_id: 88 }])
+      end
+    end
+
     context 'when a generic task targets a local operation' do
       let(:target) { Module.new }
       let(:runner_class) { 'ExampleOperations' }

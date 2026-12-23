@@ -4,6 +4,7 @@ require 'legion/extensions/actors/base'
 require 'legion/extensions/actors/callbacks'
 require 'legion/extensions/actors/dsl'
 require 'legion/extensions/actors/retry_policy'
+require 'legion/transport/publisher'
 require 'date'
 require 'securerandom'
 
@@ -210,6 +211,7 @@ module Legion
         private
 
         def receive_delivery(delivery_info:, metadata:, payload:, **)
+          executed = settled = false
           message = process_message(payload, metadata, delivery_info)
           fn = find_function(message)
           log.debug "[Subscription] message received: #{lex_name}/#{fn}"
@@ -223,19 +225,36 @@ module Legion
 
           record_cross_region_metric(message) if affinity == :remote
           if use_runner?
-            dispatch_runner(message, runner_class, fn, check_subtask?, generate_task?)
+            dispatch_runner(message, runner_class, fn, check_subtask?, generate_task?) do |error:, task_id:|
+              executed = error.nil?
+              next if executed || !manual_ack || !delivery_info || terminal_delivery_error?(error: error)
+
+              settled = true
+              reject_or_retry(delivery_info, metadata, payload, task_id: task_id)
+            end
           else
             runner_class.send(fn, **message)
           end
+          executed = true
           @queue.acknowledge(delivery_info.delivery_tag) if manual_ack
+          settled = true
           cancel if Legion::Settings[:client][:shutting_down]
         rescue Legion::Extensions::Actors::UnrecoverableMessageError => e
           handle_exception(e, level: :error, operation: :reject_unrecoverable_delivery, lex: lex_name, fn: fn)
-          @queue.reject(delivery_info.delivery_tag, requeue: false) if manual_ack && delivery_info
+          @queue.reject(delivery_info.delivery_tag, requeue: false) if manual_ack && delivery_info && !settled
+        rescue NameError, ArgumentError, TypeError
+          @queue.reject(delivery_info.delivery_tag, requeue: false) if manual_ack && delivery_info && !settled
+          raise
         rescue StandardError => e
-          handle_exception(e, level: :error, operation: :subscription_delivery, lex: lex_name, fn: fn)
-          reject_or_retry(delivery_info, metadata, payload) if manual_ack && delivery_info
-          raise if e.is_a?(NameError) || e.is_a?(ArgumentError) || e.is_a?(TypeError)
+          handle_exception(e, level: :error, operation: executed ? :deliver_task_outcome : :subscription_delivery, lex: lex_name, fn: fn)
+          if manual_ack && delivery_info && !settled
+            executed ? @queue.reject(delivery_info.delivery_tag, requeue: false) : reject_or_retry(delivery_info, metadata, payload)
+          end
+        end
+
+        def terminal_delivery_error?(error:, **)
+          error.is_a?(Legion::Extensions::Actors::UnrecoverableMessageError) || error.is_a?(NameError) ||
+            error.is_a?(ArgumentError) || error.is_a?(TypeError)
         end
 
         def record_cross_region_metric(message)
@@ -259,7 +278,7 @@ module Legion
           Legion::Region.affinity_for(region, affinity)
         end
 
-        def dispatch_runner(message, runner_cls, function, check_subtask, generate_task)
+        def dispatch_runner(message, runner_cls, function, check_subtask, generate_task, &)
           unless extension_dispatch_allowed?
             log.warn "[Subscription] rejecting #{lex_name}/#{function}: extension is not accepting new work"
             return { success: false, status: 'task.blocked', error: { code: 'extension_quiescing' } }
@@ -272,7 +291,7 @@ module Legion
                                  runner_class:  runner_cls,
                                  function:      function,
                                  check_subtask: check_subtask,
-                                 generate_task: generate_task)
+                                 generate_task: generate_task, &)
             end
           }
 
@@ -289,7 +308,7 @@ module Legion
           Legion::Extensions.dispatch_allowed?(lex_name)
         end
 
-        def reject_or_retry(delivery_info, metadata, payload)
+        def reject_or_retry(delivery_info, metadata, payload, task_id: nil)
           headers = metadata&.headers || {}
           retry_count = Legion::Extensions::Actors::RetryPolicy.extract_retry_count(headers)
           threshold = Legion::Extensions::Actors::RetryPolicy.retry_threshold
@@ -301,8 +320,9 @@ module Legion
             delay = [base_delay * (2**retry_count), max_delay].min
             log.info "[Subscription] retrying message in #{delay}s (attempt #{retry_count + 1}/#{threshold}) for #{lex_name}"
             sleep(delay)
-            if republish_with_retry_count(delivery_info, metadata, payload, retry_count + 1)
+            if republish_with_retry_count(delivery_info, metadata, payload, retry_count + 1, task_id: task_id)
               @queue.acknowledge(delivery_info.delivery_tag)
+              :retried
             else
               @queue.reject(delivery_info.delivery_tag, requeue: false)
             end
@@ -327,15 +347,14 @@ module Legion
           new_channel.register_queue(queue_instance) if new_channel.respond_to?(:register_queue)
         end
 
-        def republish_with_retry_count(_delivery_info, metadata, payload, new_count)
+        def republish_with_retry_count(_delivery_info, metadata, payload, new_count, task_id: nil)
           headers = (metadata&.headers || {}).dup
+          headers['task_id'] = task_id if task_id
           headers[Legion::Extensions::Actors::RetryPolicy::RETRY_COUNT_HEADER] = new_count
 
-          exchange = @queue.channel.default_exchange
-          # Carry the original AMQP identity over so idempotency, reply routing,
-          # and broker tracking can tie the retry to the original delivery.
-          exchange.publish(
-            payload,
+          # Confirm on a publisher channel so a failed retry cannot retire
+          # the consumer before the original delivery is settled.
+          envelope = {
             routing_key:      @queue.name,
             headers:          headers,
             content_type:     metadata&.content_type,
@@ -343,10 +362,13 @@ module Legion
             message_id:       metadata&.message_id,
             correlation_id:   metadata&.correlation_id,
             reply_to:         metadata&.reply_to,
-            persistent:       true
-          )
+            persistent:       true,
+            mandatory:        true
+          }
+          Legion::Transport::Publisher.publish!(exchange: transport_channel.default_exchange, payload: payload, envelope: envelope)
           true
-        rescue StandardError => e
+        rescue Legion::Transport::PublishRejected, Legion::Transport::PoolClosed, Legion::Transport::PoolTimeout,
+               Legion::Transport::ClusterUnavailable, IOError, SystemCallError, Timeout::Error => e
           handle_exception(e, level: :warn, operation: :republish_subscription, lex: lex_name)
           false
         end

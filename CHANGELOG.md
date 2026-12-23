@@ -5,9 +5,16 @@
 ### Added
 - Read recent GAIA narration with `legionio dream --history`. Show a learning goal, its open question, and the evidence that could change it in `legion gaia mind`. Reading history leaves the review schedule unchanged.
 - Exercise task failures, recovery and personalized decisions across restarts with the local GAIA workflow checks.
-- Add a research replay that imports separate runbooks with Knowledge and follows the same request through Apollo, Plexus and Executive in fresh processes.
+- Compare signed requests and owner ratings through the Responses API. Test the next verified draft and the passage delivered to a later chat after restart.
+- Add a research replay that imports separate runbooks through Knowledge jobs, restarts, then checks how Apollo and a dissenting Plexus reviewer change Executive's decision.
 
 ### Fixed
+- Preserve cancellations and terminal task results across late deliveries. Wait for transaction commit before emitting a learning event or starting follow-up work. On workers without database access, hand status to Tasker first and let it verify the completed parent. Deploy Tasker 0.4.1 before updating those workers.
+- Persist payload and function arguments through the positional task helper. If publishing a status or a dependent check fails on a worker, retry only that message. After `transport.task_update_attempts` attempts (default 3), reject the delivery without repeating completed work.
+- Carry a generated task ID into a subscription retry and confirm delivery before acknowledging the original. Report a terminal exception only when no further attempt was delivered, so a later successful run can still start its follow-up.
+- Preserve the subscription's retry decision through Ingress. Keep pending statuses out of the failure listeners and never replay a programming error as a transient delivery.
+- Load the audit recorder before the first runner completes, even when the archiver is the only other audit component at startup.
+- Locate the five framework extensions under `extensions-framework` in development. Retain the earlier directory layout and exercise Detect with the local Memory binding in CI.
 - Restore generated runner queue bindings after a transport restart. Explicit queue declarations and local-only registrations retain their own routing.
 - Send `task.skipped` and `task.cancelled` on their own event names so intentional deferrals and cancellations do not count as failures. Preserve the task record and the existing runner response.
 - Link a human CLI follow-up to the last delivered response. Keep generated tool continuations on the original request. Forward an explicitly selected identity file to the configured daemon using `legion-llm` 0.16.87. Local chat still works without a token.

@@ -74,7 +74,10 @@ RSpec.describe Legion::Runner do
                                    task_id: 42, args: { status: status })
 
       expect(result).to include(success: false, task_id: 42, status: status)
-      expect(Legion::Runner::Status).to have_received(:update).with(task_id: 42, status: status).once
+      expect(Legion::Runner::Status).to have_received(:update).with(
+        task_id: 42, status: status,
+        runner_outcome: { runner_class: RunnerOutcomeSpec::Runner.name, function: 'deferred', gaia_private: false }
+      ).once
       expect(Legion::Events).to have_received(:emit).with(status, hash_including(task_id: 42, status: status)).once
       expect(Legion::Events).not_to have_received(:emit).with('task.failed', anything)
       expect(Legion::Events).not_to have_received(:emit).with('task.completed', anything)

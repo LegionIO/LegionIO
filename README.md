@@ -298,16 +298,19 @@ Ruby processes. They leave the running daemon and its data alone.
 - `bundle exec ruby scripts/gaia_workflow_smoke.rb` compares a fresh installation
   with one that saw two failed jobs. Only the second consults Synapse before
   drafting the checklist. A successful scheduled retry closes the incident.
-- `bundle exec ruby scripts/gaia_synapse_smoke.rb` sends the same requests from
-  the same synthetic owner to two installations. The owner rates a first
+- `bundle exec ruby scripts/gaia_synapse_smoke.rb` sends the same signed
+  `/v1/responses` requests to two installations. The owner rates a first
   result helpful on one and unhelpful on the other. After a restart one
   asks diagnostic questions and the other prepares a checklist. Both
-  verify the work and record each completed follow-up once.
+  verify the work and record each completed follow-up once. A later request
+  asks for the result. The test provider quotes the material that reached
+  the prompt so the response can be checked against the verified work.
 - `bundle exec ruby scripts/gaia_research_smoke.rb` imports different Markdown
-  runbooks through Knowledge. Given the same request after import, one
+  runbooks through Knowledge jobs. Given the same request after restart, one
   installation recommends an immediate rollback and the other checks again
-  first. Each consults Knowledge, Apollo and two Plexus reviewers and keeps
-  the verified decision after restart. A shared listener cannot use the
+  first. When the second Plexus reviewer shows how stale probes can mislead,
+  the third installation calls for independent delivery logs. Each keeps its
+  verified decision after another restart. A shared listener cannot use the
   machine owner's documents. This check also needs the sibling
   `lex-llm-plexus` checkout with per-review tool control.
 

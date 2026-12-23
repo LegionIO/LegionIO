@@ -1,23 +1,33 @@
 # frozen_string_literal: true
 
-require 'English'
 require 'legion/exception'
+require 'legion/logging/helper'
 require 'legion/runner/outcome'
 require 'legion/task_outcome_observer'
+require_relative 'audit'
 require_relative 'runner/log'
 require_relative 'runner/status'
 require_relative 'context'
 require 'legion/transport'
 require 'legion/transport/messages/check_subtask'
+require 'legion/transport/messages/task_update'
 
 module Legion
   module Runner
+    extend Legion::Logging::Helper
+
     def self.run(runner_class:, function:, task_id: nil, args: nil, check_subtask: true, generate_task: true, parent_id: nil, master_id: nil, catch_exceptions: false, **opts) # rubocop:disable Layout/LineLength, Metrics/ParameterLists
       started_at = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
       lex_tag = derive_lex_tag(runner_class)
       rlog = runner_logger(lex_tag)
+      stopped = Legion::Runner::Status.stopped_status(task_id: task_id, token: opts[:execution_token], **opts.slice(:tenant_id, :attempt_id))
+      if stopped
+        rlog.info "[Runner] skipped: #{runner_class}##{function} task_id=#{task_id} status=#{stopped}"
+        return { success: false, status: stopped, result: nil, task_id: task_id }
+      end
       status = 'task.exception'
       result = nil
+      unhandled = nil
       task_context = opts.merge(task_id: task_id, parent_id: parent_id, master_id: master_id, function: function, runner_class: runner_class)
       restricted = [opts, args].any? { |input| input.is_a?(Hash) && Legion::TaskOutcomeObserver.private_outcome?(payload: input) }
       begin
@@ -41,19 +51,13 @@ module Legion
 
         raise 'No Function defined' if function.nil?
 
-        result = Legion::Context.with_task_context(task_context) do
-          if runner_class.respond_to?(:with_log_context)
-            runner_class.with_log_context(function) { runner_class.send(function, **args) }
-          else
-            runner_class.send(function, **args)
-          end
-        end
+        result = invoke_function(runner_class: runner_class, function: function, args: args, task_context: task_context)
         status = Legion::Runner::Outcome.status(result: result)
       rescue Legion::Exception::HandledTask => e
-        rlog.debug "[Runner] HandledTask raised in #{runner_class}##{function}: #{e.message}"
+        handle_exception(e, level: :warn, operation: :handled_task, task_id: task_id)
         result = { success: false, status: status, error: { class: e.class.name, message: e.message, backtrace: e.backtrace } }
       rescue StandardError => e
-        rlog.error "[Runner] exception in #{runner_class}##{function}: #{e.message}"
+        handle_exception(e, level: :error, operation: :run_task, task_id: task_id, handled: catch_exceptions)
         result = { success: false, status: status, error: { class: e.class.name, message: e.message, backtrace: e.backtrace } }
         if runner_class.respond_to?(:handle_runner_exception)
           begin
@@ -66,51 +70,148 @@ module Legion
                                                  generate_task: generate_task,
                                                  check_subtask: check_subtask)
           rescue Legion::Exception::HandledTask => handled
-            rlog.debug "[Runner] HandledTask raised while handling exception in #{runner_class}##{function}: #{handled.message}"
+            handle_exception(handled, level: :warn, operation: :handled_runner_error, task_id: task_id)
           rescue StandardError => handler_error
-            rlog.error "[Runner] exception handler failed: #{handler_error.class}: #{handler_error.message}"
+            handle_exception(handler_error, level: :error, operation: :handle_runner_exception, task_id: task_id)
           end
         end
-        raise unless catch_exceptions
+        unless catch_exceptions
+          unhandled = e
+          raise
+        end
       ensure
-        original_error = $ERROR_INFO
+        # Only a subscription knows if it actually published a retry. Leave
+        # its tracked task eligible for the next attempt in that case.
         begin
-          duration_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started_at) * 1000).round
-          rlog.info "[Runner] complete: #{runner_class}##{function} status=#{status} duration_ms=#{duration_ms}"
-          emit_outcome(task_context: task_context, status: status, restricted: restricted, result: result)
-          if check_subtask && status == 'task.completed'
-            Legion::Transport::Messages::CheckSubtask.new(**opts.except(:exchange),
-                                                          runner_class:  task_context.fetch(:runner_class),
-                                                          function:      function,
-                                                          result:        result,
-                                                          original_args: args,
-                                                          task_id:       task_id,
-                                                          master_id:     master_id).publish
+          delivery = block_given? ? yield(error: unhandled, task_id: task_id) : nil
+          unless unhandled && delivery == :retried
+            status, result = finish_task(task_context: task_context, status: status, result: result, restricted: restricted,
+                                         started_at: started_at, check_subtask: check_subtask, args: args, rlog: rlog)
           end
-          runner_record_audit(task_context: task_context, status: status, result: result, duration_ms: duration_ms, rlog: rlog) if defined?(Legion::Audit)
         rescue StandardError => e
-          rlog.error "[Runner] outcome reporting failed: #{e.class}: #{e.message}"
-          raise unless original_error
+          raise unless unhandled
+
+          handle_exception(e, level: :error, operation: :report_task_outcome, task_id: task_id)
         end
       end
       { success: status == 'task.completed', status: status, result: result, task_id: task_id }
     end
 
-    def self.emit_outcome(task_context:, status:, restricted:, result:, **)
+    def self.invoke_function(runner_class:, function:, args:, task_context:, **)
+      Legion::Context.with_task_context(task_context) do
+        if runner_class.respond_to?(:with_log_context)
+          runner_class.with_log_context(function) { runner_class.send(function, **args) }
+        else
+          runner_class.send(function, **args)
+        end
+      end
+    end
+    private_class_method :invoke_function
+
+    def self.finish_task(task_context:, status:, result:, restricted:, **details)
+      task_id = task_context[:task_id]
+      duration_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - details.fetch(:started_at)) * 1000).round
+      event = outcome_event(task_context: task_context, status: status, restricted: restricted, result: result)
+      saved = task_id ? save_outcome(task_context: task_context, event: event, result: result) : nil
+      if saved.is_a?(Hash) && saved[:changed] == false
+        details.fetch(:rlog).info "[Runner] superseded: task_id=#{task_id} status=#{saved.fetch(:status)}"
+        return [saved.fetch(:status), nil]
+      end
+
+      unless Legion::Transport::Task::Protocol::TERMINAL_STATUSES.include?(status)
+        details.fetch(:rlog).info "[Runner] pending: task_id=#{task_id} status=#{status} duration_ms=#{duration_ms}"
+        return [status, result]
+      end
+
+      error = status == 'task.exception' && result.is_a?(Hash) ? result[:error] : nil
+      error_message = (error.is_a?(Hash) ? error[:message] : error)&.to_s&.dup
+      report_outcome(saved: saved, event: event, task_context: task_context, duration_ms: duration_ms, result: result, error_message: error_message, **details)
+      [status, result]
+    end
+    private_class_method :finish_task
+
+    def self.outcome_event(task_context:, status:, restricted:, result:, **)
       event = task_context.slice(:task_id, :function, :tenant_id, :attempt_id).merge(runner_class: task_context[:runner_class].to_s, status: status)
       event[:gaia_private] = true if restricted || (result.is_a?(Hash) && Legion::TaskOutcomeObserver.private_outcome?(payload: result))
-      # A skip or cancellation does not establish that the operation failed.
-      # Keep both out of error alerts and learning from failed executions.
-      name = %w[task.completed task.skipped task.cancelled].include?(status) ? status : 'task.failed'
-      Legion::Events.emit(name, **event)
-      return if task_context[:task_id].nil?
+      event
+    end
+    private_class_method :outcome_event
+
+    def self.save_outcome(task_context:, event:, result:, **)
+      updates = event.slice(:task_id, :status, :tenant_id)
+      updates[:token] = task_context[:execution_token] if task_context[:execution_token]
+      if Legion::Transport::Task::Protocol::TERMINAL_STATUSES.include?(event[:status])
+        updates[:runner_outcome] = event.slice(:runner_class, :attempt_id).merge(function: event[:function].to_s, gaia_private: event[:gaia_private] == true)
+      elsif event[:attempt_id]
+        updates[:attempt_id] = event[:attempt_id]
+      end
 
       # Only relationship children need their public result for a later turn.
-      updates = { task_id: task_context[:task_id], status: status }
-      updates[:results] = result if task_context[:relationship_id] && !event[:gaia_private] && status != 'task.exception' && result.is_a?(Hash)
+      updates[:results] = result if task_context[:relationship_id] && !event[:gaia_private] && event[:status] != 'task.exception' && result.is_a?(Hash)
       Legion::Runner::Status.update(**updates)
     end
-    private_class_method :emit_outcome
+    private_class_method :save_outcome
+
+    def self.report_outcome(saved:, event:, task_context:, duration_ms:, **details)
+      rlog, check_subtask, args, result, error_message = details.values_at(:rlog, :check_subtask, :args, :result, :error_message)
+      # Tasker emits the event on the database owner after applying TaskUpdate.
+      # A broker confirmation only means the status message was accepted.
+      forwarded = saved.is_a?(Hash) && saved[:accepted] == true
+      report = lambda do
+        status = event.fetch(:status)
+        if forwarded
+          rlog.info "[Runner] forwarded: task_id=#{event[:task_id]} status=#{status} duration_ms=#{duration_ms}"
+        else
+          rlog.info "[Runner] complete: #{event[:runner_class]}##{event[:function]} status=#{status} duration_ms=#{duration_ms}"
+          name = %w[task.completed task.skipped task.cancelled].include?(status) ? status : 'task.failed'
+          Legion::Events.emit(name, **event)
+        end
+        runner_record_audit(task_context: task_context, status: status, error_message: error_message, duration_ms: duration_ms, forwarded: forwarded)
+        if check_subtask && status == 'task.completed'
+          confirmed = forwarded || active_relationship?(saved: saved, chain_id: task_context[:chain_id])
+          publish_check(task_context: task_context, result: result, args: args, confirmed: confirmed, restricted: event[:gaia_private])
+        end
+      end
+
+      if saved.is_a?(Sequel::Model) && saved.class.db.in_transaction?
+        # Callers may reuse their input and the returned object before commit.
+        # Capture the outgoing JSON before returning either to them.
+        event = event.transform_values(&:dup)
+        if check_subtask && event[:status] == 'task.completed'
+          args, result, task_context = Legion::JSON.load(Legion::JSON.dump([args, result, task_context]))
+        else
+          task_context = task_context.transform_values { |value| value.is_a?(String) ? value.dup : value }
+        end
+        expected = saved.values.slice(:id, :function_id, :status, :cancelled_at, :execution_token, :attempt_id, :tenant_id).transform_values(&:dup)
+        expected[:results] = saved[:results].dup if task_context[:relationship_id] && saved[:results]
+        saved.class.db.after_commit(savepoint: true) { report.call if saved.class.where(expected).any? }
+      else
+        report.call
+      end
+    end
+    private_class_method :report_outcome
+
+    # Standalone jobs can run without Tasker. Only tracked jobs with a
+    # matching relationship require a confirmed handoff to the next stage.
+    def self.active_relationship?(saved:, chain_id:, **)
+      return false unless saved.is_a?(Sequel::Model) && saved[:function_id]
+
+      scope = { allow_new_chains: true }
+      scope[:chain_id] = chain_id if chain_id
+      !Legion::Data::Model::Relationship.where(trigger_id: saved[:function_id], active: true).where(Sequel.or(scope)).empty?
+    end
+    private_class_method :active_relationship?
+
+    def self.publish_check(task_context:, confirmed:, restricted:, **work)
+      fields = task_context.except(:exchange, :parent_id, :token, :publisher_confirm, :mandatory, :spool, :return_result, :publish_confirm_timeout_ms)
+      fields[:required_parent_status] = 'task.completed' if task_context[:task_id]
+      fields[:gaia_private] = true if restricted && task_context[:task_id]
+      message = Legion::Transport::Messages::CheckSubtask.new(**fields, result: work.fetch(:result), original_args: work.fetch(:args))
+      return message.publish unless confirmed
+
+      Legion::Runner::Status.publish_task_message(message: message, task_id: task_context[:task_id], confirmed: true)
+    end
+    private_class_method :publish_check
 
     def self.derive_lex_tag(runner_class)
       name = runner_class.is_a?(String) ? runner_class : runner_class.to_s
@@ -128,8 +229,9 @@ module Legion
       @runner_loggers[tag] ||= Legion::Logging::Logger.new(lex: tag)
     end
 
-    def self.runner_record_audit(task_context:, status:, result:, duration_ms:, rlog:)
-      error_message = status == 'task.exception' ? result&.dig(:error, :message) : nil
+    def self.runner_record_audit(task_context:, status:, error_message:, duration_ms:, **details)
+      disposition = status == 'task.completed' ? 'success' : 'failure'
+      disposition = 'forwarded' if details[:forwarded]
       Legion::Audit.record(
         event_type:     'runner_execution',
         principal_id:   task_context[:principal_id] || task_context[:worker_id] || 'system',
@@ -137,12 +239,14 @@ module Legion
         action:         'execute',
         resource:       "#{task_context[:runner_class]}/#{task_context[:function]}",
         source:         task_context[:source] || 'unknown',
-        status:         status == 'task.completed' ? 'success' : 'failure',
+        status:         disposition,
         duration_ms:    duration_ms,
         detail:         { task_id: task_context[:task_id], error: error_message }
       )
+    rescue NameError, ArgumentError, TypeError
+      raise
     rescue StandardError => e
-      rlog.debug("Audit in runner.run failed: #{e.message}")
+      handle_exception(e, level: :warn, operation: :record_runner_audit, task_id: task_context[:task_id])
     end
 
     private_class_method :runner_record_audit

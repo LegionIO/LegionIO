@@ -4,6 +4,155 @@ require 'spec_helper'
 require 'legion/transport/in_process'
 
 RSpec.describe Legion::Extensions::Actors::Subscription, '#subscribe' do
+  describe 'after the business function has returned' do
+    let(:actor) { described_class.allocate }
+    let(:queue) { double('queue', reject: true, acknowledge: true) }
+    let(:receiver) { stub_const('TestRunners::Receipt', Module.new { def self.record(**) = { done: true } }) }
+    let(:update) { double('TaskUpdate', publish!: { accepted: true, status: :accepted }) }
+    let(:check) { double('CheckSubtask', publish!: { accepted: true, status: :accepted }) }
+    let(:rejection) { Legion::Transport::PublishRejected.new(result: { accepted: false, status: :unroutable }) }
+
+    before do
+      actor.instance_variable_set(:@queue, queue)
+      allow(actor).to receive_messages(lex_name: 'demo', runner_class: receiver, find_function: :record, manual_ack: true,
+                                       use_runner?: true, check_subtask?: true, generate_task?: false, process_message: { task_id: 711, args: {} })
+      allow(actor).to receive(:handle_exception)
+      allow(actor).to receive(:reject_or_retry)
+      allow(receiver).to receive(:record).and_call_original
+      allow(Legion::Transport::Messages::TaskUpdate).to receive(:new).and_return(update)
+      allow(Legion::Transport::Messages::CheckSubtask).to receive(:new).and_return(check)
+    end
+
+    def deliver
+      Legion::Settings.with_overlay(data: { connected: false }, transport: { task_update_attempts: 2 }) do
+        actor.send(:receive_delivery, delivery_info: double(delivery_tag: 13), metadata: double(headers: {}), payload: '{}')
+      end
+    end
+
+    %i[update check].each do |stage|
+      it "tries only the #{stage} again when the route is missing" do
+        expect(public_send(stage)).to receive(:publish!).twice.and_raise(rejection)
+        deliver
+        expect(receiver).to have_received(:record).once
+        expect(check).not_to have_received(:publish!) if stage == :update
+        expect(update).to have_received(:publish!).once if stage == :check
+        expect(actor).to have_received(:handle_exception).with(rejection, hash_including(operation: :deliver_task_outcome))
+        expect(actor).not_to have_received(:reject_or_retry)
+        expect(queue).to have_received(:reject).with(13, requeue: false).once
+        expect(queue).not_to have_received(:acknowledge)
+      end
+    end
+
+    it 'acknowledges the original once if the check can be delivered on retry' do
+      attempts = 0
+      allow(check).to receive(:publish!) do
+        attempts += 1
+        raise rejection if attempts == 1
+
+        { accepted: true, status: :accepted }
+      end
+      deliver
+      expect(receiver).to have_received(:record).once
+      expect(update).to have_received(:publish!).once
+      expect(check).to have_received(:publish!).twice
+      expect(actor).not_to have_received(:reject_or_retry)
+      expect(queue).to have_received(:acknowledge).with(13).once
+    end
+
+    it 'keeps the normal subscription retries for a function that raises' do
+      allow(receiver).to receive(:record).and_raise(IOError, 'temporary failure')
+      allow(actor).to receive(:reject_or_retry).and_return(:retried)
+      deliver
+      expect(actor).to have_received(:reject_or_retry).with(anything, anything, '{}', task_id: 711).once
+      expect(queue).not_to have_received(:reject)
+      expect(check).not_to have_received(:publish!)
+      expect(update).not_to have_received(:publish!)
+    end
+
+    it 'reports exactly one failure if the broker cannot take another attempt' do
+      allow(receiver).to receive(:record).and_raise(IOError, 'failed again')
+      allow(actor).to receive(:reject_or_retry).and_call_original
+      allow(actor).to receive(:sleep)
+      allow(actor).to receive(:republish_with_retry_count).and_return(false)
+      deliver
+      expect(update).to have_received(:publish!).once
+      expect(check).not_to have_received(:publish!)
+      expect(queue).to have_received(:reject).with(13, requeue: false).once
+    end
+
+    it 'keeps the same generated task ID and the original message identity on retry' do
+      exchange = double('retry exchange')
+      allow(actor).to receive(:transport_channel).and_return(double(default_exchange: exchange))
+      allow(queue).to receive(:name).and_return('demo')
+      headers = { 'extra' => 3 }
+      meta = double(headers: headers, content_type: 'application/json', content_encoding: nil, message_id: 'original', correlation_id: 'job', reply_to: nil)
+      expect(Legion::Transport::Publisher).to receive(:publish!).with(
+        exchange: exchange, payload: '{}',
+        envelope: hash_including(message_id: 'original', correlation_id: 'job', mandatory: true,
+                                 headers: { 'extra' => 3, 'task_id' => 711, 'x-retry-count' => 1 })
+      )
+      actor.send(:republish_with_retry_count, {}, meta, '{}', 1, task_id: 711)
+      expect(headers).to eq('extra' => 3)
+    end
+
+    it 'rejects the original when Lite has no route for its retry' do
+      channel = Legion::Transport::InProcess::Channel.new
+      allow(actor).to receive(:transport_channel).and_return(channel)
+      allow(actor).to receive(:reject_or_retry).and_call_original
+      allow(actor).to receive(:sleep)
+      allow(queue).to receive(:name).and_return("unbound-#{SecureRandom.uuid}")
+      meta = double(headers: {}, content_type: 'application/json', content_encoding: nil, message_id: 'first', correlation_id: nil, reply_to: nil)
+      Legion::Settings.with_overlay(transport: Legion::Transport::Settings.default) do
+        actor.send(:reject_or_retry, double(delivery_tag: 17), meta, '{}')
+      end
+      expect(queue).not_to have_received(:acknowledge)
+      expect(queue).to have_received(:reject).with(17, requeue: false).once
+    ensure
+      channel&.close
+    end
+
+    it 'does not retry a direct call after the operation returned and acknowledgement failed' do
+      allow(actor).to receive(:use_runner?).and_return(false)
+      allow(queue).to receive(:acknowledge).and_raise(IOError, 'broker unavailable')
+      deliver
+      expect(receiver).to have_received(:record).once
+      expect(actor).not_to have_received(:reject_or_retry)
+      expect(queue).to have_received(:reject).with(13, requeue: false).once
+    end
+
+    it 'rejects a programming mistake once, preserving its exception and leaving no queued retry' do
+      allow(receiver).to receive(:record).and_raise(ArgumentError, 'invalid arguments')
+      expect { deliver }.to raise_error(ArgumentError, 'invalid arguments')
+      expect(receiver).to have_received(:record).once
+      expect(update).to have_received(:publish!).once
+      expect(queue).to have_received(:reject).with(13, requeue: false).once
+      expect(actor).not_to have_received(:reject_or_retry)
+    end
+
+    it 'does not reject or requeue an acknowledged delivery if cleanup fails' do
+      allow(actor).to receive(:cancel).and_raise(IOError, 'close failed')
+      Legion::Settings.with_overlay(client: { shutting_down: true }) { deliver }
+      expect(actor).to have_received(:cancel).once
+      expect(queue).to have_received(:acknowledge).once
+      expect(queue).not_to have_received(:reject)
+      expect(actor).not_to have_received(:reject_or_retry)
+    end
+
+    it 'settles once if the retry cannot acquire a publisher channel' do
+      allow(actor).to receive(:reject_or_retry).and_call_original
+      allow(actor).to receive(:sleep)
+      allow(actor).to receive(:transport_channel).and_raise(Legion::Transport::PoolTimeout)
+      allow(queue).to receive(:name).and_return('offline')
+      allow(receiver).to receive(:record).and_raise(IOError, 'temporary')
+      meta = double(headers: {}, content_type: 'application/json', content_encoding: nil, message_id: 'first', correlation_id: nil, reply_to: nil)
+      Legion::Settings.with_overlay(data: { connected: false }, transport: Legion::Service::Settings.transport) do
+        actor.send(:receive_delivery, delivery_info: double(delivery_tag: 19), metadata: meta, payload: '{}')
+      end
+      expect(queue).to have_received(:reject).with(19, requeue: false).once
+      expect(update).to have_received(:publish!).once
+    end
+  end
+
   it 'uses the registered delivery retry timings without enabling the Fleet CLI' do
     expect(Legion::Settings[:fleet][:transport]).to include(retry_base_delay_seconds: 1, retry_max_delay_seconds: 30)
     actor = described_class.allocate

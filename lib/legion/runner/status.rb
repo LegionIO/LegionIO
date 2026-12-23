@@ -2,7 +2,9 @@
 
 require 'legion/json'
 require 'legion/logging/helper'
+require 'legion/service/settings'
 require 'legion/task_outcome_observer'
+require 'legion/transport/task/protocol'
 require 'sequel'
 require 'timeout'
 
@@ -10,6 +12,26 @@ module Legion
   module Runner
     module Status
       extend Legion::Logging::Helper
+      extend Legion::Transport::Task::Protocol::Helper
+
+      def self.stopped_status(task_id:, **)
+        return if task_id.nil? || !Legion::Settings[:data][:connected]
+
+        task = Legion::Data::Model::Task[task_id]
+        stop_reason(task: task, **) if task
+      end
+
+      def self.stop_reason(task:, token: nil, tenant_id: nil, attempt_id: nil, **)
+        return 'task.cancelled' if task[:cancelled_at]
+        return 'task.skipped' if task.values.key?(:execution_token) && task[:execution_token] != token
+        return 'task.skipped' if task[:attempt_id] && task[:attempt_id].to_s != attempt_id.to_s
+        return 'task.skipped' if task[:tenant_id] && tenant_id && task[:tenant_id] != tenant_id
+        return unless task_terminal_status?(status: task[:status])
+
+        # A duplicate delivery did not perform the previously completed work.
+        %w[task.completed complete completed].include?(task[:status]) ? 'task.skipped' : task[:status]
+      end
+      private_class_method :stop_reason
 
       def self.update(task_id:, status: 'task.completed', **)
         log.debug "[Status] transition task_id=#{task_id} -> #{status}"
@@ -22,39 +44,71 @@ module Legion
         end
       end
 
-      def self.update_rmq(task_id:, status: 'task.completed', **)
+      def self.update_rmq(task_id:, status: 'task.completed', **opts)
         return if status.nil?
 
-        # Explicit begin so `retry` re-runs only the publish — a method-level
-        # retry would re-execute `retries = 0` and loop forever (#267).
-        retries = 0
-        begin
-          Legion::Transport::Messages::TaskUpdate.new(task_id: task_id, status: status, **).publish
-        rescue StandardError => e
-          retries += 1
-          Legion::Logging.log_exception(e, level: :fatal, payload_summary: "[Status] update_rmq failed (attempt #{retries}/3)", component_type: :runner)
-          retry if retries < 3
-          raise
+        message = Legion::Transport::Messages::TaskUpdate.new(task_id: task_id, status: status, **opts)
+        publish_task_message(message: message, task_id: task_id, confirmed: opts.key?(:runner_outcome))
+      end
+
+      def self.publish_task_message(message:, task_id:, confirmed:, **)
+        attempts = Legion::Settings[:transport].fetch(:task_update_attempts)
+        raise ArgumentError, 'transport.task_update_attempts must be a positive integer' unless attempts.is_a?(Integer) && attempts.positive?
+
+        attempts.times do |index|
+          # A runner can issue a dependent check only after a successful handoff.
+          # Preserve the plain publisher's return contract for existing helpers.
+          return confirmed ? message.publish! : message.publish
+        rescue Legion::Transport::PublishRejected, Legion::Transport::PoolClosed, Legion::Transport::PoolTimeout,
+               Legion::Transport::ClusterUnavailable, IOError, SystemCallError, Timeout::Error => e
+          raise if index + 1 == attempts
+          raise if e.is_a?(Legion::Transport::PublishRejected) && e.result[:status] == :spooled
+
+          handle_exception(e, level: :warn, operation: :publish_task_update, task_id: task_id, message_type: message.class.name, attempt: index + 1)
         end
       end
 
-      def self.update_db(task_id:, status: 'task.completed', **opts)
+      def self.update_db(task_id:, status: 'task.completed', **)
         return if status.nil?
 
-        task = Legion::Data::Model::Task[task_id]
-        return update_rmq(task_id: task_id, status: status, **opts) unless task
+        begin
+          task = Legion::Data::Model::Task[task_id]
+          return write_status(task: task, status: status, **) if task
+        rescue Sequel::Error, IOError, SystemCallError, Timeout::Error => e
+          raise if Legion::Data::Model::Task.db.in_transaction?
 
-        changes = { status: status }
-        result = opts[:results]
-        changes[:results] = Legion::JSON.dump(result) if result.is_a?(Hash) && !Legion::TaskOutcomeObserver.private_outcome?(payload: result)
-        task.update(changes)
-      rescue Sequel::Error, IOError, SystemCallError, Timeout::Error => e
-        handle_exception(e, level: :warn, operation: :update_task_status, task_id: task_id)
-        update_rmq(task_id: task_id, status: status, **opts)
+          handle_exception(e, level: :warn, operation: :update_task_status, task_id: task_id)
+        end
+        # Never publish from a transaction which could still roll back.
+        return { changed: false, status: 'task.skipped' } if Legion::Data::Model::Task.db.in_transaction?
+
+        update_rmq(task_id: task_id, status: status, **)
       end
 
+      def self.write_status(task:, status:, token: nil, **opts)
+        scope = { token: token, tenant_id: opts[:tenant_id], attempt_id: opts[:attempt_id] || opts.dig(:runner_outcome, :attempt_id) }
+        stopped = stop_reason(task: task, **scope)
+        return { changed: false, status: stopped } if stopped
+
+        changes = opts.slice(:payload, :function_args)
+        result = opts[:results]
+        changes[:results] = result if result.is_a?(Hash) && !Legion::TaskOutcomeObserver.private_outcome?(payload: result)
+        changes.transform_values! { |value| value.is_a?(String) ? value : Legion::JSON.dump(value) }
+        changes[:status] = status
+        selected = task.values.slice(:id, :status, :cancelled_at, :execution_token, :attempt_id, :tenant_id, :function_id)
+        unless Legion::Data::Model::Task.where(selected).update(changes).positive?
+          current = Legion::Data::Model::Task[task[:id]]
+          reason = current ? stop_reason(task: current, **scope) : nil
+          return { changed: false, status: reason || 'task.skipped' }
+        end
+
+        task.values.merge!(changes)
+        task
+      end
+      private_class_method :write_status
+
       def self.generate_task_id(runner_class:, function:, status: 'task.queued', **opts)
-        Legion::Logging.debug "[Status] generate_task_id: #{runner_class}##{function} status=#{status}"
+        log.debug "[Status] generate_task_id: #{runner_class}##{function} status=#{status}"
         return nil unless Legion::Settings[:data][:connected]
 
         runner = Legion::Data::Model::Runner.where(namespace: runner_class.to_s).first
@@ -75,9 +129,6 @@ module Legion
         end
 
         { success: true, task_id: Legion::Data::Model::Task.insert(insert), **insert }
-      rescue StandardError => e
-        Legion::Logging.log_exception(e, component_type: :runner)
-        raise(e)
       end
     end
   end

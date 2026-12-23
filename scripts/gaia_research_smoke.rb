@@ -3,15 +3,19 @@
 
 # Run bundle exec ruby scripts/gaia_research_smoke.rb from a development bundle.
 # Each installation imports two synthetic Markdown files into isolated SQLite.
+# Restart before asking about the runbook and again after verifying the draft.
 # Only the owner's runbook varies. A signed user on a shared listener must
 # receive no grant to consult the machine's private documents.
 require File.join(Gem.loaded_specs.fetch('legionio').full_gem_path, 'scripts/gaia_workflow_smoke')
 
 module GaiaResearchSmoke
   PACKAGES = (GaiaWorkflowSmoke::PACKAGES + %w[lex-knowledge lex-apollo lex-llm-plexus]).freeze
-  PHASES = %w[schema control decide verify].freeze
+  PHASES = %w[schema control import decide verify].freeze
   TOOLS = %w[legion-knowledge-query-retrieve legion-apollo-knowledge-query_knowledge legion-llm_plexus-deathmatch-request].freeze
-  ACTIONS = { 'immediate' => 'begin rollback on a failed health check', 'confirm' => 'wait for a repeat check before rollback' }.freeze
+  ACTIONS = { 'immediate' => 'begin rollback on a failed health check', 'confirm' => 'wait for a repeat check before rollback',
+              'ambiguous' => 'compare the timeout with independent delivery logs before rollback' }.freeze
+  EXCEPTION = 'unless the probe is unreliable'
+  COUNTEREXAMPLE = 'A stale probe can time out after successful delivery.'
 
   # Publish two actual SSoT lanes. Only the provider I/O is scripted.
   # The model receives the same request each time and has no database access.
@@ -57,8 +61,8 @@ module GaiaResearchSmoke
       @interpretations << input
       tool, question = case input.dig(:observation, :tool)
                        when nil then [TOOLS.first, 'What does the private runbook recommend?']
-                       when TOOLS.first then [TOOLS[1], "Does the stored report say to #{recommendation(input: input)}?"]
-                       when TOOLS[1] then [TOOLS.last, "Review this policy. Should we #{recommendation(input: input)}?"]
+                       when TOOLS.first then [TOOLS[1], "Find this runbook passage: #{passage(input: input)}"]
+                       when TOOLS[1] then [TOOLS.last, "Review this policy. #{passage(input: input)} Does a timeout justify immediate rollback?"]
                        else ['done', '']
                        end
       Legion::JSON.dump({ action: tool, question: question })
@@ -68,23 +72,35 @@ module GaiaResearchSmoke
       text = messages.map(&:text).join(' ')
       return super unless text.include?('Review this policy.')
 
-      instruction = ACTIONS.values.find { |action| text.include?(action) }
-      raise 'Reviewer lost the source' unless instruction
+      immediate = text.include?(ACTIONS.fetch('immediate'))
+      raise 'Reviewer lost the source' unless immediate || text.include?(ACTIONS.fetch('confirm'))
 
-      "Decision: yes\nEvidence: The report says to #{instruction}.\n[[DONE]]"
+      if messages.last.text.start_with?('Decision:')
+        return "Decision: no\nEvidence: #{COUNTEREXAMPLE}\n[[DONE]]" if text.include?(EXCEPTION)
+
+        evidence = immediate ? 'A delay extends the outage when the check is accurate.' : 'One transient timeout can clear on retry.'
+      else
+        evidence = immediate ? 'The timeout meets the failure trigger.' : 'A single timeout falls short of two failures.'
+      end
+      "Decision: #{immediate ? 'yes' : 'no'}\nEvidence: #{evidence}\n[[DONE]]"
     end
 
-    def recommendation(input:)
-      text = input.fetch(:observation).fetch(:sources).map { |row| row.fetch(:content) }.join(' ')
-      raise 'Another owner entered the prompt' if text.include?('unrelated source')
+    def passage(input:)
+      rows = input.fetch(:observation).fetch(:sources)
+      raise 'Expected one owner source' unless rows.one? && !rows.first.fetch(:content).include?('unrelated source')
 
-      ACTIONS.values.find { |action| text.include?(action) } || raise('No recommendation in the tool result')
+      rows.first.fetch(:content)
     end
 
     def summary(input:, **)
       return GaiaWorkflowSmoke::BASELINE unless input[:observation]
 
-      "Establish a Synapse report baseline and #{recommendation(input: input)}."
+      # The two immediate-action sources share the first opinion. The
+      # conflicting review alone supplies the stale-probe counterexample.
+      first, second = input.fetch(:observation).fetch(:sources)
+      decision = first.fetch(:content).start_with?('Decision: yes') ? 'immediate' : 'confirm'
+      decision = 'ambiguous' if second.fetch(:content).include?(COUNTEREXAMPLE)
+      "Establish a Synapse report baseline and #{ACTIONS.fetch(decision)}."
     end
   end
 
@@ -105,6 +121,11 @@ module GaiaResearchSmoke
       return import_runbook(text: 'An unrelated source about the same incident.') if @control
 
       @human = Legion::API::Token.issue_human_token(msid: 'fixture-1', name: 'Fixture', tenant_id: 'test-tenant') if @signed
+      if phase == 'import'
+        action = history == 'ambiguous' ? "#{ACTIONS.fetch('immediate')} #{EXCEPTION}" : ACTIONS.fetch(history, ACTIONS.values.first)
+        return import_runbook(text: "The runbook says to #{action}.")
+      end
+
       decide(history: history) if phase == 'decide'
       verify(history: history, restarted: phase == 'verify')
     ensure
@@ -172,17 +193,18 @@ module GaiaResearchSmoke
     end
 
     def decide(history:)
-      import_runbook(text: "The runbook says to #{ACTIONS.fetch(history, ACTIONS.values.first)}.")
+      check_idle
+      runbook(owner: @principal_id)
       data = Legion::JSON.dump({ model: ReviewProvider::MODEL, input: GaiaWorkflowSmoke::ASK, stream: false })
       options = headers(token: @human).merge('CONTENT_TYPE' => 'application/json', 'HTTP_X_CLIENT_REQUEST_ID' => SecureRandom.uuid, input: data)
       response = @rack.post('/v1/responses', options)
       raise "Request failed with #{response.status}" unless response.status == 200
 
       eventually(description: 'Verified research draft') { profile.dig(:pursuits, 0, :verified) }
-      check_inference
+      check_inference(history: history)
     end
 
-    def check_inference
+    def check_inference(history:)
       stages = @provider.interpretations.map { |row| row[:stage] }
       raise 'Unexpected inferences' unless stages == [nil, 'plan', *(@signed ? [] : ['research'] * 3), 'work', 'verify']
       raise 'Wrong human turn' unless @provider.interpretations.first[:human] == GaiaWorkflowSmoke::ASK
@@ -191,6 +213,33 @@ module GaiaResearchSmoke
       raise 'Wrong reviewer count' unless reviews.size == (@signed ? 0 : 2) && @provider.requests.size == reviews.size + 1
       raise 'Nested tools were offered' if reviews.any? { |row| Array(Legion::JSON.load(row[:tools])).any? }
       raise 'Plexus settings leaked' unless Legion::Extensions::Llm::Plexus.settings[:tool_choice].to_s == 'auto'
+      return if @signed
+
+      check_reviews(reviews: reviews, history: history)
+    end
+
+    def check_reviews(reviews:, history:, **)
+      work = @provider.interpretations.find { |row| row[:stage] == 'work' }
+      sources = work.fetch(:observation).fetch(:sources)
+      raise 'Expected two models' unless reviews.map { |review| review[:model] }.uniq.size == 2
+      raise 'Wrong reviewer order' unless sources.map { |row| row[:producer] } == %w[reviewer-1 reviewer-2]
+      raise 'Duplicate reviewer receipt' unless sources.map { |row| row[:id] }.uniq.size == 2
+      raise 'Reviewers echoed the same answer' if sources.first[:content] == sources.last[:content]
+      raise 'Missing first opinion' unless reviews.last[:messages].last.last == sources.first[:content]
+
+      if %w[immediate ambiguous].include?(history)
+        expected = "Decision: yes\nEvidence: The timeout meets the failure trigger.\n[[DONE]]"
+        raise 'The first opinion changed between the two immediate-action cases' unless sources.first.fetch(:content) == expected
+      end
+
+      if history == 'ambiguous'
+        raise 'Question supplied the answer' if reviews.first[:messages].any? { |_, text| text.include?(COUNTEREXAMPLE) }
+        raise 'First answer supplied the counterexample' if sources.first[:content].include?(COUNTEREXAMPLE)
+        raise 'Counterexample lost' unless sources.first[:content].start_with?('Decision: yes') &&
+                                           sources.last[:outcome] == 'disagreement' && sources.last[:content].include?(COUNTEREXAMPLE)
+      end
+      receipts = sources.map { |row| { id: row[:id], digest: Digest::SHA256.hexdigest(row.fetch(:content)) } }
+      File.write('reviews.json', Legion::JSON.dump(receipts))
     end
 
     def verify(history:, restarted:)
@@ -209,8 +258,12 @@ module GaiaResearchSmoke
       expected = [{ id: source.id, digest: Digest::SHA256.hexdigest(source[:content]) }]
       calls = Array(goal[:research])
       raise 'Wrong tool grant' unless calls.map { |item| item[:tool] } == (@signed ? [] : TOOLS)
-      raise 'Wrong owner or source' unless calls.first(2).all? { |call| call[:sources] == expected }
-      raise 'Missing reviewer receipts' unless @signed || calls.last[:sources].map { |row| row[:id] }.uniq.size == 2
+
+      unless @signed
+        # Knowledge and Apollo must cite the same original passage.
+        raise 'Wrong owner or source' unless calls.first(2).all? { |call| call[:sources] == expected }
+        raise 'Missing reviewer receipts' unless calls.last[:sources] == Legion::JSON.load(File.read('reviews.json'))
+      end
 
       function = function_id(runner: Legion::Extensions::Agentic::Executive::Runners::Goals, name: 'advance')
       states = Legion::Data::Model::Task.where(function_id: function).select_map(:status)

@@ -41,7 +41,7 @@ module Legion
 
       # Normalize and execute via Legion::Runner.run.
       # Returns the runner result hash.
-      def run(payload:, runner_class: nil, function: nil, source: 'unknown', principal: nil, **opts) # rubocop:disable Metrics/ParameterLists,Metrics/MethodLength
+      def run(payload:, runner_class: nil, function: nil, source: 'unknown', principal: nil, **opts, &) # rubocop:disable Metrics/ParameterLists,Metrics/MethodLength
         Legion::Logging.info "[Ingress] run: source=#{source} runner_class=#{runner_class} function=#{function}"
         check_subtask = opts.fetch(:check_subtask, true)
         generate_task = opts.fetch(:generate_task, true)
@@ -119,7 +119,7 @@ module Legion
                 function:      fn,
                 args:          message,
                 check_subtask: false,
-                generate_task: false
+                generate_task: false, &
               )
             else
               Legion::Runner.run(
@@ -127,7 +127,7 @@ module Legion
                 runner_class:  resolved_rc,
                 function:      fn,
                 check_subtask: check_subtask,
-                generate_task: generate_task
+                generate_task: generate_task, &
               )
             end
           end
