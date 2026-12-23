@@ -297,7 +297,8 @@ Ruby processes. They leave the running daemon and its data alone.
 
 - `bundle exec ruby scripts/gaia_workflow_smoke.rb` compares a fresh installation
   with one that saw two failed jobs. Only the second consults Synapse before
-  drafting the checklist. A successful scheduled retry closes the incident.
+  drafting the checklist. A separate scheduled report with the correct
+  Synapse ID closes the two-failure episode.
 - `bundle exec ruby scripts/gaia_synapse_smoke.rb` sends the same signed
   `/v1/responses` requests to two installations. The owner rates a first
   result helpful on one and unhelpful on the other. After a restart one

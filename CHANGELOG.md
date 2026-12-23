@@ -14,7 +14,7 @@
 - Carry a generated task ID into a subscription retry and confirm delivery before acknowledging the original. Report a terminal exception only when no further attempt was delivered, so a later successful run can still start its follow-up.
 - Preserve the subscription's retry decision through Ingress. Keep pending statuses out of the failure listeners and never replay a programming error as a transient delivery.
 - Keep a runner's `status` argument in the original inputs. It cannot mark a newly created task terminal or suppress a follow-up for successful work.
-- Load the audit recorder before the first runner completes, even when the archiver is the only other audit component at startup.
+- Load the audit recorder and runner dependencies from the gem root before the first job completes, even when the archiver is the only other audit component at startup.
 - Locate the five framework extensions under `extensions-framework` in development. Retain the earlier directory layout and exercise Detect with the local Memory binding in CI.
 - Restore generated runner queue bindings after a transport restart. Explicit queue declarations and local-only registrations retain their own routing.
 - Send `task.skipped` and `task.cancelled` on their own event names so intentional deferrals and cancellations do not count as failures. Preserve the task record and the existing runner response.
