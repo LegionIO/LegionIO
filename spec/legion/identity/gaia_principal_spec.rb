@@ -140,7 +140,9 @@ RSpec.describe 'Request identity for GAIA' do
 
     it 'redacts the keys of the configured API credentials map' do
       helper = Object.new.extend(Legion::API::Helpers)
-      redacted = helper.redact_hash(hash: { auth: { enabled: true, api_keys: { test: { sub: 'shared' } } } })
+      input = { auth: { enabled: true, api_keys: { test: { sub: 'shared' } } } }
+      redacted = helper.redact_hash(hash: input)
+      expect(helper.redact_hash(input)).to eq(redacted)
       expect(redacted.dig(:auth, :api_keys)).to eq('[REDACTED]')
     end
   end

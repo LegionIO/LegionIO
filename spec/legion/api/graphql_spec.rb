@@ -26,7 +26,6 @@ RSpec.describe 'GraphQL API routes', skip: !GRAPHQL_AVAILABLE && 'graphql gem no
     loader.settings[:client]    = { name: 'test-node', ready: true }
     loader.settings[:data]      = { connected: false }
     loader.settings[:transport] = { connected: false }
-    loader.settings[:extensions] = {}
   end
 
   let(:test_app) do

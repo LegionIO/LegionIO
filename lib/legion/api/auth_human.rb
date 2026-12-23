@@ -24,7 +24,9 @@ module Legion
           {}
         end
 
-        def self.exchange_code(entra:, code:, **)
+        def self.exchange_code(config = nil, value = nil, entra: config, code: value, **)
+          raise ArgumentError, 'entra and code are required' if entra.nil? || code.nil?
+
           uri = URI("https://login.microsoftonline.com/#{entra[:tenant_id]}/oauth2/v2.0/token")
           response = Net::HTTP.post_form(uri, {
                                            'client_id'     => entra[:client_id],

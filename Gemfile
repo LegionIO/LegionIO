@@ -47,6 +47,10 @@ elsif File.directory?(File.expand_path('../extensions-ai/lex-llm', __dir__))
   gem 'lex-llm', path: '../extensions-ai/lex-llm'
 end
 
+# Optional development fixture for scripts/gaia_research_smoke.rb.
+plexus = File.expand_path('../extensions-ai/lex-llm-plexus', __dir__)
+gem 'lex-llm-plexus', path: plexus if File.file?(File.join(plexus, 'lex-llm-plexus.gemspec'))
+
 gem 'lex-llm-ledger', path: '../extensions-ai/lex-llm-ledger' if File.directory?(File.expand_path('../extensions-ai/lex-llm-ledger', __dir__))
 
 if File.directory?(companions)
@@ -83,8 +87,16 @@ group :test do
   gem 'faraday-net_http'
   gem 'graphql'
   gem 'legion-rbac', '>= 0.3.5'
-  gem 'lex-codegen'
-  gem 'lex-eval'
+  { 'lex-codegen' => '../extensions-code', 'lex-eval' => '../extensions' }.each do |name, directory|
+    local = File.expand_path("#{directory}/#{name}", __dir__)
+    staged = File.expand_path(".ci-dependencies/#{name}", __dir__)
+    source = [staged, local].find { |root| File.file?(File.join(root, "#{name}.gemspec")) }
+    if source
+      gem name, path: source
+    else
+      gem name
+    end
+  end
   gem 'rack-test'
   gem 'rake'
   gem 'rspec'

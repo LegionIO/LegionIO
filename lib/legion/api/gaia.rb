@@ -17,7 +17,7 @@ module Legion
           register_sessions_route(app: app)
         end
 
-        def self.register_status_route(app:, **)
+        def self.register_status_route(host = nil, app: host, **)
           app.get '/api/gaia/status' do
             if gaia_available?
               json_response(Legion::Gaia.status)
@@ -27,7 +27,7 @@ module Legion
           end
         end
 
-        def self.register_channels_route(app:, **)
+        def self.register_channels_route(host = nil, app: host, **)
           app.helpers Legion::API::Routes::Gaia::GaiaHelpers
 
           app.get '/api/gaia/channels' do
@@ -45,7 +45,7 @@ module Legion
           end
         end
 
-        def self.register_buffer_route(app:, **)
+        def self.register_buffer_route(host = nil, app: host, **)
           app.get '/api/gaia/buffer' do
             halt 503, json_error('gaia_unavailable', 'gaia is not started', status_code: 503) unless gaia_available?
 
@@ -58,7 +58,7 @@ module Legion
           end
         end
 
-        def self.register_sessions_route(app:, **)
+        def self.register_sessions_route(host = nil, app: host, **)
           app.get '/api/gaia/sessions' do
             halt 503, json_error('gaia_unavailable', 'gaia is not started', status_code: 503) unless gaia_available?
 

@@ -37,6 +37,18 @@ RSpec.describe 'Gaia API routes' do
     test_app
   end
 
+  it 'still accepts a positional application when mounting individual routes' do
+    routes = Legion::API::Routes::Gaia
+    host = Class.new(Sinatra::Base)
+    routes.register_status_route(host)
+    routes.register_channels_route(host)
+    routes.register_buffer_route(host)
+    routes.register_sessions_route(host)
+
+    expect(host.routes.fetch('GET').map { |pattern, *| pattern.to_s })
+      .to include('/api/gaia/status', '/api/gaia/channels', '/api/gaia/buffer', '/api/gaia/sessions')
+  end
+
   it 'leaves authenticated routes to the library when the host loads first' do
     gaia = Module.new
     stub_const('Legion::Gaia', gaia)

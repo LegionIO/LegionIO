@@ -211,8 +211,7 @@ module Legion
             define_singleton_method(:call) do |**params|
               if runner_ref.respond_to?(func_ref)
                 result = runner_ref.public_send(func_ref, **params)
-                text = result.is_a?(String) ? result : Legion::JSON.dump(result)
-                text_response(text)
+                text_response(result)
               else
                 error_response("function #{func_ref} not found on #{runner_ref}")
               end

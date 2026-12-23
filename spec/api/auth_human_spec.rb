@@ -56,6 +56,15 @@ RSpec.describe 'Human Auth Flow' do
     expect(Legion::API::Routes::AuthHuman.exchange_code(entra: entra_settings, code: 'private-code')).to be_nil
   end
 
+  it 'accepts the existing two positional exchange arguments' do
+    response = Net::HTTPOK.new('1.1', '200', 'OK')
+    allow(response).to receive(:body).and_return('{"accepted":true}')
+    allow(Net::HTTP).to receive(:post_form).and_return(response)
+
+    expect(Legion::API::Routes::AuthHuman.exchange_code(entra_settings, 'fixture')).to eq(accepted: true)
+    expect(Net::HTTP).to have_received(:post_form).with(anything, hash_including('code' => 'fixture')).once
+  end
+
   describe 'GET /api/auth/authorize' do
     before do
       allow(Legion::Crypt::JWT).to receive(:issue).and_return('state-token')

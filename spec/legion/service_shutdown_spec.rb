@@ -6,6 +6,12 @@ require 'timeout'
 RSpec.describe Legion::Service do
   let(:service) { described_class.allocate }
 
+  it 'accepts the existing positional component name and invokes the callback once' do
+    calls = []
+    expect(service.shutdown_component('fixture') { calls << :done }).to eq([:done])
+    expect(calls).to eq([:done])
+  end
+
   before do
     allow(Legion::Logging).to receive(:info)
     allow(Legion::Logging).to receive(:warn)

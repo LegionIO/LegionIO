@@ -103,7 +103,7 @@ module GaiaWorkflowSmoke
 
     private
 
-    def start(provider: GaiaWorkflowSmoke::Model.new, signed: false, **)
+    def start(provider: GaiaWorkflowSmoke::Model.new, signed: false, packages: PACKAGES, **)
       require 'legion/crypt'
       require 'legion/transport/connection'
       require 'legion/gaia'
@@ -115,8 +115,8 @@ module GaiaWorkflowSmoke
       raise 'Expected local transport' unless Legion::Transport::Connection.lite_mode?
 
       Legion::Settings.register_library(:extensions, Legion::Service::Settings.extensions)
-      Legion::Settings[:extensions][:blocked] = Gem.loaded_specs.keys.grep(/\Alex-/) - PACKAGES
-      raise 'Unexpected extension set' unless Legion::Extensions.find_extensions.map { |row| row[:gem_name] }.sort == PACKAGES.sort
+      Legion::Settings[:extensions][:blocked] = Gem.loaded_specs.keys.grep(/\Alex-/) - packages
+      raise 'Unexpected extension set' unless Legion::Extensions.find_extensions.map { |row| row[:gem_name] }.sort == packages.sort
 
       Legion::Settings[:client][:name] = 'workflow-fixture'
       Legion::Settings[:crypt][:cluster_secret] = SecureRandom.hex(32)

@@ -33,7 +33,11 @@ module Legion
           count
         end
 
-        def persist(entry:, **)
+        # Hosts through 1.9.52 pass the entry positionally.
+        def persist(legacy_entry = nil, entry: legacy_entry, **)
+          raise ArgumentError, 'entry is required' if entry.nil?
+          raise ArgumentError, 'provide the entry only once' if legacy_entry && !legacy_entry.equal?(entry)
+
           return false unless data_available?
 
           attrs = persistence_attrs(entry: entry)

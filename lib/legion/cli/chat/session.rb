@@ -42,7 +42,9 @@ module Legion
           @callbacks[event].each { |cb| cb.call(payload) }
         end
 
-        def send_message(message:, on_tool_call: nil, on_tool_result: nil, human_turn: false, **, &block)
+        def send_message(text = nil, message: text, on_tool_call: nil, on_tool_result: nil, **options, &block)
+          raise ArgumentError, 'message is required' if message.nil?
+
           check_budget!
           check_for_absorbable_urls(message)
 
@@ -67,7 +69,7 @@ module Legion
                           end
 
           # Only the editor identifies direct input. The server owns identity.
-          response = if human_turn == true
+          response = if options[:human_turn] == true
                        @chat.send_turn(message: message, human_turn: true, &wrapped_block)
                      else
                        @chat.ask(message, &wrapped_block)
@@ -83,11 +85,20 @@ module Legion
             @stats[:input_tokens]  = (@stats[:input_tokens] || 0) + in_tok
             @stats[:output_tokens] = (@stats[:output_tokens] || 0) + out_tok
 
-            resp_model = fields[:model_id] || model_id
-            entry = @model_usage[resp_model.to_s]
-            entry[:input_tokens]  += in_tok
-            entry[:output_tokens] += out_tok
-            entry[:requests]      += 1
+            usage = fields[:model_usage]
+            if usage.is_a?(Hash) && !usage.empty?
+              usage.each do |name, count|
+                entry = @model_usage[name.to_s]
+                entry[:input_tokens]  += count.fetch(:input_tokens)
+                entry[:output_tokens] += count.fetch(:output_tokens)
+                entry[:requests]      += count.fetch(:requests)
+              end
+            else
+              entry = @model_usage[(fields[:model_id] || model_id).to_s]
+              entry[:input_tokens]  += in_tok
+              entry[:output_tokens] += out_tok
+              entry[:requests]      += 1
+            end
 
             @cache_hits_tokens += fields[:cache_read_input_tokens].to_i
           end

@@ -28,13 +28,14 @@ module Legion
 
         # Minimal response-like object returned from ask.
         # Responds to the same interface Session#send_message reads.
-        Response = Struct.new(:content, :model, :model_usage) do
-          def input_tokens
-            model_usage&.sum { |_model, usage| usage[:input_tokens] } || 0
-          end
+        # Retain the four original fields in order for positional clients.
+        Response = Struct.new(:content, :input_tokens, :output_tokens, :model, :model_usage) do
+          def initialize(...)
+            super
+            return unless model_usage
 
-          def output_tokens
-            model_usage&.sum { |_model, usage| usage[:output_tokens] } || 0
+            self.input_tokens = model_usage.sum { |_name, usage| usage[:input_tokens] }
+            self.output_tokens = model_usage.sum { |_name, usage| usage[:output_tokens] }
           end
 
           def tokens
@@ -87,7 +88,7 @@ module Legion
         end
 
         # Switches the active model. Returns self for chaining.
-        def with_model(model_id:, **)
+        def with_model(previous_id = nil, model_id: previous_id, **)
           @model = Legion::CLI::Chat::DaemonChat::ModelInfo.new(id: model_id)
           self
         end

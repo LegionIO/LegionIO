@@ -290,9 +290,9 @@ that replaying an assistant message cannot create a human observation.
 
 ### Verify how earlier experience changes the next decision
 
-These two checks require the development bundle with Lex, Tasker, Scheduler,
+These checks require the development bundle with Lex, Tasker, Scheduler,
 Conditioner, Transformer, Synapse, Mind Growth and the GAIA extensions.
-Both use a scripted model, isolated SQLite databases, real jobs and fresh
+They use a scripted model, isolated SQLite databases, real jobs and fresh
 Ruby processes. They leave the running daemon and its data alone.
 
 - `bundle exec ruby scripts/gaia_workflow_smoke.rb` compares a fresh installation
@@ -303,6 +303,13 @@ Ruby processes. They leave the running daemon and its data alone.
   result helpful on one and unhelpful on the other. After a restart one
   asks diagnostic questions and the other prepares a checklist. Both
   verify the work and record each completed follow-up once.
+- `bundle exec ruby scripts/gaia_research_smoke.rb` imports different Markdown
+  runbooks through Knowledge. Given the same request after import, one
+  installation recommends an immediate rollback and the other checks again
+  first. Each consults Knowledge, Apollo and two Plexus reviewers and keeps
+  the verified decision after restart. A shared listener cannot use the
+  machine owner's documents. This check also needs the sibling
+  `lex-llm-plexus` checkout with per-review tool control.
 
 ### Local GAIA and authenticated deployments
 

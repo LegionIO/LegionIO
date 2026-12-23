@@ -67,6 +67,19 @@ RSpec.describe Legion::CLI::Chat::SessionStore do
 
   after { FileUtils.rm_rf(tmpdir) }
 
+  it 'shares a saved conversation between positional and keyword clients' do
+    path = described_class.save(session, 'prior')
+    expect(described_class.session_path('prior')).to eq(path)
+    data = described_class.load('prior')
+    expect(data).to eq(described_class.load(name: 'prior'))
+    chat.reset_messages!
+    described_class.restore(session, data)
+    expect(chat.messages.map { |item| item.to_h[:content] }).to eq(['hello', 'hi there'])
+
+    described_class.delete('prior')
+    expect(File.exist?(path)).to be(false)
+  end
+
   describe '.save' do
     it 'writes session to a JSON file' do
       path = described_class.save(session: session, name: 'test-session')

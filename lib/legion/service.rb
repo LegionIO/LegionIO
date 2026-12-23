@@ -1378,7 +1378,9 @@ module Legion
       @extension_drain = nil if worker && worker.status.nil?
     end
 
-    def shutdown_component(name:, timeout: 5, **, &)
+    def shutdown_component(component = nil, name: component, timeout: 5, **, &)
+      raise ArgumentError, 'name is required' if name.nil?
+
       Timeout.timeout(timeout, &)
     rescue ArgumentError, IndexError, NameError, TypeError, FrozenError, RangeError, ZeroDivisionError
       raise

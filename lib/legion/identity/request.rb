@@ -51,7 +51,13 @@ module Legion
       # resolved_roles is the final merged set of Entra app roles + group-derived RBAC
       # roles (populated by Identity::Middleware before calling this method).
       # The source value is normalized via SOURCE_NORMALIZATION at construction time.
-      def self.from_auth_context(**claims_hash)
+      def self.from_auth_context(context = nil, **claims_hash)
+        unless context.nil?
+          raise ArgumentError, 'pass one claims hash or keyword claims' unless context.is_a?(Hash) && claims_hash.empty?
+
+          claims_hash = context
+        end
+
         raw_name = claims_hash[:name] || claims_hash[:preferred_username] || ''
         stripped = raw_name.to_s.strip.downcase
         stripped = stripped.split('@', 2).first if stripped.include?('@')

@@ -28,6 +28,16 @@ RSpec.describe Legion::CLI::Chat::DaemonChat do
   # ── initialization ─────────────────────────────────────────────────────────
 
   describe '#initialize' do
+    it 'retains legacy positional, keyword, indexed and hash access to the response' do
+      model = chat.model
+      positional = described_class::Response.new('sample', 3, 5, model)
+      named = described_class::Response.new(content: 'sample', input_tokens: 3, output_tokens: 5, model: model)
+
+      expect(positional).to eq(named)
+      expect(positional.values_at(0, 1, 2, 3)).to eq(['sample', 3, 5, model])
+      expect(positional.to_h).to include(content: 'sample', input_tokens: 3, output_tokens: 5, model: model)
+    end
+
     it 'exposes a model object responding to .id' do
       expect(chat.model.id).to eq('claude-sonnet-4-6')
     end
@@ -339,6 +349,11 @@ RSpec.describe Legion::CLI::Chat::DaemonChat do
   # ── with_model ─────────────────────────────────────────────────────────────
 
   describe '#with_model' do
+    it 'supports an existing client passing the model ID positionally' do
+      expect(chat.with_model('previous-model')).to be(chat)
+      expect(chat.model.id).to eq('previous-model')
+    end
+
     it 'updates the model id' do
       chat.with_model(model_id: 'gpt-4o')
       expect(chat.model.id).to eq('gpt-4o')
@@ -662,6 +677,19 @@ RSpec.describe Legion::CLI::Chat::DaemonChat do
         response = chat.ask('read main.rb')
         expect(response.content).to eq('Based on the file: it looks good.')
         expect(Legion::LLM::Call::DaemonClient).to have_received(:inference).twice
+      end
+
+      it 'retains both model charges and reports their totals once across a tool handoff' do
+        tool_call_response[:data][:model] = 'first-model'
+        session = Legion::CLI::Chat::Session.new(chat: chat)
+        response = session.send_message('read main.rb')
+
+        expect(response.to_h).to include(input_tokens: 28, output_tokens: 19)
+        expect(session.stats).to include(input_tokens: 28, output_tokens: 19, messages_sent: 1)
+        expect(session.model_usage).to eq(
+          'first-model'       => { input_tokens: 8, output_tokens: 4, requests: 1 },
+          'claude-sonnet-4-6' => { input_tokens: 20, output_tokens: 15, requests: 1 }
+        )
       end
 
       it 'appends tool result messages to the conversation' do

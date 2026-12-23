@@ -66,7 +66,7 @@ module Legion
           run_now
         end
 
-        def action(**)
+        def action(_payload = nil, **)
           log.warn 'An extension is using the default block from Legion::Extensions::Runners::Poll'
         end
       end

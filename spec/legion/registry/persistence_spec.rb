@@ -14,6 +14,12 @@ RSpec.describe Legion::Registry::Persistence do
     expect(described_class.data_available?).to be(false)
     expect(described_class.load_from_db).to eq(0)
     expect(described_class.persist(entry: entry)).to be(false)
+    expect(described_class.persist(entry)).to be(false)
+  end
+
+  it 'rejects missing or contradictory entries before attempting persistence' do
+    expect { described_class.persist }.to raise_error(ArgumentError, 'entry is required')
+    expect { described_class.persist(entry, entry: entry.dup) }.to raise_error(ArgumentError, 'provide the entry only once')
   end
 
   it 'reports a database error and returns false' do
@@ -46,7 +52,9 @@ RSpec.describe Legion::Registry::Persistence do
         first = Legion::Registry::Entry.new(name: 'lex-azure-ai', status: :active, description: 'sample')
         second = Legion::Registry::Entry.new(name: 'lex-redis', status: :active)
         updated = Legion::Registry::Entry.new(name: 'lex-azure-ai', status: :deprecated, description: 'changed')
-        [first, second, updated].each { |entry| abort unless Legion::Registry::Persistence.persist(entry: entry) }
+        abort unless Legion::Registry::Persistence.persist(first)
+        abort unless Legion::Registry::Persistence.persist(entry: second)
+        abort unless Legion::Registry::Persistence.persist(updated)
         count = Legion::Registry::Persistence.load_from_db
         row = Legion::Data::Model::ExtensionRegistry.first(name: 'lex-azure-ai')
         record = Legion::Registry.lookup('lex-azure-ai')

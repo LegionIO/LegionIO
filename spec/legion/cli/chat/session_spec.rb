@@ -47,6 +47,14 @@ RSpec.describe Legion::CLI::Chat::Session do
     expect(response.content).to eq('Echo: hello')
   end
 
+  it 'preserves positional message delivery, yielding and accounting' do
+    chunks = []
+    reply = session.send_message('hello') { |part| chunks << part.content }
+
+    expect(chunks).to eq([reply.content])
+    expect(session.stats).to include(messages_sent: 1, messages_received: 1)
+  end
+
   it 'tracks message counts' do
     session.send_message(message: 'hello')
     expect(session.stats[:messages_sent]).to eq(1)

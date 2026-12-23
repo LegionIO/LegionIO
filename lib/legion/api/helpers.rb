@@ -151,7 +151,7 @@ module Legion
         record
       end
 
-      def redact_hash(hash:, sensitive_keys: %i[password secret token key cert private_key api_key], **)
+      def redact_hash(data = nil, hash: data, sensitive_keys: %i[password secret token key cert private_key api_key], **)
         return hash unless hash.is_a?(Hash)
 
         hash.each_with_object({}) do |(k, v), result|

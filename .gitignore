@@ -43,5 +43,6 @@ spec/integration/self_generate_spec.rb
 !/scripts/gaia_initiative_smoke.rb
 !/scripts/gaia_workflow_smoke.rb
 !/scripts/gaia_synapse_smoke.rb
+!/scripts/gaia_research_smoke.rb
 !/scripts/gaia_owner_smoke.rb
 !/scripts/gaia_rehearsal.rb

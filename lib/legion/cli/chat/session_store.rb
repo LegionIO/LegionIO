@@ -15,7 +15,10 @@ module Legion
         class << self
           include Legion::Logging::Helper
 
-          def save(session:, name:, **)
+          # Keep the positional calls used by earlier CLI and editor clients.
+          def save(previous_session = nil, previous_name = nil, session: previous_session, name: previous_name, **)
+            raise ArgumentError, 'session and name are required' if session.nil? || name.nil?
+
             FileUtils.mkdir_p(session_directory, mode: 0o700)
 
             messages = session.chat.messages.map(&:to_h)
@@ -37,14 +40,16 @@ module Legion
             path
           end
 
-          def load(name:, **)
+          def load(previous_name = nil, name: previous_name, **)
             path = session_path(name: name)
             raise Legion::CLI::Error, "Session not found: #{name}" unless File.exist?(path)
 
             Legion::JSON.load(File.read(path))
           end
 
-          def restore(session:, data:, **)
+          def restore(previous_session = nil, previous_data = nil, session: previous_session, data: previous_data, **)
+            raise ArgumentError, 'session and data are required' if session.nil? || data.nil?
+
             require 'legion/cli/chat/session_recovery'
 
             recovery = Legion::CLI::Chat::SessionRecovery.recover(data[:messages] || [])
@@ -85,14 +90,16 @@ module Legion
             sessions.first[:name]
           end
 
-          def delete(name:, **)
+          def delete(previous_name = nil, name: previous_name, **)
             path = session_path(name: name)
             raise Legion::CLI::Error, "Session not found: #{name}" unless File.exist?(path)
 
             File.delete(path)
           end
 
-          def session_path(name:, **)
+          def session_path(previous_name = nil, name: previous_name, **)
+            raise ArgumentError, 'name is required' if name.nil?
+
             File.join(session_directory, "#{name}.json")
           end
 

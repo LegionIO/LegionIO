@@ -118,6 +118,12 @@ RSpec.describe Legion::Identity::Request do
       expect(req).to be_a(described_class)
     end
 
+    it 'normalizes a positional claims hash and keyword claims identically' do
+      prior = described_class.from_auth_context(claims)
+      expect(prior.identity_hash).to eq(described_class.from_auth_context(**claims).identity_hash)
+      expect { described_class.from_auth_context(claims, sub: 'another') }.to raise_error(ArgumentError)
+    end
+
     it 'maps sub to principal_id' do
       expect(described_class.from_auth_context(**claims).principal_id).to eq('svc-worker-42')
     end
