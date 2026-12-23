@@ -18,7 +18,7 @@ module Legion
       rlog = runner_logger(lex_tag)
       status = 'task.exception'
       result = nil
-      task_context = opts.merge(task_id: task_id, function: function, runner_class: runner_class)
+      task_context = opts.merge(task_id: task_id, parent_id: parent_id, master_id: master_id, function: function, runner_class: runner_class)
       restricted = [opts, args].any? { |input| input.is_a?(Hash) && Legion::TaskOutcomeObserver.private_outcome?(payload: input) }
       begin
         rlog.info "[Runner] start: #{runner_class}##{function} task_id=#{task_id}"
@@ -78,15 +78,14 @@ module Legion
           duration_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started_at) * 1000).round
           rlog.info "[Runner] complete: #{runner_class}##{function} status=#{status} duration_ms=#{duration_ms}"
           emit_outcome(task_context: task_context, status: status, restricted: restricted, result: result)
-          Legion::Runner::Status.update(task_id: task_id, status: status) unless task_id.nil?
           if check_subtask && status == 'task.completed'
-            Legion::Transport::Messages::CheckSubtask.new(runner_class:  runner_class,
+            Legion::Transport::Messages::CheckSubtask.new(**opts.except(:exchange),
+                                                          runner_class:  task_context.fetch(:runner_class),
                                                           function:      function,
                                                           result:        result,
                                                           original_args: args,
                                                           task_id:       task_id,
-                                                          master_id:     master_id,
-                                                          **opts).publish
+                                                          master_id:     master_id).publish
           end
           runner_record_audit(task_context: task_context, status: status, result: result, duration_ms: duration_ms, rlog: rlog) if defined?(Legion::Audit)
         rescue StandardError => e
@@ -98,9 +97,15 @@ module Legion
     end
 
     def self.emit_outcome(task_context:, status:, restricted:, result:, **)
-      event = task_context.slice(:task_id, :function).merge(runner_class: task_context[:runner_class].to_s, status: status)
+      event = task_context.slice(:task_id, :function, :tenant_id, :attempt_id).merge(runner_class: task_context[:runner_class].to_s, status: status)
       event[:gaia_private] = true if restricted || (result.is_a?(Hash) && Legion::TaskOutcomeObserver.private_outcome?(payload: result))
       Legion::Events.emit(status == 'task.completed' ? 'task.completed' : 'task.failed', **event)
+      return if task_context[:task_id].nil?
+
+      # Only relationship children need their public result for a later turn.
+      updates = { task_id: task_context[:task_id], status: status }
+      updates[:results] = result if task_context[:relationship_id] && !event[:gaia_private] && status != 'task.exception' && result.is_a?(Hash)
+      Legion::Runner::Status.update(**updates)
     end
     private_class_method :emit_outcome
 

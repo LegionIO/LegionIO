@@ -99,7 +99,7 @@ module Legion
           rc
         end
 
-        local_dispatch = local_runner?(rc)
+        local_dispatch = local_runner?(rc, function: fn)
         if local_dispatch
           Legion::Logging.debug "[Ingress] local execution without task creation: #{rc}.#{fn}"
           check_subtask = false
@@ -158,13 +158,21 @@ module Legion
         { success: false, status: 'task.blocked', error: { code: 'insufficient_consent', message: e.message } }
       end
 
-      def local_runner?(runner_class)
-        return false unless defined?(Legion::Extensions) && Legion::Extensions.local_tasks.is_a?(Array)
+      def local_runner?(runner_class, function: nil, **)
+        # Standalone Ingress loads before the host installs extension discovery.
+        return false unless defined?(Legion::Extensions.local_tasks)
 
-        klass = resolve_runner_class(runner_class)
-        Legion::Extensions.local_tasks.any? { |t| t[:runner_module] == klass }
-      rescue NameError, InvalidRunnerClass
-        false
+        entries = Legion::Extensions.local_tasks
+        return false unless entries && runner_class
+
+        entries.any? do |entry|
+          target = entry[:runner_module]
+          next false unless target && (target == runner_class || target.name == runner_class)
+
+          # An alias may handle just one function on a shared runner.
+          selector = entry[:runner_function]
+          function.nil? || selector.nil? || function.to_s == selector.to_s
+        end
       end
 
       def reset_runner_cache!

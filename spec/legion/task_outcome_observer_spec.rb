@@ -112,6 +112,23 @@ RSpec.describe Legion::TaskOutcomeObserver do
       expect(state.processed_outcomes.values.first).to include(outcome: false, evidence: :technical_execution)
     end
 
+    it 'recognizes a replay after the daemon ID changes without discarding a genuine retry or recovery' do
+      kwargs = { runner_class: job, function: :water, task_id: 291, tenant_id: 'orchard', attempt_id: 1,
+                 generate_task: false, check_subtask: false }
+      allow(Legion).to receive(:instance_id).and_return('first-boot')
+      Legion::Runner.run(**kwargs)
+      allow(Legion).to receive(:instance_id).and_return('second-boot')
+      Legion::Runner.run(**kwargs)
+      expect(state.processed_outcomes.size).to eq(1)
+
+      Legion::Runner.run(**kwargs, attempt_id: 2)
+      Legion::Runner.run(**kwargs, tenant_id: 'garden')
+      expect(state.processed_outcomes.size).to eq(3)
+      allow(job).to receive(:water).and_return(success: true)
+      Legion::Runner.run(**kwargs)
+      expect(state.processed_outcomes.size).to eq(4)
+    end
+
     it 'does not dispatch private, unlinked, recursive, or disabled outcomes' do
       fail_job(id: 1, gaia_private: true)
       fail_job(id: 2, metadata: { access_scope: 'private' })

@@ -32,8 +32,12 @@ module Legion
           routing_key_hint(routing_key)
         end
 
-        def initialize(**_options)
+        def initialize(local_registration: false, **)
           super()
+          # Resolve a local actor's target without broker resources. Ordinary
+          # subscribers can rely on their queue being ready before prepare.
+          return if local_registration
+
           @queue = queue.new
           @queue.channel.prefetch(prefetch)
         end

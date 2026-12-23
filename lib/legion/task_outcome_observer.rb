@@ -91,7 +91,12 @@ module Legion
         status = success ? 'task.completed' : 'task.failed' if status.empty?
         return unless success ? status == 'task.completed' : %w[task.failed task.exception].include?(status)
 
-        id = Digest::SHA256.hexdigest(Legion::JSON.dump([Legion.instance_id, outcome_value(payload, :task_id).to_s, runner, function]))
+        # A delivery can outlive its daemon. Scope the task to its database
+        # and tenant, and distinguish retries and successful recoveries.
+        data = Legion::Settings[:data]
+        key = [data[:adapter].to_s, data[:creds]&.[](:database).to_s, outcome_value(payload, :tenant_id).to_s,
+               outcome_value(payload, :task_id).to_s, runner, function, outcome_value(payload, :attempt_id).to_s, success]
+        id = Digest::SHA256.hexdigest(Legion::JSON.dump(key))
         receipt = { runner_class: runner.dup.freeze, function: function.dup.freeze, status: status.dup.freeze,
                     source_agent: 'system:task_observer', message_id: id.freeze }
         submit_outcome(listener: listener, receipt: receipt, limit: policy[:history_limit])

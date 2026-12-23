@@ -146,25 +146,34 @@ module Legion
       end
       private :drain_remaining_actors
 
-      def flush_pending_registrations!
-        return if @pending_registrations.nil? || @pending_registrations.empty?
+      # The transport consumer and local catalogue sync use the same invocation policy.
+      def registration_runners(component:, **)
+        return {} if component.runners.empty?
 
-        registrations = @pending_registrations
-        @pending_registrations = nil
-
-        # Collect all runner hashes into a single batch payload
-        batch = registrations.map(&:opts).compact
-        count = batch.size
-        return if count.zero?
-
-        Legion::Transport::Messages::LexRegister.new(
-          function: 'save',
-          opts:     batch
-        ).publish
-
-        Legion::Logging.info "[Extensions] flushed #{count} pending registrations (batched)"
-      rescue StandardError => e
-        Legion::Logging.warn "[Extensions] batch flush failed: #{e.message}"
+        transport = component.transport_class
+        runners = component.runners.to_h do |name, info|
+          runner = info.fetch(:runner_module)
+          actor = component.actors[name]
+          route = registration_route(transport: transport, name: name, actor: actor, info: info)
+          remote = !route.nil?
+          methods = info.fetch(:class_methods).to_h do |function, metadata|
+            callable = remote && runner.definition_for(function)&.[](:remote_invocable) != false
+            [function, metadata.slice(:args).merge(remote_invocable: callable)]
+          end
+          attributes = info.slice(:extension_name, :settings_path, :runner_name, :runner_class)
+          attributes[:routing_key] = route
+          exchange = transport.default_exchange_name
+          attributes[:exchange] = exchange if exchange && exchange != component.amqp_prefix
+          [name, attributes.merge(extension_class: component.name, remote_invocable: remote, class_methods: methods)]
+        end
+        names = runners.filter_map { |name, info| name if info[:remote_invocable] }
+        if transport.catalog_routes?(names: names)
+          runners.each do |name, info|
+            info[:exchange] = component.lex_name
+            info[:routing_key] = "#{component.lex_name}.#{name}" if info[:remote_invocable]
+          end
+        end
+        runners
       end
 
       def require_identity_extensions
@@ -334,13 +343,7 @@ module Legion
         extension.log.info "Loaded v#{extension::VERSION}"
         Legion::Events.emit('extension.loaded', name: ext_name, version: entry[:gem_name])
 
-        require 'legion/transport/messages/lex_register'
-        registration = Legion::Transport::Messages::LexRegister.new(function: 'save', opts: extension.runners)
-        if @pending_registrations
-          @pending_registrations << registration
-        else
-          registration.publish
-        end
+        queue_registrations(components: components)
 
         begin
           if defined?(Legion::Data) && defined?(Legion::Data::Model::DigitalWorker)
@@ -528,6 +531,107 @@ module Legion
       end
 
       private
+
+      def registration_route(transport:, name:, actor:, info:, **)
+        return unless actor && actor[:actor_class] <= Legion::Extensions::Actors::Subscription
+
+        klass = actor[:actor_class]
+        return unless klass.remote_invocable && actor_admitted?(actor: actor) && resolve_remote_invocable(**actor)
+        return unless klass.instance_method(:queue).owner == Legion::Extensions::Actors::Subscription
+        # Fixed handlers ignore the function in the envelope. Do not advertise a
+        # multi-function runner through a subscription that selects only one.
+        return if info[:class_methods].size > 1 && %i[runner_function function action].any? { |key| klass.method_defined?(key, false) }
+
+        transport.runner_routing_key(name: name, actor: actor)
+      end
+
+      def queue_registrations(components:, **)
+        # Keep separate groups for sibling components with the same runner names.
+        groups = components.map { |component| registration_runners(component: component) }.reject(&:empty?)
+        return if groups.empty?
+
+        if @pending_registrations
+          @pending_registrations.concat(groups)
+        else
+          @pending_registrations = Concurrent::Array.new(groups)
+          flush_pending_registrations!(immediate: true)
+        end
+      end
+
+      def local_registration_runner(**)
+        return unless extension_handle('lex-lex')&.dispatchable? && Legion::Settings[:data][:connected] == true
+
+        entry = @extensions&.find { |item| item[:gem_name] == 'lex-lex' }
+        component = entry&.dig(:tool_components, 0)
+        actor = component&.actors&.[](:register)
+        return unless actor && actor_admitted?(actor: actor)
+
+        component.runners.dig(:register, :runner_module)
+      end
+
+      def flush_pending_registrations!(immediate: false, transport: true, **)
+        return true unless @pending_registrations
+
+        runner = local_registration_runner unless @pending_registrations.empty?
+        until @pending_registrations.empty?
+          if runner
+            # A competing consumer cannot refresh this process's static cache.
+            count = @pending_registrations.size
+            result = Legion::Runner.run(runner_class: runner, function: 'save', args: { opts: @pending_registrations.first(count) },
+                                        check_subtask: false, generate_task: false)
+            accepted = result[:success] == true && result.dig(:result, :success) == true
+          elsif transport
+            message, count = registration_message(pending: @pending_registrations, immediate: immediate)
+            result = message.publish(publisher_confirm: true, mandatory: true, return_result: true, spool: false)
+            # Older transports publish without a result.
+            accepted = result.nil? || result == true || (result.is_a?(Hash) && result[:accepted] == true && result[:status] == :accepted)
+          else
+            return false
+          end
+          unless accepted
+            raise 'Local extension registration failed' if runner
+
+            log.warn "[Extensions] registration failed, retaining #{@pending_registrations.size} registrations"
+            return false
+          end
+          @pending_registrations.shift(count)
+        end
+        @pending_registrations = nil
+        true
+      end
+      public :flush_pending_registrations!
+
+      def registration_message(pending:, immediate:, **)
+        require 'legion/transport/messages/lex_register'
+
+        limit = Legion::Transport::Messages::LexRegister.max_payload_bytes
+        raise ArgumentError, 'transport.max_payload_bytes must be a positive Integer' unless limit.is_a?(Integer) && limit.positive?
+
+        count = pending.size
+        while count.positive?
+          opts = immediate && count == 1 ? pending.first : pending.first(count)
+          message = Legion::Transport::Messages::LexRegister.new(function: 'save', opts: opts)
+          return [message, count] if message.encode_message.bytesize <= limit
+
+          if count > 1
+            count /= 2
+          else
+            pending[0, 1] = split_registration(group: pending.first)
+          end
+        end
+      end
+
+      # Preserve the runner identity on every fragment. A function's signature
+      # must travel intact, so a single oversized signature cannot be split.
+      def split_registration(group:, **)
+        return group.each_slice((group.size + 1) / 2).map(&:to_h) if group.size > 1
+
+        name, runner = group.first
+        methods = runner.fetch(:class_methods)
+        raise Legion::Transport::PayloadTooLarge, 'A single runner function exceeds transport.max_payload_bytes' if methods.size < 2
+
+        methods.each_slice((methods.size + 1) / 2).map { |slice| { name => runner.merge(class_methods: slice.to_h) } }
+      end
 
       def autobuild_submodules(extension, has_logger, &)
         return unless extension.is_a?(Module)
@@ -873,29 +977,36 @@ module Legion
       private
 
       def dispatch_local_actors(actors)
-        require 'legion/dispatch'
+        actors.each do |actor|
+          klass = actor.fetch(:actor_class)
+          target = actor[:runner_class]
+          if klass.public_method_defined?(:runner_class, false)
+            instance = klass.new(local_registration: true)
+            next unless actor_admitted?(actor: actor, instance: instance)
 
-        actors.each do |actor_hash|
-          ext_name = actor_hash[:extension_name]
-
-          runner_mod = actor_hash[:runner_class]
-          unless runner_mod
-            actor_str = actor_hash[:actor_class].to_s
-            runner_str = actor_str.sub('::Actor::', '::Runners::')
-            runner_mod = begin
-              Kernel.const_get(runner_str)
-            rescue NameError
-              Legion::Logging.warn "[LocalDispatch] runner not found for #{ext_name}: #{runner_str}"
+            target = instance.runner_class
+            target = Object.const_get(target, false) if target.is_a?(String)
+            if target != actor[:runner_class] && (klass.public_method_defined?(:runner_function, false) || klass.public_method_defined?(:function, false))
+              actor[:runner_function] = instance.find_function
+            end
+            actor[:runner_class] = target
+          elsif target.nil?
+            path = klass.to_s.sub('::Actor::', '::Runners::')
+            unless Object.const_defined?(path, false)
+              log.warn "[LocalDispatch] runner not found for #{actor[:extension_name]}: #{path}"
               next
             end
+            target = Object.const_get(path, false)
           end
 
-          actor_hash[:runner_module] = runner_mod
-          actor_hash[:running_class] = actor_hash[:actor_class]
-          @running_instances&.push(actor_hash[:actor_class])
-
-          Legion::Logging.info "[LocalDispatch] registered: #{ext_name}/#{actor_hash[:actor_name]}"
+          # Absorbers and legacy actor actions need an instance. Only runner
+          # modules support the direct invocation contract used by Ingress.
+          actor[:runner_module] = target if target.instance_of?(Module)
+          actor[:running_class] = klass
+          @running_instances&.push(klass)
+          log.info "[LocalDispatch] registered: #{actor[:extension_name]}/#{actor[:actor_name]} target=#{target}"
         end
+        reset_runner_cache
       end
 
       public

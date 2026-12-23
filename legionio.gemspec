@@ -37,7 +37,7 @@ Gem::Specification.new do |spec|
   spec.bindir        = 'exe'
   spec.executables   = %w[legion legionio]
 
-  spec.add_dependency 'legion-mcp', '>= 0.9.6'
+  spec.add_dependency 'legion-mcp', '>= 0.9.8'
 
   spec.add_dependency 'kramdown', '>= 2.0'
 
@@ -64,7 +64,7 @@ Gem::Specification.new do |spec|
   spec.add_dependency 'legion-transport', '>= 1.4.14'
 
   spec.add_dependency 'legion-apollo', '>= 0.5.15'
-  spec.add_dependency 'legion-gaia', '>= 0.13.4'
+  spec.add_dependency 'legion-gaia', '>= 0.13.5'
   spec.add_dependency 'legion-llm', '>= 0.16.83'
   spec.add_dependency 'legion-tty', '>= 0.5.4'
   spec.add_dependency 'lex-node'

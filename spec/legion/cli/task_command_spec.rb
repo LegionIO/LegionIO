@@ -7,6 +7,8 @@ require 'legion/cli/output'
 require 'legion/cli/connection'
 require 'legion/cli/error'
 require 'legion/cli/task_command'
+require 'legion/cli/trigger'
+require 'legion/transport/messages/dynamic'
 
 RSpec.describe Legion::CLI::Task do
   let(:out) { instance_double(Legion::CLI::Output::Formatter, success: nil, error: nil, warn: nil, spacer: nil, header: nil, detail: nil, table: nil, json: nil, status: 'ok') }
@@ -24,6 +26,137 @@ RSpec.describe Legion::CLI::Task do
 
   def stub_transport_connection
     allow(Legion::CLI::Connection).to receive(:ensure_transport)
+  end
+
+  describe 'task submission' do
+    let(:db) { Sequel.sqlite }
+    let(:message) { instance_double(Legion::Transport::Messages::Dynamic, publish: { accepted: true, status: :accepted }) }
+
+    before do
+      stub_data_connection
+      stub_transport_connection
+      allow(Legion::Service).to receive(:new)
+      allow(Legion::Transport::Messages::Dynamic).to receive(:new).and_return(message)
+
+      db.create_table(:extensions) do
+        primary_key :id
+        String :name
+        String :exchange
+        TrueClass :active, default: true
+      end
+      db.create_table(:runners) do
+        primary_key :id
+        Integer :extension_id
+        String :name
+        String :namespace
+        String :routing_key
+        String :queue
+        TrueClass :active, default: true
+      end
+      db.create_table(:functions) do
+        primary_key :id
+        Integer :runner_id
+        String :name
+        String :args
+        TrueClass :active, default: true
+        TrueClass :remote_invocable, default: true
+      end
+      db.create_table(:tasks) do
+        primary_key :id
+        Integer :function_id
+        String :function_args
+        String :status
+        Integer :task_delay
+      end
+      base = Sequel::Model(db)
+      stub_const('Legion::Data::Model::Extension', Class.new(base) { set_dataset :extensions })
+      stub_const('Legion::Data::Model::Runner', Class.new(base) { set_dataset :runners })
+      stub_const('Legion::Data::Model::Function', Class.new(base) { set_dataset :functions })
+      stub_const('Legion::Data::Model::Task', Class.new(base) { set_dataset :tasks })
+      Legion::Data::Model::Extension.insert(id: 1, name: 'demo', exchange: 'lex.demo')
+      Legion::Data::Model::Runner.insert(id: 7, extension_id: 1, name: 'jobs', namespace: 'Demo::Jobs',
+                                         routing_key: 'lex.demo.runners.jobs', queue: 'jobs')
+      Legion::Data::Model::Function.insert(id: 11, runner_id: 7, name: 'dispatch', args: Legion::JSON.dump({ message: 'keyreq' }))
+    end
+
+    after { db.disconnect }
+
+    it 'runs the Thor alias with the registered routing prefix and task identity' do
+      described_class.start(%w[run demo.jobs.dispatch message:now --json])
+
+      expect(Legion::Transport::Messages::Dynamic).to have_received(:new).with(
+        hash_including(task_id: 1, function_id: 11, function: 'dispatch', args: { message: 'now' },
+                       routing_key: 'lex.demo.runners.jobs.dispatch', runner_class: 'Demo::Jobs')
+      )
+      expect(message).to have_received(:publish).once
+      expect(out).to have_received(:json).with({ task_id: 1, status: 'queued', routing_key: 'lex.demo.runners.jobs.dispatch' })
+    end
+
+    it 'keeps JSON mode when Thor parses the option on the parent command' do
+      require 'legion/cli'
+
+      Legion::CLI::Main.start(%w[task run demo.jobs.dispatch message:now --json])
+
+      expect(out).to have_received(:json).with(hash_including(status: 'queued', task_id: 1))
+      expect(out).not_to have_received(:success)
+    end
+
+    it 'stores a delayed option-selected task without publishing or losing its first argument' do
+      described_class.start(%w[trigger message:later --extension demo --runner jobs --function dispatch --delay 30 --json])
+
+      expect(Legion::Data::Model::Task.first.values).to include(status: 'task.delayed', function_id: 11, task_delay: 30,
+                                                                function_args: Legion::JSON.dump({ message: 'later' }))
+      expect(Legion::CLI::Connection).not_to have_received(:ensure_transport)
+      expect(Legion::Transport::Messages::Dynamic).not_to have_received(:new)
+      expect(out).to have_received(:json).with({ task_id: 1, status: 'delayed', delay: 30 })
+    end
+
+    it 'reports a rejected publication and marks the queued task failed' do
+      allow(message).to receive(:publish).and_return({ accepted: false, status: :unroutable })
+
+      expect { described_class.start(%w[run demo.jobs.dispatch message:now]) }.to raise_error(SystemExit)
+      expect(out).to have_received(:error).with(/publication was rejected/)
+      expect(out).not_to have_received(:success)
+      expect(Legion::Data::Model::Task.first[:status]).to eq('task.failed')
+    end
+
+    it 'refuses local-only targets before inserting immediate or delayed tasks' do
+      Legion::Data::Model::Function[11].update(remote_invocable: false)
+
+      [0, 30].each do |delay|
+        expect { described_class.start(%W[run demo.jobs.dispatch message:now --delay #{delay}]) }.to raise_error(SystemExit)
+      end
+      expect(Legion::Data::Model::Task.count).to eq(0)
+      expect(Legion::Transport::Messages::Dynamic).not_to have_received(:new)
+    end
+
+    it 'keeps the legacy queue command, exchange and queue fallback, and nil publish success' do
+      Legion::Data::Model::Runner[7].update(routing_key: nil)
+      allow(message).to receive(:publish).and_return(nil)
+
+      expect do
+        Legion::Cli::Trigger.start(%w[queue message:a:b --extension demo --runner jobs --function dispatch])
+      end.to output(/Task: 1 was queued/).to_stdout
+      expect(Legion::Transport::Messages::Dynamic).to have_received(:new).with(
+        hash_including(task_id: 1, function_id: 11, args: { message: 'a:b' }, routing_key: 'lex.demo.jobs.dispatch')
+      )
+      expect(message).to have_received(:publish).once
+    end
+
+    it 'preserves the legacy delay and queues only the requested function' do
+      expect do
+        Legion::Cli::Trigger.start(%w[queue message:later --extension demo --runner jobs --function dispatch --delay 2])
+      end.to output(/will be run in 2s/).to_stdout
+      expect(Legion::Data::Model::Task.first.values).to include(status: 'task.delayed', task_delay: 2, function_id: 11)
+      expect(Legion::Transport::Messages::Dynamic).not_to have_received(:new)
+    end
+
+    it 'does not substitute the only available function when the legacy target is unknown' do
+      expect do
+        expect { Legion::Cli::Trigger.start(%w[queue --extension demo --runner jobs --function unknown]) }.to raise_error(SystemExit)
+      end.to output(/Function not found/).to_stderr
+      expect(Legion::Data::Model::Task.count).to eq(0)
+    end
   end
 
   describe 'list' do

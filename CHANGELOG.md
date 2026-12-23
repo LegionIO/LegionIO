@@ -1,5 +1,16 @@
 # Legion Changelog
 
+## [1.9.65] - 2026-12-23
+
+### Added
+- Give an admitted GAIA goal access to its selected MCP tools through the local host. Check the current owner and the goal's authorization before creating an operation-scoped session. Requires `legion-gaia` 0.13.5 and `legion-mcp` 0.9.8.
+
+### Fixed
+- Register runners after credential setup on startup and reload. Update the local catalog and its cache when a data-connected registry is active. Other nodes publish registrations through Transport in bounded batches. Keep the actual binding and invocation policy of each component.
+- Send the runner name in the subtask check after successful execution so RabbitMQ can encode the header when a subscription invokes a Ruby module.
+- Recognize redelivered task outcomes across restarts. Separate tenants, attempts and recoveries when recording technical lessons.
+- Load the task helper in both CLI entry points. Preserve the parent command's JSON option, use the registered route for immediate submissions and store delayed tasks with their requested delay in whole seconds. Report rejected publications to the caller.
+
 ## [1.9.64] - 2026-12-22
 
 ### Fixed

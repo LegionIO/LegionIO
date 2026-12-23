@@ -58,13 +58,11 @@ module Legion
 
       def with_task_context(message)
         previous = Thread.current[:legion_context]
-        Thread.current[:legion_context] = {
-          task_id:         message[:task_id],
-          conversation_id: message[:conversation_id],
-          chain_id:        message[:chain_id],
-          function:        message[:function],
-          runner_class:    message[:runner_class]
-        }.compact
+        # Trace identifiers describe the task. Roles and execution grants stay with the host.
+        Thread.current[:legion_context] = message.slice(
+          :task_id, :parent_id, :master_id, :relationship_id, :function_id, :conversation_id, :chain_id, :function, :runner_class,
+          :principal_id, :principal_type, :originating_principal_id, :originating_principal_type, :tenant_id, :worker_id, :correlation_id
+        ).compact
         yield
       ensure
         Thread.current[:legion_context] = previous

@@ -7,6 +7,7 @@ module Legion
       include Legion::Extensions::Helpers::Logger
 
       attr_accessor :exchanges, :queues, :consumers, :messages
+      attr_reader :default_exchange_name
 
       def build
         log.debug "[Transport] build start: #{lex_name}"
@@ -14,6 +15,8 @@ module Legion
         @exchanges = []
         @messages = []
         @consumers = []
+        @runner_bindings = {}
+        @default_exchange_name = nil
         generate_base_modules
         require_transport_items
 
@@ -94,9 +97,9 @@ module Legion
         return unless remote_invocable_extension?
         return if transport_class::Queues.const_defined?('Dlx', false)
 
-        special_name = default_exchange.new.exchange_name
-        dlx_queue = Legion::Transport::Queue.new "#{special_name}.dlx", auto_delete: false
-        dlx_queue.bind("#{special_name}.dlx", { routing_key: '#' })
+        @default_exchange_name = default_exchange.new.exchange_name
+        dlx_queue = Legion::Transport::Queue.new "#{default_exchange_name}.dlx", auto_delete: false
+        dlx_queue.bind("#{default_exchange_name}.dlx", { routing_key: '#' })
       end
 
       def auto_generate_messages
@@ -190,10 +193,52 @@ module Legion
       def bind(from, to, routing_key: nil, **_options)
         from = from.is_a?(String) ? Kernel.const_get(from).new : from.new
         to = to.is_a?(String) ? Kernel.const_get(to).new : to.new
-        to.bind(from, routing_key: routing_key)
+        result = to.bind(from, routing_key: routing_key)
+        if result && to.is_a?(Legion::Transport::Queue)
+          routes = (@runner_bindings[to.class] ||= [])
+          if routing_key.to_s.start_with?("#{amqp_prefix}.runners.", "#{lex_name}.") && routing_key.to_s.end_with?('.#', '.*')
+            routes << [from.exchange_name, routing_key]
+          end
+        end
+        result
       rescue StandardError => e
         handle_exception(e, level: :fatal, from: from, to: to, routing_key: routing_key)
       end
+
+      # A declared queue can serve a separate protocol. Use its actual bindings,
+      # without re-evaluating extension hooks or retaining tenant-scoped names.
+      def runner_routing_key(name:, actor:, **)
+        return unless default_exchange_name
+
+        prefix = "#{amqp_prefix}.runners.#{name}"
+        bindings = @runner_bindings[runner_queue(name: name)]
+        if bindings
+          prefix if bindings.include?([default_exchange_name, "#{prefix}.#"])
+        elsif actor[:type] == 'meta' && !@queues.include?(name.to_s)
+          # Subscription#create_queue supplies the binding during activation.
+          prefix
+        end
+      end
+
+      # Without an explicit routing key, Dynamic publishes extension.runner.function.
+      # All runners share one catalogue exchange, so a partial alternative is unsafe.
+      def catalog_routes?(names:, **)
+        return false if names.empty? || default_exchange_name != amqp_prefix
+
+        names.all? do |name|
+          matches = @runner_bindings.filter_map do |queue, routes|
+            queue if routes.include?([lex_name, "#{lex_name}.#{name}.#"]) || routes.include?([lex_name, "#{lex_name}.#{name}.*"])
+          end
+          matches == [runner_queue(name: name)]
+        end
+      end
+
+      def runner_queue(name:, **)
+        queues = transport_class::Queues
+        constant = name.to_s.split('_').map(&:capitalize).join
+        queues.const_get(constant, false) if queues.const_defined?(constant, false)
+      end
+      private :runner_queue
 
       def e_to_q
         return [] if @exchanges.count != 1

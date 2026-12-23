@@ -1,10 +1,18 @@
 # frozen_string_literal: true
 
+require 'legion/json'
+require 'legion/logging/helper'
+require 'legion/task_outcome_observer'
+require 'sequel'
+require 'timeout'
+
 module Legion
   module Runner
     module Status
+      extend Legion::Logging::Helper
+
       def self.update(task_id:, status: 'task.completed', **)
-        Legion::Logging.debug "[Status] transition task_id=#{task_id} -> #{status}"
+        log.debug "[Status] transition task_id=#{task_id} -> #{status}"
         return if status.nil?
 
         if Legion::Settings[:data][:connected]
@@ -30,16 +38,19 @@ module Legion
         end
       end
 
-      def self.update_db(task_id:, status: 'task.completed', **)
+      def self.update_db(task_id:, status: 'task.completed', **opts)
         return if status.nil?
 
         task = Legion::Data::Model::Task[task_id]
-        task.update(status: status)
-      rescue StandardError => e
-        Legion::Logging.log_exception(e, level:           :warn,
-                                         payload_summary: "[Status] update_db failed for task_id=#{task_id}, falling back to RabbitMQ update",
-                                         component_type:  :runner)
-        update_rmq(task_id: task_id, status: status, **)
+        return update_rmq(task_id: task_id, status: status, **opts) unless task
+
+        changes = { status: status }
+        result = opts[:results]
+        changes[:results] = Legion::JSON.dump(result) if result.is_a?(Hash) && !Legion::TaskOutcomeObserver.private_outcome?(payload: result)
+        task.update(changes)
+      rescue Sequel::Error, IOError, SystemCallError, Timeout::Error => e
+        handle_exception(e, level: :warn, operation: :update_task_status, task_id: task_id)
+        update_rmq(task_id: task_id, status: status, **opts)
       end
 
       def self.generate_task_id(runner_class:, function:, status: 'task.queued', **opts)

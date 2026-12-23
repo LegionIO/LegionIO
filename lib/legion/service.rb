@@ -113,7 +113,6 @@ module Legion
 
       if extensions
         load_extensions
-        Legion::Readiness.mark_ready(:extensions)
         setup_generated_functions
       end
 
@@ -121,7 +120,7 @@ module Legion
       # registration can upgrade the pre-LLM identity.
       db_available = Legion::Settings[:data][:connected] == true
       setup_identity if transport || db_available || personal_gaia_listener?
-      register_credential_providers if extensions && (transport || db_available)
+      register_loaded_extensions(transport: transport, db_available: db_available) if extensions
 
       register_core_tools
 
@@ -566,7 +565,7 @@ module Legion
       log.info 'Setting up Legion::Gaia'
       require 'legion/gaia'
       @gaia_boot_attempted = true
-      Legion::Gaia.boot
+      Legion::Gaia.boot(research: method(:gaia_research))
       learning = Legion::Settings[:gaia][:learning][:enabled] == true && !Legion::Gaia.router_mode?
       unless Legion::Gaia.started? && (!learning || Legion::Gaia.status[:learning_ready])
         log.warn 'Legion::Gaia did not start with the requested capabilities'
@@ -587,6 +586,33 @@ module Legion
       end
       Legion::Readiness.mark_not_ready(:gaia)
     end
+
+    # The executive supplies the tools admitted for this goal. Resolve the
+    # current process owner here, after identity discovery, on each grant.
+    def gaia_research(worker_id:, operation_id:, names:, authorized_owner:, **)
+      return if names.empty?
+
+      owner = gaia_research_owner
+      return unless owner && authorized_owner.call(identity: owner[:user_id])
+
+      require 'legion/mcp'
+      identity = owner.slice(:user_id, :tenant_id).compact.merge(worker_id: worker_id)
+      Legion::MCP::Server.for_tools(identity: identity, names: names, conversation_id: operation_id) do
+        gaia_research_owner == owner && authorized_owner.call(identity: owner[:user_id])
+      end
+    end
+
+    def gaia_research_owner(**)
+      return unless personal_gaia_listener? && Legion::Gaia.started? && !Legion::Gaia.router_mode?
+      return if Legion::Settings[:client][:shutting_down]
+
+      principal = Legion::Identity::Middleware.system_principal(bind: Legion::Settings[:api][:bind])
+      user_id = principal.to_caller_hash.dig(:requested_by, :principal_id)
+      return unless user_id
+
+      { user_id: user_id, tenant_id: Legion::Settings[:data][:tenant_id], db_principal_id: Legion::Identity::Process.db_principal_id }
+    end
+    private :gaia_research, :gaia_research_owner
 
     def rediscover_gaia(**)
       return unless gaia_requested? && @gaia_boot_attempted && Legion::Gaia.started?
@@ -1047,7 +1073,6 @@ module Legion
       Legion::Dispatch.resume!
       setup_supervision
       load_extensions
-      Legion::Readiness.mark_ready(:extensions)
 
       # Phase 5: re-run identity resolution after extensions are loaded so that
       # any identity providers registered by lex-identity-* extensions are
@@ -1058,8 +1083,7 @@ module Legion
 
       db_available = Legion::Settings[:data][:connected] == true
       transport_available = Legion::Transport::Connection.session_open?
-      register_credential_providers if transport_available || db_available
-      Legion::Extensions.flush_pending_registrations!
+      register_loaded_extensions(transport: transport_available, db_available: db_available)
 
       register_core_tools
 
@@ -1093,6 +1117,18 @@ module Legion
       require 'legion/runner'
       Legion::Extensions.hook_extensions
     end
+
+    def register_loaded_extensions(transport:, db_available:, **)
+      if transport || db_available
+        register_credential_providers
+        Legion::Extensions.flush_pending_registrations!(transport: transport)
+      end
+      Legion::Readiness.mark_ready(:extensions)
+    rescue StandardError
+      Legion::Readiness.mark_not_ready(:extensions)
+      raise
+    end
+    private :register_loaded_extensions
 
     def setup_identity_before_llm(extensions:, transport:)
       require_relative 'identity' if File.exist?(File.expand_path('identity.rb', __dir__))

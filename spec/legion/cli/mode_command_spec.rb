@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'net/http'
 require 'tmpdir'
 require 'legion/cli/mode_command'
 
@@ -118,6 +119,10 @@ RSpec.describe Legion::CLI::Mode do
     it 'does not raise when daemon is not running' do
       mode = described_class.new([], { json: false, no_color: true })
       out = Legion::CLI::Output::Formatter.new(json: false, color: false)
+      expect(Net::HTTP).to receive(:post).with(URI('http://127.0.0.1:4567/api/reload'), '', 'Content-Type' => 'application/json')
+                                         .and_raise(Errno::ECONNREFUSED)
+      expect(out).to receive(:warn).with(/Could not reach daemon for reload/)
+
       expect { mode.send(:trigger_reload, out) }.not_to raise_error
     end
   end
