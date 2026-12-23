@@ -13,6 +13,10 @@ module RunnerOutcomeSpec
       { success: false, status: 'task.failed', result: nil }
     end
 
+    def self.deferred(status:, **)
+      { success: false, status: status }
+    end
+
     def self.raises(**_args)
       raise ArgumentError, 'runner body failed'
     end
@@ -62,6 +66,20 @@ RSpec.describe Legion::Runner do
 
     expect(result).to include(success: false, status: 'task.failed')
     expect(Legion::Events).to have_received(:emit).with('task.failed', hash_including(status: 'task.failed'))
+  end
+
+  %w[task.skipped task.cancelled].each do |status|
+    it "records #{status} once without starting a child or teaching a failure" do
+      result = described_class.run(runner_class: RunnerOutcomeSpec::Runner, function: :deferred,
+                                   task_id: 42, args: { status: status })
+
+      expect(result).to include(success: false, task_id: 42, status: status)
+      expect(Legion::Runner::Status).to have_received(:update).with(task_id: 42, status: status).once
+      expect(Legion::Events).to have_received(:emit).with(status, hash_including(task_id: 42, status: status)).once
+      expect(Legion::Events).not_to have_received(:emit).with('task.failed', anything)
+      expect(Legion::Events).not_to have_received(:emit).with('task.completed', anything)
+      expect(Legion::Transport::Messages::CheckSubtask).not_to have_received(:new)
+    end
   end
 
   it 'carries just the restriction marker across both successful and failed private work' do

@@ -373,7 +373,8 @@ module Legion
       end
       map 'do' => :do_action
 
-      desc 'dream', 'Request a scoped GAIA review on the running daemon'
+      desc 'dream', 'Request a GAIA review or read your previous dreams'
+      option :history, type: :boolean, default: false, desc: 'Read recent dream narration without requesting another review'
       option :wait, type: :boolean, default: false, desc: 'Wait for the next recorded review attempt within the configured time limit'
       option :host, type: :string, desc: 'API host'
       option :port, type: :numeric, desc: 'API port'
@@ -391,7 +392,7 @@ module Legion
         connection = options.slice(:host, :tls, :identity_token_file)
         connection[:port] = options[:port] || api_port
         client = Legion::CLI::Gaia.new([], connection)
-        raise SystemExit, 1 unless client.request_dream(out: formatter, wait: options[:wait])
+        raise SystemExit, 1 unless client.request_dream(out: formatter, wait: options[:wait], history: options[:history])
       end
 
       no_commands do

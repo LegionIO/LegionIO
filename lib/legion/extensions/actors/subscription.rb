@@ -19,6 +19,9 @@ module Legion
         include Legion::Extensions::Actors::Callbacks
         include Legion::Extensions::Helpers::Transport
 
+        class RunnerQueue < Legion::Transport::Queue; end
+        private_constant :RunnerQueue
+
         define_dsl_accessor :consumers, default: 1
         define_dsl_accessor :manual_ack, default: true
         define_dsl_accessor :delay_start, default: 0
@@ -39,15 +42,14 @@ module Legion
           return if local_registration
 
           @queue = queue.new
+          # A generated queue class survives a transport restart. Its binding
+          # belongs to the new session. Extensions own their declared queues.
+          @queue.bind(default_exchange.new, routing_key: "#{amqp_prefix}.runners.#{runner_name}.#") if @queue.is_a?(RunnerQueue)
           @queue.channel.prefetch(prefetch)
         end
 
         def create_queue
-          queues.const_set(actor_const, Class.new(Legion::Transport::Queue))
-          exchange_object = default_exchange.new
-          queue_object = Kernel.const_get(queue_string).new
-
-          queue_object.bind(exchange_object, routing_key: "#{amqp_prefix}.runners.#{runner_name}.#")
+          queues.const_set(actor_const, Class.new(RunnerQueue))
         end
 
         def queue

@@ -29,6 +29,8 @@ module Legion
       class_option :max_budget_usd, type: :numeric, desc: 'Maximum estimated cost in USD (stops when exceeded)'
       class_option :incognito, type: :boolean, default: false,
                                desc: 'Disable automatic local session history saving'
+      class_option :identity_token_file, type: :string,
+                                         desc: 'Read a human Legion JWT from an owner-only file for the configured daemon'
       class_option :continue, type: :boolean, default: false, aliases: ['-c'],
                               desc: 'Resume the most recent session'
       class_option :resume,         type: :string, desc: 'Resume a saved session by name'
@@ -316,8 +318,9 @@ module Legion
           # Chat-specific model and provider overrides are optional. If both
           # are absent, the daemon selects its configured inference route.
           chat = Legion::CLI::Chat::DaemonChat.new(
-            model:    options[:model] || Legion::Settings.dig(:chat, :model),
-            provider: (options[:provider] || Legion::Settings.dig(:chat, :provider))&.to_sym
+            model:               options[:model] || Legion::Settings.dig(:chat, :model),
+            provider:            (options[:provider] || Legion::Settings.dig(:chat, :provider))&.to_sym,
+            identity_token_file: options[:identity_token_file]
           )
           tools = Legion::CLI::Chat::ToolRegistry.all_tools
           if interactive && $stdin.tty?

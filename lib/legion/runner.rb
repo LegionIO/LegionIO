@@ -99,7 +99,10 @@ module Legion
     def self.emit_outcome(task_context:, status:, restricted:, result:, **)
       event = task_context.slice(:task_id, :function, :tenant_id, :attempt_id).merge(runner_class: task_context[:runner_class].to_s, status: status)
       event[:gaia_private] = true if restricted || (result.is_a?(Hash) && Legion::TaskOutcomeObserver.private_outcome?(payload: result))
-      Legion::Events.emit(status == 'task.completed' ? 'task.completed' : 'task.failed', **event)
+      # A skip or cancellation does not establish that the operation failed.
+      # Keep both out of error alerts and learning from failed executions.
+      name = %w[task.completed task.skipped task.cancelled].include?(status) ? status : 'task.failed'
+      Legion::Events.emit(name, **event)
       return if task_context[:task_id].nil?
 
       # Only relationship children need their public result for a later turn.

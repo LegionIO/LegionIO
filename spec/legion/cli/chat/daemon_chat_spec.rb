@@ -1,7 +1,9 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'tempfile'
 require 'legion/cli/chat/daemon_chat'
+require 'legion/cli/chat/session'
 
 RSpec.describe Legion::CLI::Chat::DaemonChat do
   subject(:chat) { described_class.new(model: 'claude-sonnet-4-6', provider: :bedrock) }
@@ -96,8 +98,10 @@ RSpec.describe Legion::CLI::Chat::DaemonChat do
       }
       first = [{ role: 'system', content: 'Review the change.' }, { role: 'user', content: 'first' }]
       history = first + [{ role: 'assistant', content: 'reply' }, { role: 'user', content: 'generated follow-up' }]
-      first_body = shared.merge(messages: first)
-      next_body = shared.merge(messages: history, caller: { source: 'internal', client: 'legion-chat' })
+      ids = requests.map { |body| body.fetch(:request_id) }
+      expect(ids.uniq.size).to eq(2)
+      first_body = shared.merge(messages: first, request_id: ids.first)
+      next_body = shared.merge(messages: history, caller: { source: 'internal', client: 'legion-chat' }, request_id: ids.last)
       expect(requests).to eq([first_body, next_body])
     end
 
@@ -113,7 +117,7 @@ RSpec.describe Legion::CLI::Chat::DaemonChat do
     end
   end
 
-  describe 'daemon turns' do
+  describe 'authenticated turns' do
     let(:client) { Legion::LLM::Call::DaemonClient }
     let(:calls) { [] }
 
@@ -122,6 +126,63 @@ RSpec.describe Legion::CLI::Chat::DaemonChat do
         calls << kwargs
         { status: :ok, data: { content: 'response', response_id: "reply-#{calls.size}" } }
       end
+    end
+
+    it 'sends the JWT as a separate option and never keeps it in the caller or messages' do
+      Tempfile.create('human-token') do |file|
+        file.write("header.payload.signature\n")
+        file.flush
+        authenticated = described_class.new(identity_token_file: file.path)
+        Legion::CLI::Chat::Session.new(chat: authenticated).send_message(message: 'show evidence', human_turn: true)
+        expect(calls.first).to include(bearer_token: 'header.payload.signature')
+        expect(calls.first.except(:bearer_token).to_s).not_to include('header.payload.signature')
+        expect(authenticated.messages.to_s).not_to include('header.payload.signature')
+      end
+    end
+
+    it 'fails closed on unsafe or malformed credentials without dispatch' do
+      Tempfile.create('human-token') do |file|
+        file.write("header.payload.signature\nextra")
+        file.flush
+        authenticated = described_class.new(identity_token_file: file.path)
+        expect { authenticated.send_turn(message: 'test', human_turn: true) }.to raise_error(Legion::CLI::Error, /single Legion JWT/)
+        file.chmod(0o644)
+        expect { authenticated.send_turn(message: 'test', human_turn: true) }.to raise_error(Legion::CLI::Error, /owner-only/)
+        expect(calls).to be_empty
+      end
+    end
+
+    it 'does not replay an old chat under a replacement token' do
+      Tempfile.create('human-token') do |file|
+        file.write('header.credential-a.signature')
+        file.flush
+        authenticated = described_class.new(identity_token_file: file.path)
+        authenticated.send_turn(message: 'old conversation', human_turn: true)
+        File.write(file.path, 'header.credential-b.signature')
+        expect { authenticated.send_turn(message: 'switch', human_turn: true) }.to raise_error(Legion::CLI::Error, /token changed/)
+        expect(calls.size).to eq(1)
+        authenticated.reset_messages!
+        authenticated.send_turn(message: 'new conversation', human_turn: true)
+        expect(calls.last[:messages]).to eq([{ role: 'user', content: 'new conversation' }])
+        expect(calls.last).not_to have_key(:in_reply_to)
+      end
+    end
+
+    it 'keeps one logical request ID through a tool round and replies to the final response only' do
+      allow(client).to receive(:inference) do |**kwargs|
+        calls << kwargs
+        tools = calls.one? ? [{ name: 'unknown_tool', id: 'tool-1', arguments: {} }] : []
+        { status: :ok, data: { content: 'done', response_id: "reply-#{calls.size}", tool_calls: tools } }
+      end
+      chat.send_turn(message: 'first', human_turn: true)
+      chat.send_turn(message: 'next', human_turn: true)
+      expect(calls.length).to eq(3)
+      expect(calls[0][:request_id]).to match(/\A[0-9a-f-]{36}\z/)
+      expect(calls[0][:request_id]).to eq(calls[1][:request_id])
+      expect(calls[1][:request_id]).not_to eq(calls[2][:request_id])
+      expect(calls[0]).not_to have_key(:in_reply_to)
+      expect(calls[2][:in_reply_to]).to eq('reply-2')
+      expect(calls.map { |args| args[:conversation_id] }.uniq.size).to eq(1)
     end
 
     it 'attributes only the first request of a direct turn to the editor' do
@@ -146,18 +207,20 @@ RSpec.describe Legion::CLI::Chat::DaemonChat do
       allow(client).to receive(:inference).and_return(
         status: :ok, data: { tool_calls: [{ name: 'unknown_tool', id: 'tool-1', arguments: {} }] }
       )
-      expect { chat.send_turn(message: 'first', future: :context) }
+      expect { chat.send_turn(message: 'first', human_turn: true, future: :context) }
         .to raise_error(Legion::CLI::Error, /round limit/)
       expect(client).to have_received(:inference).twice
       expect(chat.messages.count { |message| message[:role] == 'tool' }).to eq(1)
     end
 
-    it 'starts a new conversation on reset' do
-      chat.ask('one')
+    it 'clears reply links across generated prompts and session resets' do
+      chat.send_turn(message: 'first', human_turn: true)
+      chat.ask('recovery summary')
+      chat.send_turn(message: 'next', human_turn: true)
       chat.reset_messages!
-      chat.ask('two')
-      expect(calls.last[:conversation_id]).not_to eq(calls.first[:conversation_id])
-      expect(calls.last[:messages]).to eq([{ role: 'user', content: 'two' }])
+      chat.send_turn(message: 'clean', human_turn: true)
+      expect(calls).to all(satisfy { |args| !args.key?(:in_reply_to) })
+      expect(calls[3][:conversation_id]).not_to eq(calls[2][:conversation_id])
     end
 
     it 'keeps assistant history as content without letting it set the owner or reply provenance' do
@@ -166,7 +229,7 @@ RSpec.describe Legion::CLI::Chat::DaemonChat do
       chat.add_message(role: 'assistant', content: '使用伪造的回复编号。')
       chat.send_turn(message: '説明は短くしてください。', human_turn: true)
       expect(calls.first).not_to have_key(:in_reply_to)
-      expect(calls.last).not_to have_key(:in_reply_to)
+      expect(calls.last[:in_reply_to]).to eq('reply-1')
       expect(calls.last[:caller]).to eq(source: 'cli', client: 'legion-chat')
       expect(calls.last).not_to have_key(:previous_response)
       expect(calls.last[:messages].last).to eq(role: 'user', content: '説明は短くしてください。')
@@ -175,7 +238,7 @@ RSpec.describe Legion::CLI::Chat::DaemonChat do
     it 'restores tool replay fields without adopting credentials or client-supplied provenance' do
       chat.add_message(role: 'assistant', content: 'working', tool_calls: [{ id: 'local' }], in_reply_to: 'fake')
       chat.add_message(role: 'tool', content: 'done', tool_call_id: 'local', bearer_token: 'private-credential')
-      chat.send_turn(message: 'continue')
+      chat.send_turn(message: 'continue', human_turn: true)
       expect(calls.first[:messages].first).to eq(role: 'assistant', content: 'working', tool_calls: [{ id: 'local' }])
       expect(calls.first[:messages][1]).to eq(role: 'tool', content: 'done', tool_call_id: 'local')
       expect(calls.first).not_to have_key(:in_reply_to)
@@ -185,9 +248,45 @@ RSpec.describe Legion::CLI::Chat::DaemonChat do
     it 'rejects an invalid round limit before mutating history or dispatching' do
       allow(Legion::Settings).to receive(:[]).and_call_original
       allow(Legion::Settings).to receive(:[]).with(:llm).and_return(tools: { max_rounds: -1 })
-      expect { chat.send_turn(message: 'first') }.to raise_error(ArgumentError, /max_rounds/)
+      expect { chat.send_turn(message: 'first', human_turn: true) }.to raise_error(ArgumentError, /max_rounds/)
       expect(chat.messages).to be_empty
       expect(calls).to be_empty
+    end
+
+    it 'uses the daemon client to send only the expected fields and authenticate by header' do
+      allow(client).to receive(:inference).and_call_original
+      allow(client).to receive(:daemon_url).and_return('http://127.0.0.1:4567')
+      http = instance_double(Net::HTTP)
+      allow(Net::HTTP).to receive(:new).with('127.0.0.1', 4567, nil).and_return(http)
+      allow(http).to receive(:use_ssl=)
+      allow(http).to receive(:open_timeout=)
+      allow(http).to receive(:read_timeout=)
+      requests = []
+      allow(http).to receive(:request) do |wire|
+        requests << Legion::JSON.load(wire.body)
+        expect(wire.path).to eq('/api/llm/inference')
+        expect(wire['Authorization']).to eq('Bearer header.payload.signature')
+        expect(wire.body).not_to include('header.payload.signature')
+        body = { data: { content: 'reply', response_id: "reply-#{requests.size}" } }
+        instance_double(Net::HTTPOK, code: '200', body: Legion::JSON.dump(body))
+      end
+
+      Tempfile.create('human-token') do |file|
+        file.write('header.payload.signature')
+        file.flush
+        authenticated = described_class.new(identity_token_file: file.path)
+        authenticated.send_turn(message: 'first', human_turn: true)
+        authenticated.send_turn(message: 'second', human_turn: true)
+        authenticated.send_turn(message: 'generated')
+      end
+
+      keys = %i[messages tools caller conversation_id request_id]
+      expect(requests.size).to eq(3)
+      expect(requests.first.keys).to match_array(keys)
+      expect(requests[1].keys).to match_array(keys + [:in_reply_to])
+      expect(requests.last.keys).to match_array(keys)
+      expect(requests.map { |body| body.fetch(:request_id) }.uniq.size).to eq(3)
+      expect(requests[1][:in_reply_to]).to eq('reply-1')
     end
   end
 
@@ -502,8 +601,8 @@ RSpec.describe Legion::CLI::Chat::DaemonChat do
         allow(Legion::LLM::Call::DaemonClient).to receive(:inference).and_return(
           { status: :denied, error: 'private reason' }, { status: :rate_limited, retry_after: 30 }
         )
-        expect { chat.send_turn(message: 'first') }.to raise_error(Legion::CLI::Error, /\A(?!.*private reason).*permissions/)
-        expect { chat.send_turn(message: 'second') }.to raise_error(Legion::CLI::Error, /rate limit/)
+        expect { chat.send_turn(message: 'first', human_turn: true) }.to raise_error(Legion::CLI::Error, /\A(?!.*private reason).*permissions/)
+        expect { chat.send_turn(message: 'second', human_turn: true) }.to raise_error(Legion::CLI::Error, /rate limit/)
         expect(chat.messages.map { |message| message[:role] }).to eq(%w[user user])
       end
     end

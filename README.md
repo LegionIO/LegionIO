@@ -283,6 +283,27 @@ Reversing the ratings across the two agents reverses those choices for
 each person. The fixture model receives neither the vote nor the person’s
 identity. The replay checks the selected excerpt in the assistant’s HTTP reply.
 
+Use `bundle exec ruby scripts/gaia_owner_smoke.rb` to test the CLI's signed
+requests to an isolated Rack host across five fresh processes. It verifies
+that the owner can pause, correct and forget work across restarts and
+that replaying an assistant message cannot create a human observation.
+
+### Verify how earlier experience changes the next decision
+
+These two checks require the development bundle with Lex, Tasker, Scheduler,
+Conditioner, Transformer, Synapse, Mind Growth and the GAIA extensions.
+Both use a scripted model, isolated SQLite databases, real jobs and fresh
+Ruby processes. They leave the running daemon and its data alone.
+
+- `bundle exec ruby scripts/gaia_workflow_smoke.rb` compares a fresh installation
+  with one that saw two failed jobs. Only the second consults Synapse before
+  drafting the checklist. A successful scheduled retry closes the incident.
+- `bundle exec ruby scripts/gaia_synapse_smoke.rb` sends the same requests from
+  the same synthetic owner to two installations. The owner rates a first
+  result helpful on one and unhelpful on the other. After a restart one
+  asks diagnostic questions and the other prepares a checklist. Both
+  verify the work and record each completed follow-up once.
+
 ### Local GAIA and authenticated deployments
 
 Run the host from this checkout with Bundler. When adjacent GAIA, Mesh, Apollo
@@ -303,7 +324,7 @@ exact routes for the CLI and the replay. Each `*` matches one ID segment.
 | Inspect | `GET /api/gaia/mind`, `GET /api/gaia/concepts`, `GET /api/gaia/concepts/*`, `GET /api/gaia/goals/*` |
 | Give feedback | `POST /api/gaia/concepts/*/feedback`, `POST /api/gaia/goals/*/feedback` |
 | Forget a concept | `DELETE /api/gaia/concepts/*` |
-| Request and inspect a review | `POST /api/gaia/dream`, `GET /api/gaia/mind` |
+| Request and inspect a review | `POST /api/gaia/dream`, `GET /api/gaia/dream`, `GET /api/gaia/mind` |
 
 Chat also requires the `use` action on `llm/pipeline`. For the default
 role resolution mode, verify that the human has that grant in the active
@@ -338,9 +359,12 @@ For a daemon that requires authentication, supply an unexpired human Legion
 JWT in an owner-only regular file. Pass its path with `--identity-token-file`.
 Use `--tls` for non-loopback hosts.
 
-The token file option applies to the GAIA commands below.
+Interactive chat sends the token in the Authorization header to the configured
+LLM daemon. Use an HTTPS daemon URL outside loopback. Start a new conversation
+when changing credentials.
 
 ```sh
+bundle exec legion chat interactive --identity-token-file "$TOKEN_FILE"
 bundle exec legion gaia mind --identity-token-file "$TOKEN_FILE" --json
 bundle exec legion gaia feedback "$GOAL_ID" resolved --evidence-id "$FEEDBACK_ID" --identity-token-file "$TOKEN_FILE"
 ```
@@ -392,6 +416,16 @@ New CLI transcripts and newly created session directories are owner-only.
 Existing file and directory permissions stay unchanged.
 
 ### Request a dream review
+
+Run `legionio dream --history` to read recent narration for the current person
+and project. Add `--json` for timestamps, sources and evidence categories.
+Reading history leaves the review schedule unchanged. Use `--wait` only
+when requesting a new review.
+
+When a dream produces a learning goal, `legion gaia mind` shows the question,
+what could change GAIA’s interpretation, and the next action. Only a relevant
+conversation can put that question to the person. An unanswered question
+remains separate from established preferences and active work.
 
 Use `legionio dream` or `/dream` in local chat. GAIA checks the current
 person, project, idle time and budget through the same scheduler used for

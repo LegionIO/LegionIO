@@ -100,6 +100,17 @@ RSpec.describe Legion::CLI::Gaia do
       expect(mock_http).to have_received(:request).once
     end
 
+    it 'shows the outstanding learning question separately from active work without executing it' do
+      goal = { method: 'clarification', objective: 'Aclarar la preparación', question: "¿Cómo preparas el ensayo?\e[0m",
+               countercheck: 'Comparar con otro ensayo', status: 'prepared', next_action: 'ask_on_relevant_turn',
+               evidence_count: 1, concept_id: 'internal-id' }
+      report = data.merge(activity: { learning_goal: goal })
+      allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: report }))
+      expected = /\A(?!.*(?:\e|internal-id)).*Learning goal.*Aclarar.*Question.*¿Cómo.*Countercheck.*Comparar.*prepared.*ask on relevant turn.*Observations.*1/m
+      expect { described_class.start(['mind', *options]) }.to output(expected).to_stdout
+      expect(mock_http).to have_received(:request).once
+    end
+
     it 'distinguishes project activity from standing goals and keeps machine-readable data unchanged' do
       report = data.merge(
         scopes:   { goals: 'standing', decision: 'standing', activity: 'current_project' },
@@ -244,6 +255,43 @@ RSpec.describe Legion::CLI::Gaia do
 
       def run_dream(*flags)
         Legion::CLI::Main.start(['dream', '--port', '4567', *flags])
+      end
+
+      context 'with --history' do
+        let(:note) do
+          { recorded_at: '2026-12-22T14:30:00.000000Z', source: 'llm', disposition: 'reviewed',
+            categories: %w[observations questions], narrative: '¿Qué falta comprobar antes del ensayo?' }
+        end
+
+        it 'reads the current owner once and only reports the journal projection' do
+          data = { available: true, reviews: 2, entries: [note] }
+          incoming = data.merge(context_key: 'scope', entries: [note.merge(fingerprints: { private: 'unrelated' })])
+          allow(mock_http).to receive(:request).and_return(reply(data: incoming))
+          expect { run_dream('--history', '--json', *options) }.to output("#{Legion::JSON.dump({ data: data })}\n").to_stdout
+          expect(mock_http).to have_received(:request).once do |request|
+            expect([request.method, request.path, request.body]).to eq(['GET', '/api/gaia/dream', nil])
+            expect(request['Authorization']).to eq('Bearer header.payload.signature')
+          end
+        end
+
+        it 'prints the date and provenance while stripping terminal controls from narrative text' do
+          entry = note.merge(narrative: "First line\nSecond\e[31mline\u202e.")
+          allow(mock_http).to receive(:request).and_return(reply(data: { available: true, entries: [entry], reviews: 1 }))
+          expect { run_dream('--history', '--no-color') }.to output(/14:30:00.000000Z.*llm.*reviewed.*First line\nSecond \[31mline \./m).to_stdout
+        end
+
+        it 'distinguishes an empty journal from an invalid response' do
+          empty = { available: true, reviews: 2, entries: [] }
+          invalid = empty.merge(entries: [note.merge(source: 'unrelated')])
+          allow(mock_http).to receive(:request).and_return(reply(data: empty), reply(data: invalid))
+          expect { run_dream('--history') }.to output(/No retained dream narration/).to_stdout
+          expect { expect { run_dream('--history', '--json') }.to raise_error(SystemExit) }.to output(/Invalid GAIA dream entry/).to_stdout
+        end
+
+        it 'never requests a fresh review while reading history' do
+          expect(mock_http).not_to receive(:request)
+          expect { expect { run_dream('--history', '--wait', '--json') }.to raise_error(SystemExit) }.to output(/Choose either --history or --wait/).to_stdout
+        end
       end
 
       it 'sends only an empty object through the authenticated owner client and reports acceptance' do

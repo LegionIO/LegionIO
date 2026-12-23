@@ -5,6 +5,7 @@ require 'legion/json'
 require 'legion/logging/helper'
 require 'legion/llm/settings'
 require 'securerandom'
+require 'digest/sha2'
 require 'legion/cli/chat_command'
 require 'legion/cli/connection'
 require 'legion/cli/error'
@@ -58,7 +59,7 @@ module Legion
 
         attr_reader :model, :conversation_id, :caller_context, :messages
 
-        def initialize(model: nil, provider: nil, **)
+        def initialize(model: nil, provider: nil, identity_token_file: nil, **)
           @model    = Legion::CLI::Chat::DaemonChat::ModelInfo.new(id: model)
           @provider = provider
           @messages = []
@@ -68,6 +69,8 @@ module Legion
           @on_tool_result = nil
           @conversation_id = SecureRandom.uuid
           @caller_context  = { source: 'cli', client: 'legion-chat' }.freeze
+          @identity_token_file = identity_token_file
+          @last_response_id = nil
         end
 
         # Sets the system prompt. Returns self for chaining.
@@ -111,6 +114,8 @@ module Legion
         def reset_messages!(**)
           @messages = []
           @conversation_id = SecureRandom.uuid
+          @last_response_id = nil
+          @credential_digest = nil
         end
 
         # RubyLLM-compatible adapters receive plain text, never a claim that
@@ -127,13 +132,15 @@ module Legion
           max_rounds = Legion::Settings[:llm][:tools][:max_rounds]
           raise ArgumentError, 'llm.tools.max_rounds must be a nonnegative integer' unless max_rounds.is_a?(Integer) && max_rounds >= 0
 
+          options = turn_options(human_turn: human_turn)
+          @last_response_id = nil
           @messages << { role: 'user', content: message }
           model_usage = Hash.new { |usage, model| usage[model] = { input_tokens: 0, output_tokens: 0, requests: 0 } }
 
           (max_rounds + 1).times do |round|
             # A tool continuation is generated even when a person started the turn.
             origin = human_turn == true && round.zero? ? @caller_context : @caller_context.merge(source: 'internal')
-            result = call_daemon_inference(caller: origin)
+            result = call_daemon_inference(caller: origin, **options)
 
             raise Legion::CLI::Error, 'Daemon inference error. Check the route and model permissions.' if result[:status] == :denied
             raise Legion::CLI::Error, 'Daemon inference error. Request rejected.' if result[:status] == :error
@@ -153,6 +160,7 @@ module Legion
             else
               on_chunk&.call(Legion::CLI::Chat::DaemonChat::Response.new(content: data[:content]))
               @messages << { role: 'assistant', content: data[:content] }
+              @last_response_id = data[:response_id] if human_turn
               return build_response(data, model_usage: model_usage)
             end
           end
@@ -167,7 +175,8 @@ module Legion
             model:           @model.id,
             provider:        @provider,
             caller:          caller,
-            conversation_id: @conversation_id
+            conversation_id: @conversation_id,
+            **
           )
         end
 
@@ -330,6 +339,25 @@ module Legion
             handle_exception(failure, level: :warn, operation: :chat_tool, error_class: failure.error_class)
           end
           'Local tool failed'
+        end
+
+        def turn_options(human_turn:)
+          {
+            request_id:   SecureRandom.uuid,
+            bearer_token: @identity_token_file && conversation_token,
+            in_reply_to:  (human_turn ? @last_response_id : nil)
+          }.compact
+        end
+
+        # A replacement file could belong to another user. A fresh conversation
+        # is required before attaching a different credential to message history.
+        def conversation_token
+          token = Legion::CLI::Connection.identity_token(path: @identity_token_file)
+          digest = Digest::SHA256.hexdigest(token)
+          raise Legion::CLI::Error, 'Identity token changed. Start a new conversation before using it.' if @credential_digest && @credential_digest != digest
+
+          @credential_digest = digest
+          token
         end
 
         def build_response(data, model_usage:)

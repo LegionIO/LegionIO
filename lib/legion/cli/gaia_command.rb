@@ -207,7 +207,13 @@ module Legion
 
         # Both explicit CLI entry points share the authenticated owner client.
         # A submission is an acknowledgment, never a completed review.
-        def request_dream(out:, wait: false, **)
+        def request_dream(out:, wait: false, history: false, **)
+          if history
+            raise Legion::CLI::Error, 'Choose either --history or --wait' if wait
+
+            show_dream_history(out: out, data: owner_request(path: '/api/gaia/dream'))
+            return true
+          end
           if wait
             timing = dream_wait_settings
             previous = dream_progress[:last_attempt_at]
@@ -240,6 +246,33 @@ module Legion
         end
 
         private
+
+        def show_dream_history(out:, data:, **)
+          rows = data[:entries]
+          unless data[:available] == true && rows.is_a?(Array) && data[:reviews].is_a?(Integer) && data[:reviews] >= rows.size
+            raise Legion::CLI::Error, 'Invalid GAIA dream history'
+          end
+
+          entries = rows.map { |entry| dream_history_entry(entry: entry) }
+          return out.json({ data: data.slice(:available, :reviews).merge(entries: entries) }) if out.json_mode
+          return out.info('No retained dream narration for this context.') if entries.empty?
+
+          entries.each do |entry|
+            out.header([entry[:recorded_at], entry[:source], entry[:disposition]].join(' · '))
+            out.info(terminal_text(value: entry[:narrative], multiline: true))
+          end
+        end
+
+        def dream_history_entry(entry:, **)
+          valid = entry.is_a?(Hash) && entry[:recorded_at].is_a?(String) && %w[llm mechanical].include?(entry[:source]) &&
+                  %w[reviewed proposed].include?(entry[:disposition]) && entry[:categories].is_a?(Array) &&
+                  entry[:categories].all? { |field| field.is_a?(String) && field.match?(/\A[a-z_]+\z/) } &&
+                  entry[:narrative].is_a?(String) && !entry[:narrative].strip.empty?
+          raise Legion::CLI::Error, 'Invalid GAIA dream entry' unless valid
+
+          labels = dream_fields(data: entry.slice(:recorded_at, :source, :disposition))
+          labels.merge(entry.slice(:categories, :narrative))
+        end
 
         # The chat tool may relay labels and UTC timestamps, never journal
         # prose, an internal operation ID or another part of the owner report.
@@ -457,11 +490,26 @@ module Legion
             rows['Pending measurements'] = work[:pending_measurements] if work[:pending_measurements].is_a?(Integer)
             rows['Selected check'] = activity_text(item: work, fields: %i[focus method]) if work[:focus]
           end
+          rows.merge!(learning_goal_rows(goal: activity[:learning_goal]))
           rows.delete_if { |_key, value| value == '' }
           return if rows.empty?
 
           formatter.header(scopes[:activity] == 'current_project' ? 'Current project activity' : 'Activity')
           formatter.detail(rows)
+        end
+
+        def learning_goal_rows(goal:, **)
+          return {} unless goal.is_a?(Hash) && goal[:method] == 'clarification'
+          return {} unless goal.values_at(:objective, :question, :countercheck).all?(String)
+
+          rows = {
+            'Learning goal' => terminal_text(value: goal[:objective]),
+            'Question'      => terminal_text(value: goal[:question]),
+            'Countercheck'  => terminal_text(value: goal[:countercheck]),
+            'Next action'   => activity_text(item: goal, fields: %i[status next_action])
+          }
+          rows['Observations supporting this question'] = goal[:evidence_count] if goal[:evidence_count].is_a?(Integer)
+          rows
         end
 
         def activity_text(item:, fields:, **)

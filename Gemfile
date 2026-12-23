@@ -40,12 +40,25 @@ end
 
 gem 'legion-tty', path: '../legion-tty' if File.directory?(File.expand_path('../legion-tty', __dir__))
 
-gem 'lex-llm', path: '../extensions-ai/lex-llm' if File.directory?(File.expand_path('../extensions-ai/lex-llm', __dir__))
+canonical = File.join(companions, 'lex-llm')
+if File.file?(File.join(canonical, 'lex-llm.gemspec'))
+  gem 'lex-llm', path: canonical
+elsif File.directory?(File.expand_path('../extensions-ai/lex-llm', __dir__))
+  gem 'lex-llm', path: '../extensions-ai/lex-llm'
+end
 
-gem 'lex-lex', path: '../extensions/lex-lex' if File.directory?(File.expand_path('../extensions/lex-lex', __dir__))
 gem 'lex-llm-ledger', path: '../extensions-ai/lex-llm-ledger' if File.directory?(File.expand_path('../extensions-ai/lex-llm-ledger', __dir__))
-gem 'lex-scheduler', path: '../extensions/lex-scheduler' if File.directory?(File.expand_path('../extensions/lex-scheduler', __dir__))
-gem 'lex-tasker', path: '../extensions/lex-tasker' if File.directory?(File.expand_path('../extensions/lex-tasker', __dir__))
+
+if File.directory?(companions)
+  %w[lex-lex lex-tasker lex-scheduler lex-conditioner lex-transformer].each do |name|
+    path = File.join(companions, name)
+    gem name, path: path if File.file?(File.join(path, "#{name}.gemspec"))
+  end
+else
+  gem 'lex-lex', path: '../extensions/lex-lex' if File.directory?(File.expand_path('../extensions/lex-lex', __dir__))
+  gem 'lex-scheduler', path: '../extensions/lex-scheduler' if File.directory?(File.expand_path('../extensions/lex-scheduler', __dir__))
+  gem 'lex-tasker', path: '../extensions/lex-tasker' if File.directory?(File.expand_path('../extensions/lex-tasker', __dir__))
+end
 
 if File.directory?(File.expand_path('../extensions-identity/lex-identity-entra', __dir__))
   gem 'lex-identity-entra', path: '../extensions-identity/lex-identity-entra'

@@ -1,5 +1,16 @@
 # Legion Changelog
 
+## [1.9.66] - 2026-12-23
+
+### Added
+- Read recent GAIA narration with `legionio dream --history`. Show a learning goal, its open question, and the evidence that could change it in `legion gaia mind`. Reading history leaves the review schedule unchanged.
+- Exercise task failures, recovery and personalized decisions across restarts with the local GAIA workflow checks.
+
+### Fixed
+- Restore generated runner queue bindings after a transport restart. Explicit queue declarations and local-only registrations retain their own routing.
+- Send `task.skipped` and `task.cancelled` on their own event names so intentional deferrals and cancellations do not count as failures. Preserve the task record and the existing runner response.
+- Link a human CLI follow-up to the last delivered response. Keep generated tool continuations on the original request. Forward an explicitly selected identity file to the configured daemon using `legion-llm` 0.16.87. Local chat still works without a token.
+
 ## [1.9.65] - 2026-12-23
 
 ### Added
