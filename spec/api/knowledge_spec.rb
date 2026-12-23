@@ -51,8 +51,8 @@ RSpec.describe 'Knowledge API' do
     it 'lets the maintenance runner choose the report limit for each quality category' do
       database = Sequel.mock
       allow(Legion::Data).to receive(:connected?).and_return(true)
-      stub_const('Legion::Data::Model::Apollo::Entry', database[:samples])
-      stub_const('Legion::Data::Model::Apollo::AccessLog', database[:queries])
+      stub_const('Legion::Data::Model::Apollo::Entry', Class.new(Sequel::Model(database)) { set_dataset :samples })
+      stub_const('Legion::Data::Model::Apollo::AccessLog', Class.new(Sequel::Model(database)) { set_dataset :queries })
 
       [[{}, 7], [{ limit: nil }, 7], [{ limit: 4 }, 4]].each do |payload, expected|
         post '/api/knowledge/quality', Legion::JSON.dump(payload), owner_env

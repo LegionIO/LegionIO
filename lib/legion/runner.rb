@@ -3,6 +3,7 @@
 require 'legion/exception'
 require 'legion/logging/helper'
 require 'legion/runner/outcome'
+require 'legion/extensions/definitions'
 require 'legion/task_outcome_observer'
 require 'legion/audit'
 require 'legion/runner/log'
@@ -85,7 +86,7 @@ module Legion
         begin
           delivery = block_given? ? yield(error: unhandled, task_id: task_id) : nil
           unless unhandled && delivery == :retried
-            status, result = finish_task(task_context: task_context, status: status, result: result, restricted: restricted,
+            status, result = finish_task(task_context: task_context, status: status, result: result, restricted: restricted, runner_class: runner_class,
                                          started_at: started_at, check_subtask: check_subtask, args: args, rlog: rlog)
           end
         rescue StandardError => e
@@ -112,7 +113,7 @@ module Legion
       task_id = task_context[:task_id]
       duration_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - details.fetch(:started_at)) * 1000).round
       event = outcome_event(task_context: task_context, status: status, restricted: restricted, result: result)
-      saved = task_id ? save_outcome(task_context: task_context, event: event, result: result) : nil
+      saved = save_outcome(task_context: task_context, event: event, result: result, runner_class: details.fetch(:runner_class)) if task_id
       if saved.is_a?(Hash) && saved[:changed] == false
         details.fetch(:rlog).info "[Runner] superseded: task_id=#{task_id} status=#{saved.fetch(:status)}"
         return [saved.fetch(:status), nil]
@@ -137,7 +138,7 @@ module Legion
     end
     private_class_method :outcome_event
 
-    def self.save_outcome(task_context:, event:, result:, **)
+    def self.save_outcome(task_context:, event:, result:, runner_class:, **)
       updates = event.slice(:task_id, :status, :tenant_id)
       updates[:token] = task_context[:execution_token] if task_context[:execution_token]
       if Legion::Transport::Task::Protocol::TERMINAL_STATUSES.include?(event[:status])
@@ -146,11 +147,34 @@ module Legion
         updates[:attempt_id] = event[:attempt_id]
       end
 
-      # Only relationship children need their public result for a later turn.
-      updates[:results] = result if task_context[:relationship_id] && !event[:gaia_private] && event[:status] != 'task.exception' && result.is_a?(Hash)
+      stored = task_result(runner_class: runner_class, event: event, result: result, child: task_context[:relationship_id])
+      updates[:results] = stored if stored
       Legion::Runner::Status.update(**updates)
     end
     private_class_method :save_outcome
+
+    # A later relationship check can verify a completed parent's disposition
+    # without persisting the payload. Only the executing method declares fields.
+    def self.task_result(runner_class:, event:, result:, child:, **)
+      return if event[:gaia_private] || event[:status] == 'task.exception' || !result.is_a?(Hash)
+
+      fields = persisted_outputs(runner_class: runner_class, function: event[:function])
+      return child ? result : nil if fields.empty?
+      return unless event[:status] == 'task.completed'
+
+      result.slice(*fields)
+    end
+    private_class_method :task_result
+
+    def self.persisted_outputs(runner_class:, function:, **)
+      return [] unless runner_class.is_a?(Legion::Extensions::Definitions)
+
+      outputs = runner_class.definition_for(function.to_sym)&.dig(:outputs)
+      return [] unless outputs.is_a?(Hash)
+
+      outputs.select { |_, field| field.is_a?(Hash) && field[:persist] == true }.keys
+    end
+    private_class_method :persisted_outputs
 
     def self.report_outcome(saved:, event:, task_context:, duration_ms:, **details)
       rlog, check_subtask, args, result, error_message = details.values_at(:rlog, :check_subtask, :args, :result, :error_message)
@@ -183,7 +207,7 @@ module Legion
           task_context = task_context.transform_values { |value| value.is_a?(String) ? value.dup : value }
         end
         expected = saved.values.slice(:id, :function_id, :status, :cancelled_at, :execution_token, :attempt_id, :tenant_id).transform_values(&:dup)
-        expected[:results] = saved[:results].dup if task_context[:relationship_id] && saved[:results]
+        expected[:results] = saved.values[:results].dup if saved.values[:results]
         saved.class.db.after_commit(savepoint: true) { report.call if saved.class.where(expected).any? }
       else
         report.call

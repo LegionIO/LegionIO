@@ -118,6 +118,7 @@ module Legion
         return nil if function.nil?
 
         insert = { status: status, function_id: function.values[:id] }
+        insert[:tenant_id] = opts[:tenant_id] unless opts[:tenant_id].nil?
         insert[:parent_id] = opts[:task_id] if opts.key? :task_id
         insert[:master_id] = opts[:task_id] if opts.key? :task_id
         insert[:payload] = Legion::JSON.dump(opts[:payload]) if opts.key? :payload

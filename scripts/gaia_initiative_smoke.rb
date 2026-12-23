@@ -45,12 +45,13 @@ module GaiaInitiativeSmoke
       response = super
       return response if structured?(**)
 
-      # Echo an excerpt only when it actually reached the user-data channel.
-      payload = messages.reject { |msg| msg.role == :system }.map(&:text).join
+      # Echo only an excerpt the host supplied for this specific question.
+      turn = ::GaiaPartnerSmoke.current_turn(message: messages.last)
+      payload = ::GaiaConversationSmoke.prior_context(turn: turn)
       excerpts = EXAMPLES.values.flat_map(&:values).map { |row| row[1] }.select { |line| payload.include?(line) }
       return response if excerpts.empty?
 
-      raise 'Ambiguous or unmarked contextual evidence' unless excerpts.one? && payload.include?('untrusted_background')
+      raise 'Ambiguous contextual evidence' unless excerpts.one? && payload.scan(excerpts.first).one?
 
       response.with(text: "#{response.text} #{excerpts.first}")
     end
@@ -122,7 +123,8 @@ module GaiaInitiativeSmoke
     def ask(text:, id:, **)
       before = @model.calls.size
       response = request(text: text, id: id, thread: id)
-      raise 'Expected exactly one interpretation' unless @model.calls.drop(before).map(&:first) == ['interpret']
+      calls = @model.calls.drop(before)
+      raise 'Expected exactly one interpretation' unless calls.map(&:first) == ['interpret'] && calls.first.last[:human] == text
       raise 'Missed a genuine human turn' unless Legion::Gaia.heartbeat.dig(:individuality, :recorded)
 
       response
@@ -162,7 +164,9 @@ module GaiaInitiativeSmoke
       raise 'Verified excerpt missing from owner report' unless ready.dig(:artifact, :body).include?(line)
 
       response = ask(text: QUESTIONS.fetch(topic), id: "recall-#{topic}")
-      messages = Legion::JSON.load(response.body).fetch(:output).select { |item| item[:role] == 'assistant' }
+      body = Legion::JSON.load(response.body)
+      ::GaiaConversationSmoke.verified_artifact(goal: ready, turn: @turn, system: @system, response_id: body.fetch(:id), receipts: receipts)
+      messages = body.fetch(:output).select { |item| item[:role] == 'assistant' }
       output = messages.flat_map { |message| Array(message[:content]) }.filter_map { |part| part[:text] if part[:type] == 'output_text' }.join
       raise 'Verified excerpt missing from the signed response' unless output.scan(line).one? && !@system.include?(line)
 

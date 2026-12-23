@@ -18,7 +18,7 @@ class ColdstartReview < ClientRestart
   CANARY = 'Private valve label 314'
 
   # This operator fixture is local to the new installation. The response
-  # follows a selected question only if it reached the provider's system text.
+  # follows a selected question only if it reached the current user turn.
   class Provider < ReviewProvider
     include Legion::Logging::Helper
 
@@ -26,8 +26,8 @@ class ColdstartReview < ClientRestart
 
     private
 
-    def answer(messages:)
-      lines = messages.select { |message| message.role == :system }.flat_map { |message| message.text.lines.map(&:strip) }
+    def answer(turn:, **)
+      lines = turn[:guidance].lines.map(&:strip)
       selected = lines & Legion::Gaia::VisibleGrowth::PROMPTS.values.flatten
       raise 'A single turn exposed several onboarding choices' if selected.size > 1
 
@@ -211,7 +211,7 @@ class ColdstartReview < ClientRestart
     visit(person: PEOPLE[1], id: 'first', text: REQUEST, kind: 'onboarding')
     @server.provider.omit_prompt = true
     visit(person: PEOPLE.last, id: 'first', text: REQUEST, kind: nil)
-    raise 'Silent control was never offered a question' unless @system.include?(Legion::Gaia::VisibleGrowth::REFERENCE_QUESTION)
+    raise 'Silent control was never offered a question' unless @turn[:guidance].include?(Legion::Gaia::VisibleGrowth::REFERENCE_QUESTION)
 
     assert_isolation
     { first: topic(person: PEOPLE.first), control: topic(person: PEOPLE[1]) }
@@ -263,7 +263,7 @@ class ColdstartReview < ClientRestart
     raise 'A question survived without visible delivery' unless questions == ['reference', nil, nil]
 
     submit(person: PEOPLE.first, id: 'first', text: REQUEST)
-    raise 'Repeated a delivered clarification' if @system.include?(Legion::Gaia::VisibleGrowth::REFERENCE_QUESTION)
+    raise 'Repeated a delivered clarification' if [@system, @turn[:guidance]].any? { |part| part.include?(Legion::Gaia::VisibleGrowth::REFERENCE_QUESTION) }
     raise 'A retry queued a second contact' unless Legion::Gaia.sensory_buffer.empty?
 
     assert_isolation

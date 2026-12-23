@@ -39,6 +39,9 @@ RSpec.describe Legion::Runner, 'relationship result handoff' do
       String :tenant_id
       Integer :attempt_id
       Integer :function_id
+      Integer :parent_id
+      Integer :master_id
+      Integer :relationship_id
     end
     stub_const('Legion::Data::Model::Task', Class.new(Sequel::Model(database)) { set_dataset :tasks })
     allow(Legion::Events).to receive(:emit)
@@ -80,6 +83,72 @@ RSpec.describe Legion::Runner, 'relationship result handoff' do
   it 'leaves unrelated invocations status-only' do
     described_class.run(runner_class: runner, function: :record, task_id: task_id, check_subtask: false)
     expect(Legion::Data::Model::Task[task_id].values).to include(status: 'task.completed', results: nil)
+  end
+
+  context 'when a tracked function declares a public disposition' do
+    before do
+      runner.extend(Legion::Extensions::Definitions)
+      runner.definition(:advance, outputs: { success: { type: :boolean, persist: true }, status: { type: :symbol, persist: true },
+                                             context: { type: :hash } })
+      runner.define_singleton_method(:advance) do |status: :ready, **|
+        { success: status != :failed, status: status, context: { operation_id: 'local' } }
+      end
+    end
+
+    def advance(args: {}, **)
+      described_class.run(runner_class: runner.name, function: 'advance', task_id: task_id, args: args, check_subtask: false, **)
+    end
+
+    it 'writes the declared result in the status update while preserving the full caller result' do
+      result = advance(outputs: { context: { persist: true } })
+      expect(result.dig(:result, :context, :operation_id)).to eq('local')
+      task = Legion::Data::Model::Task[task_id]
+      expect(task[:status]).to eq('task.completed')
+      expect(Legion::JSON.load(task[:results])).to eq(success: true, status: 'ready')
+    end
+
+    it 'keeps each stage separate and does not retain undeclared fields on a child' do
+      advance(args: { status: :planned }, relationship_id: 12)
+      expect(Legion::JSON.load(Legion::Data::Model::Task[task_id][:results])).to eq(success: true, status: 'planned')
+    end
+
+    it 'keeps the generated parent in the execution tenant and ignores a business argument of the same name' do
+      database.create_table(:runners) do
+        primary_key :id
+        String :namespace
+      end
+      database.create_table(:functions) do
+        primary_key :id
+        Integer :runner_id
+        String :name
+      end
+      stub_const('Legion::Data::Model::Runner', Class.new(Sequel::Model(database)) { set_dataset :runners })
+      stub_const('Legion::Data::Model::Function', Class.new(Sequel::Model(database)) { set_dataset :functions })
+      runner_id = Legion::Data::Model::Runner.insert(namespace: runner.name)
+      function_id = Legion::Data::Model::Function.insert(runner_id: runner_id, name: 'advance')
+      response = described_class.run(runner_class: runner, function: :advance, tenant_id: 'workspace',
+                                     args: { tenant_id: 'business' }, check_subtask: false)
+      task = Legion::Data::Model::Task[response.fetch(:task_id)]
+      expect(task.values).to include(status: 'task.completed', tenant_id: 'workspace', function_id: function_id)
+      expect(Legion::JSON.load(task[:results])).to eq(success: true, status: 'ready')
+    end
+
+    it 'does not save the selected fields for restricted inputs or failed work' do
+      advance(args: { metadata: { access_scope: 'private' } })
+      expect(Legion::Data::Model::Task[task_id][:results]).to be_nil
+      Legion::Data::Model::Task[task_id].update(status: 'task.running')
+      expect(advance(args: { status: :failed })).to include(status: 'task.failed')
+      expect(Legion::Data::Model::Task[task_id][:results]).to be_nil
+    end
+
+    it 'passes the same minimal result to the database owner' do
+      id = task_id
+      expect(Legion::Transport::Messages::TaskUpdate).to receive(:new).with(
+        task_id: id, status: 'task.completed', results: { success: true, status: :ready },
+        runner_outcome: { runner_class: runner.name, function: 'advance', gaia_private: false }
+      ).and_return(double(publish!: { accepted: true, status: :accepted }))
+      Legion::Settings.with_overlay(data: { connected: false }) { advance }
+    end
   end
 
   it 'keeps owner-scoped input and output out of shared task results' do

@@ -141,6 +141,18 @@ The LLM routes use Rack's response completion callback to confirm delivery.
 A provider returning an answer is insufficient. A failed write or client
 disconnect must not count as a delivered response.
 
+GAIA keeps the standing profile in the system prompt. Eligible turns can
+receive a separate GAIA context block beside the current question. A
+recommendation to check a rollback belongs to that question. A preference
+for concise replies can remain in the profile. Replaying the exchange can
+restore a still-authorized note to its original position. Curating away the
+exchange removes its note, too. The stored human message remains unchanged.
+
+On a committed human turn, `observed: true` means the contact was accepted.
+Only a change in partner evidence earns `learned: true`. The
+`evidence_changes` list identifies what changed. Check the Learning worker
+result separately when `interpretation_status` is `queued`.
+
 ### Daemon tool calls
 
 The CLI executes a nested tool request only when the daemon identifies a
@@ -242,11 +254,10 @@ provider. No daemon or external model is needed. The replay checks that
 different histories change the next review after restart and that a
 human correction changes only the intended preference.
 
-The replay acts as the authenticated client. It submits each human turn to
-`POST /api/gaia/ingest`, requests guidance for the verified owner and sends
-the chosen instructions and quoted context through `POST /v1/responses`.
-It checks what the fixture provider received before acknowledging the response.
-This replay tests the explicit GAIA controls separately from the proxy path.
+The replay submits signed requests through `POST /v1/responses`. The proxy
+selects the standing profile and current guidance. The check reads what the
+provider received and waits for the Rack completion callback to confirm
+delivery. The user’s question stays in its original block.
 
 Use `bundle exec ruby scripts/gaia_partner_smoke.rb --timer` to check actual
 scheduled work. A disposable lite service loads the tick actor and cognitive
@@ -297,8 +308,9 @@ Ruby processes. They leave the running daemon and its data alone.
 
 - `bundle exec ruby scripts/gaia_workflow_smoke.rb` compares a fresh installation
   with one that saw two failed jobs. Only the second consults Synapse before
-  drafting the checklist. A separate scheduled report with the correct
-  Synapse ID closes the two-failure episode.
+  drafting the checklist. The scheduled report closes the local failure
+  episode. The Synapse prediction stays pending until a separate delivery
+  on the enrolled workflow grades it. The grade survives a restart.
 - `bundle exec ruby scripts/gaia_synapse_smoke.rb` sends the same signed
   `/v1/responses` requests to two installations. The owner rates a first
   result helpful on one and unhelpful on the other. After a restart one
@@ -311,9 +323,70 @@ Ruby processes. They leave the running daemon and its data alone.
   installation recommends an immediate rollback and the other checks again
   first. When the second Plexus reviewer shows how stale probes can mislead,
   the third installation calls for independent delivery logs. Each keeps its
-  verified decision after another restart. A shared listener cannot use the
-  machine owner's documents. This check also needs the sibling
+  verified decision after another restart. One approved reference leads to
+  two planning turns, three drafting turns and two verification turns.
+  The review checks that withdrawal removes access. A shared listener
+  cannot use the machine owner's documents. This check needs the sibling
   `lex-llm-plexus` checkout with per-review tool control.
+
+### Inspect goal research and Synapse reviews
+
+The daemon runs Tick and Executive as long as their extensions are active.
+When GAIA has a supported need and an eligible action, she can plan, draft
+and verify a result while idle. The CLI reads that work. It does not start
+a goal or run another search.
+
+```sh
+bundle exec exe/legion gaia mind --json
+bundle exec exe/legion gaia review "$GOAL_ID"
+bundle exec exe/legion gaia review "$GOAL_ID" --stage work --json
+```
+
+Use a pursuit ID from `pursuits`. Each stage (`plan`, `work`, `verify`) shows
+the attempts, rounds, questions, tool names, source identifiers, timings and
+how the results were used. A stage can proceed without tools. Plan research
+requires an approved reference. A verifier can request independent evidence.
+The human, project and source permissions are checked again at review time.
+
+The optional Tasker relationship starts a technical review when Executive
+completes a goal with a verified `ready` result. Install Tasker 0.4.2 or later,
+Synapse 0.4.43 or later and Executive 0.2.10 or later on the participating
+nodes. Start the host so all three can register against the same catalog.
+Use these commands on a host connected to that catalog.
+
+```sh
+bundle exec exe/legionio workflow gaia-review --status --json
+bundle exec exe/legionio workflow gaia-review --enable --dry-run --json
+bundle exec exe/legionio workflow gaia-review --enable --json
+bundle exec exe/legionio workflow gaia-review --history --json
+```
+
+Enabling creates or reactivates `gaia.workflow.review` and enrolls that route
+with Synapse. Repeating the command preserves the same IDs and cutoff. Only
+newer goal tasks can trigger it. Use `--disable --dry-run` to preview stopping
+the route, then `--disable` to stop new reviews and retain the history.
+
+When the review is enabled, `--status` and `--history` report
+`eligible_workflow_count`. Zero means there is no independent enrolled
+workflow to observe. An empty `reviews` array means no verified review in
+the displayed window.
+A review with `measured: false` ran and found no qualifying independent
+delivery. Synapse measures other enrolled relationships in the same tenant.
+Configure the IDs of workflows you intend to measure in
+`extensions.synapse.crystallize.relationship_ids`. Repeated failures can
+produce a proposed check and a challenge. The next independent completion
+grades that prediction. The review cannot score its own delivery. A
+technical failure does not change the person's preferences.
+
+Use `bundle exec ruby scripts/gaia_workflow_smoke.rb` for a disposable
+exercise of the installer, review, challenge and recovery. The example
+creates its own work history. Its task IDs and grades stay in the test
+database.
+
+For local project validation, Mind Growth uses the installed Exec runner
+and its approved project settings. The host development bundle recognizes
+a compatible sibling `lex-exec` checkout. Automatic generation and execution
+of generated specs require their own explicit settings.
 
 ### Local GAIA and authenticated deployments
 
@@ -333,6 +406,7 @@ exact routes for the CLI and the replay. Each `*` matches one ID segment.
 | --- | --- |
 | Chat | `POST /api/llm/inference` for interactive chat, `POST /api/gaia/ingest` and `POST /v1/responses` for the replay |
 | Inspect | `GET /api/gaia/mind`, `GET /api/gaia/concepts`, `GET /api/gaia/concepts/*`, `GET /api/gaia/goals/*` |
+| Inspect research | `GET /api/gaia/goals/*/review` and `GET /api/gaia/goals/*/review/*` with `read` on `gaia/goals` |
 | Give feedback | `POST /api/gaia/concepts/*/feedback`, `POST /api/gaia/goals/*/feedback` |
 | Forget a concept | `DELETE /api/gaia/concepts/*` |
 | Request and inspect a review | `POST /api/gaia/dream`, `GET /api/gaia/dream`, `GET /api/gaia/mind` |

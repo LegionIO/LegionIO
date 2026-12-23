@@ -31,13 +31,13 @@ class DialogueReview < ClientRestart
 
     private
 
-    def answer(messages:)
-      if messages.last.text == PROMPT
+    def answer(turn:, **)
+      if turn[:input] == PROMPT
         @recommendations ||= RECOMMENDATIONS.cycle.take(CLIENTS.size)
         return @recommendations.shift
       end
 
-      checks = messages.select { |message| message.role == :system }.flat_map { |message| message.text.lines.grep(/\APrioritize /) }
+      checks = turn[:guidance].lines.grep(/\APrioritize /)
       [super, *checks].join("\n")
     end
 
@@ -116,7 +116,7 @@ class DialogueReview < ClientRestart
     raise 'Missing original question' unless Legion::Gaia.heartbeat.dig(:individuality, :recorded)
 
     # A new login can refer to an answer with no GAIA adjustment. Later
-    # questions can receive system guidance before a priority is established.
+    # questions can receive guidance before a priority is established.
     original = GaiaPartnerSmoke.receipts.select { |row| row[:response_id] == reply }
     raise 'Unexpected credit for the original answer' if text == CORRECTION && original.any?
     raise 'Predicted before the follow-up' unless applied_checks(person: person, reply: reply).empty?
@@ -194,10 +194,10 @@ class DialogueReview < ClientRestart
     raise 'Old dialogue crossed threads' unless calls.one? && calls.first[:human] == question && !calls.first.key?(:recent_turns)
 
     users = @server.provider.requests.last[:messages].filter_map { |role, text| text if role == :user }
-    raise 'Unexpected replay' unless users == [question]
+    raise 'Unexpected replay' unless @turn[:input] == question && users == [question + @turn[:guidance]]
 
     steps = Legion::Gaia::Mind::Preparation::STEPS
-    checks = steps.select { |_, text| @system.include?(text) }.keys
+    checks = steps.select { |_, text| @turn[:guidance].include?(text) }.keys
     visible = steps.select { |_, text| @answer.include?(text) }.keys
     raise 'Provider and client checks disagree' unless checks == visible && checks.size <= 1
     raise 'Priority was not applied exactly once' unless applied_checks(person: person, reply: reply) == visible

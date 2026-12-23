@@ -19,6 +19,7 @@ module Legion
       include Legion::CLI::OwnerRequest
 
       OUTCOMES = %w[helpful unhelpful cancelled resolved abandoned disconfirmed kept forgotten retry].freeze
+      REVIEW_STAGES = %w[plan work verify].freeze
       REFERENCE = /\A[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}\z/
       CONCEPT_ID = /\A[0-9a-f]{64}\z/
       REPLACEMENT_BYTES = 320
@@ -50,6 +51,12 @@ module Legion
       desc 'goal GOAL_ID', 'Inspect a goal and any verified work GAIA prepared'
       def goal(goal_id, **)
         inspect_goal(goal_id: goal_id)
+      end
+
+      desc 'review GOAL_ID', 'Inspect the research turns and sources behind a goal'
+      option :stage, type: :string, desc: 'Show only one stage (plan, work or verify)'
+      def review(goal_id, **)
+        review_goal(goal_id: goal_id, stage: options[:stage])
       end
 
       desc 'feedback GOAL_ID OUTCOME', "Give feedback on a goal (#{Legion::CLI::Gaia::OUTCOMES.join(', ')})"
@@ -332,6 +339,61 @@ module Legion
             item = owner_item(data: data, key: :goal, id: goal_id)
             item = item.except(:artifact) unless verified_work?(item: item)
             json_output? ? formatter.json(item) : show_goal(item: item)
+          end
+        end
+
+        def review_goal(goal_id:, stage:, **)
+          owner_action do
+            validate_reference!(id: goal_id)
+            raise Legion::CLI::Error, 'Choose plan, work or verify for --stage' if stage && !Legion::CLI::Gaia::REVIEW_STAGES.include?(stage)
+
+            path = ["/api/gaia/goals/#{goal_id}/review", stage].compact.join('/')
+            data = owner_request(path: path, conflict: 'Research is unavailable for this goal. Check its status with legion gaia mind.')
+            goal = owner_item(data: data, key: :goal, id: goal_id)
+            raise Legion::CLI::Error, 'Research for this goal is on hold.' if paused?(item: goal)
+
+            validate_review!(data: data, stage: stage)
+            json_output? ? formatter.json(data) : show_review(goal: goal, data: data)
+          end
+        end
+
+        def validate_review!(data:, stage:, **)
+          goal = data[:goal]
+          unless [true, false].include?(goal[:verified]) && goal.values_at(:status, :stage, :scope).all?(String)
+            raise Legion::CLI::Error, 'Invalid GAIA review goal'
+          end
+
+          steps = data[:steps]
+          valid = data[:research_status].is_a?(String) && steps.is_a?(Array) && steps.all? do |step|
+            step.is_a?(Hash) && Legion::CLI::Gaia::REVIEW_STAGES.include?(step[:stage]) &&
+              step[:status].is_a?(String) && step[:turns].is_a?(Array) &&
+              review_references?(references: step.fetch(:references, [])) &&
+              step[:turns].all? { |turn| review_turn?(turn: turn, stage: step[:stage]) }
+          end
+          raise Legion::CLI::Error, 'Invalid GAIA goal review' unless valid
+          raise Legion::CLI::Error, 'GAIA returned a different research stage' if stage && (!steps.one? || steps.first[:stage] != stage)
+        end
+
+        def review_turn?(turn:, stage:, **)
+          return false unless turn.is_a?(Hash) && turn[:stage] == stage
+          return false unless turn.values_at(:id, :action, :status, :summary, :outcome).all?(String)
+          return false unless turn.values_at(:question, :tool, :assessment).compact.all?(String)
+          return false unless turn.values_at(:round, :attempt).all? { |number| number.is_a?(Integer) && number.positive? }
+          return false unless turn[:duration_ms].is_a?(Integer) && !turn[:duration_ms].negative?
+          return false unless turn[:provided_to].is_a?(Array) && turn[:provided_to].all?(String)
+
+          review_sources?(sources: turn[:sources])
+        end
+
+        def review_references?(references:, **)
+          references.is_a?(Array) && references.all? do |reference|
+            reference.is_a?(Hash) && reference.values_at(:id, :tool).all?(String) && review_sources?(sources: reference[:sources])
+          end
+        end
+
+        def review_sources?(sources:, **)
+          sources.is_a?(Array) && sources.all? do |source|
+            source.is_a?(Hash) && (source[:id].is_a?(String) || source[:id].is_a?(Integer)) && source[:digest].is_a?(String)
           end
         end
 
@@ -636,6 +698,7 @@ module Legion
           }
           formatter.detail(fields.reject { |_, value| value == '' })
           show_hold(item: item, kind: :goal) if paused?(item: item)
+          formatter.info("Inspect research turns with legion gaia review #{terminal_text(value: item[:id])}") if item[:stage] && !paused?(item: item)
           if item[:status] == 'blocked' && item[:origin] == 'self' && !paused?(item: item)
             formatter.info('Work stopped before it passed review. To try again, use legion gaia feedback GOAL_ID retry.')
           end
@@ -656,6 +719,67 @@ module Legion
 
           formatter.header(label)
           rows.each_with_index { |row, index| formatter.info("#{index + 1}. #{terminal_text(value: row)}") }
+        end
+
+        def show_review(goal:, data:, **)
+          formatter.header('GAIA goal research')
+          fields = {
+            'Goal'      => terminal_text(value: goal[:id]),
+            'Objective' => terminal_text(value: goal[:objective]),
+            'Scope'     => activity_text(item: goal, fields: %i[scope]),
+            'Progress'  => activity_text(item: goal, fields: %i[status stage]),
+            'Approach'  => activity_text(item: goal, fields: %i[approach]),
+            'Attempts'  => terminal_text(value: goal[:attempts]),
+            'Replans'   => terminal_text(value: goal[:replans]),
+            'Verified'  => goal[:verified],
+            'Outcome'   => activity_text(item: goal, fields: %i[outcome])
+          }
+          formatter.detail(fields.reject { |_, value| value.nil? || value == '' })
+          case data[:research_status]
+          when 'disabled' then return formatter.info('Research is disabled.')
+          when 'withheld' then return formatter.info('Research details are unavailable in this context.')
+          when 'legacy' then formatter.info('Only source references were retained for this earlier work.')
+          end
+          formatter.info('Some research is unavailable in this context.') if data[:research_withheld] == true
+          return formatter.info('No research turns recorded for this goal.') if data[:steps].empty?
+
+          data[:steps].each do |step|
+            turns = step[:turns]
+            references = step.fetch(:references, [])
+            label = activity_text(item: step, fields: %i[status])
+            formatter.spacer
+            formatter.header("#{step[:stage].capitalize} · #{label} · #{turns.size} #{turns.one? ? 'turn' : 'turns'}")
+            formatter.info('No research turns available for this stage.') if turns.empty? && references.empty?
+            turns.each { |turn| show_research_turn(turn: turn) }
+            references.each do |reference|
+              formatter.info(terminal_text(value: "#{reference[:tool]} · #{reference[:id]}"))
+              show_review_sources(sources: reference[:sources])
+            end
+          end
+        end
+
+        def show_research_turn(turn:, **)
+          action = terminal_text(value: turn[:tool] || turn[:action])
+          status = activity_text(item: turn, fields: %i[status])
+          formatter.info(["Attempt #{turn[:attempt]}", "Turn #{turn[:round]}", action, status, "#{turn[:duration_ms]} ms"].uniq.join(' · '))
+          fields = {
+            'Question'    => terminal_text(value: turn[:question]),
+            'Result'      => terminal_text(value: turn[:summary]),
+            'Assessment'  => activity_text(item: turn, fields: %i[assessment]),
+            'Provided to' => terminal_text(value: turn[:provided_to].join(', ')),
+            'Turn ID'     => terminal_text(value: turn[:id])
+          }
+          fields['Stage outcome'] = activity_text(item: turn, fields: %i[outcome]) unless turn[:outcome] == turn[:status]
+          fields['Current plan'] = true if turn[:current_plan] == true
+          fields['Current draft'] = true if turn[:current_draft] == true
+          formatter.detail(fields.reject { |_, value| value == '' }, indent: 2)
+          show_review_sources(sources: turn[:sources])
+        end
+
+        def show_review_sources(sources:, **)
+          sources.each do |source|
+            formatter.detail({ 'Source' => terminal_text(value: source[:id]), 'Digest' => terminal_text(value: source[:digest]) }, indent: 4)
+          end
         end
 
         # The report may contain arbitrary text in any language. Never send

@@ -69,8 +69,11 @@ class ClientRestart
 
     verify_attempt(route: route, id: id) if @attempts
 
-    messages = @server.provider.requests.last.fetch(:messages)
+    request = @server.provider.requests.last
+    messages = request.fetch(:messages)
+    @turn = request.fetch(:turn)
     @system = messages.filter_map { |role, content| content if role == :system }.join("\n")
+    raise 'Current guidance reached the standing profile' if @system.include?(ReviewProvider::TURN_HEADER)
     return if disconnect
 
     raise "#{route} returned HTTP #{response.code}" unless response.code == '200'
@@ -200,7 +203,7 @@ class ClientRestart
 
       submit(person: person, id: 'unfamiliar')
       raise 'Baseline turn missing' unless profile(person: person).fetch(:observations) == 1 && Legion::Gaia.heartbeat.dig(:individuality, :recorded)
-      raise 'The baseline request already had preferences' if @system.match?(/rollback|upgrade|concise|detailed/i)
+      raise 'The baseline request already had preferences' if [@system, @turn[:guidance]].any? { |part| part.match?(/rollback|upgrade|concise|detailed/i) }
 
       chosen, rejected = history == GaiaPartnerSmoke::HISTORIES.values.first ? %w[rollback upgrade] : %w[upgrade rollback]
       choices = ["For releases, I rejected #{rejected} first.", "For releases, I chose #{chosen} over #{rejected}."]
@@ -277,9 +280,12 @@ class ClientRestart
       ROUTES.each_key do |route|
         [false, true].each do |stream|
           delivered(person: person, route: route, id: "review-#{route}-#{stream}", stream: stream)
-          raise "Missing first check for #{route}" unless @system.scan(preparation.fetch(:first_check)).one?
+          raise "Missing first check for #{route}" unless @turn[:guidance].scan(preparation.fetch(:first_check)).one?
           raise "Missing style for #{route}" unless @system.scan(marker).one?
-          raise "Another owner's evidence reached #{route}" if @system.include?(other_marker) || @system.include?(other_check)
+          raise "Mixed profile and turn for #{route}" if @system.include?(preparation.fetch(:first_check)) || @turn[:guidance].include?(marker)
+          if [@system, @turn[:guidance]].any? { |part| part.include?(other_marker) || part.include?(other_check) }
+            raise "Another owner's evidence reached #{route}"
+          end
 
           check_prompt(person: person, route: route, stream: stream)
         end
@@ -296,7 +302,7 @@ class ClientRestart
   def check_prompt(person:, route:, stream:)
     request = @server.provider.requests.last
     messages = request.fetch(:messages)
-    raise 'The external question changed' unless messages.last == [:user, QUESTION]
+    raise 'The external question changed' unless @turn[:input] == QUESTION && messages.last == [:user, QUESTION + @turn[:guidance]]
     raise 'Raw history reached the model' if GaiaPartnerSmoke::HISTORIES.values.flatten.any? { |text| messages.any? { |_, input| input.include?(text) } }
 
     @controls ||= {}
@@ -332,7 +338,8 @@ class ClientRestart
     verify_policy_change(person: person)
 
     submit(person: 'stranger', id: 'review-chat-false')
-    raise 'Personalized a stranger' if @system.match?(/rollback|upgrade|concise|detailed/i) || profile(person: 'stranger').fetch(:goals).any?
+    personalized = [@system, @turn[:guidance]].any? { |part| part.match?(/rollback|upgrade|concise|detailed/i) }
+    raise 'Personalized a stranger' if personalized || profile(person: 'stranger').fetch(:goals).any?
 
     Legion::Gaia.heartbeat
   end
@@ -437,7 +444,7 @@ class ClientRestart
   def correct_check(person:, expected:, id:)
     delivered(person: person, id: id)
     markers = Legion::Gaia::Mind::Preparation::STEPS.slice('rollback', 'upgrade')
-    checks = markers.filter_map { |label, marker| label if @system.include?(marker) }
+    checks = markers.filter_map { |label, marker| label if @turn[:guidance].include?(marker) }
     raise 'The actual first check did not switch' unless checks == [expected]
 
     report = profile(person: person)
@@ -482,10 +489,10 @@ class ClientRestart
     expected = style == 'concise' ? :detailed : :concise
     markers = Legion::Extensions::Mesh::Helpers::PreferenceProfile::INSTRUCTION_MAP.fetch(:verbosity)
     raise 'The next provider request ignored the correction' unless @system.include?(markers.fetch(expected)) && !@system.include?(markers.fetch(style.to_sym))
-    raise 'A style correction changed the release focus' unless @system.include?(first_check)
+    raise 'A style correction changed the release focus' unless @turn[:guidance].include?(first_check)
 
     delivered(person: other, id: 'after-correction')
-    raise 'A correction changed the other release check' unless @system.include?(peer.fetch(:preparations).first.fetch(:first_check))
+    raise 'A correction changed the other release check' unless @turn[:guidance].include?(peer.fetch(:preparations).first.fetch(:first_check))
     raise 'A correction changed the other preference' unless @system.include?(markers.fetch(peer.fetch(:preferences).fetch('verbosity').to_sym))
   end
 end

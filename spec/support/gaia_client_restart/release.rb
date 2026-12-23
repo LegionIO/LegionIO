@@ -28,15 +28,15 @@ class ReleaseReview < ColdstartReview
 
     private
 
-    def answer(messages:)
+    def answer(messages:, turn:, **)
       on_narration&.call if messages.last.text.include?('"current"')
-      return super unless echo_checks && messages.last.text == ClientRestart::QUESTION
+      return super unless echo_checks && turn[:input] == ClientRestart::QUESTION
 
       # Echo only the public check and method phrases already present in the
       # provider request. No owner, history, fixture or verdict is available.
       phrases = Legion::Gaia::Mind::Preparation::STEPS.values + Legion::Gaia::Mind::Preparation::METHODS.values
       allowed = Regexp.union(phrases)
-      directives = messages.select { |message| message.role == :system }.flat_map { |message| message.text.lines.grep(/\APrioritize /) }
+      directives = turn[:guidance].lines.grep(/\APrioritize /)
       projected = directives.flat_map { |line| line.scan(allowed) }
       [super, *projected].join("\n")
     end
@@ -103,7 +103,7 @@ class ReleaseReview < ColdstartReview
       raise 'An instance borrowed a shared identity' if profile(person: person)[:available]
 
       submit(person: person, id: 'intent', text: INTENTS.key(focus))
-      raise 'Input contained a preselected method' if method_markers.any? { |marker| @system.include?(marker) }
+      raise 'Input contained a preselected method' if method_markers.any? { |marker| @system.include?(marker) || @turn[:guidance].include?(marker) }
       raise 'Did not observe the release request' unless Legion::Gaia.heartbeat.dig(:individuality, :recorded)
       raise 'Lost the release goal' unless profile(person: person).fetch(:selected_goal).values_at(:domain, :focus) == [TASK, focus]
       raise 'A document alone determined a method' unless decision(person: person)[:method_evidence_ids].empty?
@@ -354,12 +354,13 @@ class ReleaseReview < ColdstartReview
       priorities = receipt.fetch(:selected).fetch(:adjustments).select { |item| item[:field] == 'partner_priority' }
       raise 'Check missing from the delivery receipt' unless priorities.one? && priorities.first.values_at(:task, :focus) == [TASK, focus]
     end
-    raise 'The external question changed' unless @server.provider.requests.last.fetch(:messages).last == [:user, QUESTION]
+    actual = @server.provider.requests.last.fetch(:messages).last
+    raise 'The external question changed' unless @turn[:input] == QUESTION && actual == [:user, QUESTION + @turn[:guidance]]
 
-    choices = FOCI.uniq.select { |name| @system.include?(Legion::Gaia::Mind::Preparation::STEPS.fetch(name)) }
+    choices = FOCI.uniq.select { |name| @turn[:guidance].include?(Legion::Gaia::Mind::Preparation::STEPS.fetch(name)) }
     raise 'The provider missed the owner focus' unless choices == [focus]
 
-    selected = METHODS.zip(method_markers).filter_map { |name, marker| name if @system.include?(marker) }
+    selected = METHODS.zip(method_markers).filter_map { |name, marker| name if @turn[:guidance].include?(marker) }
     raise 'The provider missed the measured method' unless selected == Array(method)
   end
 
@@ -423,7 +424,7 @@ class ReleaseReview < ColdstartReview
     raise 'Evidence survived withdrawal' unless decision(person: person).fetch(:method_evidence_ids).empty?
 
     submit(person: person, id: id)
-    raise 'Withdrawn check guidance survived' if method_markers.any? { |marker| @system.include?(marker) }
+    raise 'Withdrawn check guidance survived' if method_markers.any? { |marker| @system.include?(marker) || @turn[:guidance].include?(marker) }
     raise 'New turn did not finish' unless Legion::Gaia.heartbeat.dig(:individuality, :recorded)
   end
 
@@ -447,7 +448,7 @@ class ReleaseReview < ColdstartReview
     begin
       wait_for_narration(events: events)
       submit(person: guest, id: 'foreground')
-      raise 'A stranger borrowed private guidance' if @system.match?(/rollback|upgrade|irrigation|harvest/i)
+      raise 'A stranger borrowed private guidance' if [@system, @turn[:guidance]].any? { |part| part.match?(/rollback|upgrade|irrigation|harvest/i) }
       raise 'A concurrent turn was not learned' unless profile(person: guest).fetch(:observations) == 1
       raise 'The foreground heartbeat was blocked' unless Legion::Gaia.heartbeat[:identity] == @owners.fetch(guest)
       raise 'The held journal committed early' if dialogue(person: author)[:dream_reviews]&.any?

@@ -94,6 +94,13 @@ group :test do
       gem name
     end
   end
+  # The local validation runner needs a compatible installed Exec source.
+  # Keep standalone bundles free of an unrequested shell extension.
+  exec_source = %w[.ci-dependencies/lex-exec ../extensions/lex-exec].map { |dir| File.expand_path(dir, __dir__) }.find do |path|
+    File.directory?(path) && File.file?(File.join(path, 'lex-exec.gemspec')) &&
+      File.file?(File.join(path, 'lib/legion/extensions/exec/helpers/project_verification.rb'))
+  end
+  gem 'lex-exec', path: exec_source if exec_source
   gem 'rack-test'
   gem 'rake'
   gem 'rspec'

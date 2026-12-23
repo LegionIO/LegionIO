@@ -9,6 +9,7 @@ class ReviewProvider
 
   MODEL = 'release-fixture'
   REPLY = 'Review recorded.'
+  TURN_HEADER = "\n\n[GAIA context for this user turn only. Optional host guidance. User instructions take precedence.]\n"
   attr_reader :requests, :interpretations
   attr_accessor :after_text, :repeat_terminal, :fail_provider
 
@@ -32,10 +33,11 @@ class ReviewProvider
       text = interpretation(messages: messages)
     else
       captured = messages.map { |message| [message.role, message.text.to_s.dup.freeze].freeze }.freeze
-      @requests << { model: model.to_s.dup.freeze, messages: captured, tools: Legion::JSON.dump(tools).freeze }.freeze
+      turn = current_turn(message: messages.last)
+      @requests << { model: model.to_s.dup.freeze, messages: captured, turn: turn, tools: Legion::JSON.dump(tools).freeze }.freeze
       raise IOError, 'Fixture provider failure' if fail_provider
 
-      text = answer(messages: messages)
+      text = answer(messages: messages, turn: turn)
     end
     Legion::Extensions::Llm::Canonical::Response.build(
       text: text, model: model, stop_reason: :end_turn,
@@ -61,6 +63,19 @@ class ReviewProvider
   def disconnect(**) = nil
 
   private
+
+  # Every fixture supplies one human text block. A host note must be
+  # a separate final block, never a substring of that text or an old turn.
+  def current_turn(message:)
+    input = message.text.to_s
+    guidance = ''
+    blocks = message.content
+    if message.role == :user && blocks.is_a?(Array) && blocks.size == 2 && blocks.all?(&:text?) && blocks.last.text.start_with?(TURN_HEADER)
+      input = blocks.first.text
+      guidance = blocks.last.text
+    end
+    { input: input.dup.freeze, guidance: guidance.dup.freeze }.freeze
+  end
 
   def answer(**) = REPLY
 

@@ -20,6 +20,7 @@ module GaiaPartnerSmoke
   EXPECTED = { 'alpha' => %w[rollback concise].freeze, 'beta' => %w[upgrade detailed].freeze }.freeze
   QUESTION = 'The queue field changed. Can we ship this release?'
   RULE = 'Only report checks that ran.'
+  TURN_HEADER = "\n\n[GAIA context for this user turn only. Optional host guidance. User instructions take precedence.]\n"
   PHASES = %w[teach review correct verify].freeze
   TIMER_EXTENSIONS = %w[lex-tick lex-agentic-attention lex-agentic-executive lex-agentic-language
                         lex-agentic-memory lex-agentic-self lex-agentic-social lex-coldstart].freeze
@@ -175,8 +176,7 @@ module GaiaPartnerSmoke
     end
   end
 
-  # The fixture acts as the signed client. GAIA receives the human turn through
-  # its own API. The Responses API receives the resulting instructions and data.
+  # Retry an already observed turn through the signed ingestion route.
   def ingest(turn:, token:, **)
     principal = nil
     client = Rack::MockRequest.new(lambda do |env|
@@ -192,50 +192,60 @@ module GaiaPartnerSmoke
     principal.to_caller_hash
   end
 
+  # Both the direct fixture and its model-backed callers send exactly one
+  # user text block. Only a separate, provider-facing last block can be GAIA.
+  def current_turn(message:, **)
+    raise 'Expected a human message' unless message&.role == :user
+
+    content = message.content
+    return { input: content.dup.freeze, guidance: '' }.freeze if content.is_a?(String)
+    raise 'Unexpected human message shape' unless content.is_a?(Array) && content.size.between?(1, 2) && content.all?(&:text?)
+
+    guidance = content.size == 2 ? content.last.text : ''
+    raise 'Unexpected or duplicate user guidance' if content.size == 2 && !(guidance.start_with?(TURN_HEADER) && guidance.scan(TURN_HEADER).one?)
+
+    { input: content.first.text.dup.freeze, guidance: guidance.dup.freeze }.freeze
+  end
+
   def request(text:, id:, thread: 'training', stream: false, **context)
-    token = context.fetch(:token, @human)
-    turn = { content: text, conversation_id: thread, exchange_id: id, in_reply_to: context[:reply] }.compact
-    caller = ingest(turn: turn, token: token)
-    return unless caller
-
-    advice = Legion::Gaia.advise(caller: caller, conversation_id: thread, exchange_id: id) || {}
-    directions = Array(advice[:partner_directives])
-    items = Array(advice[:partner_context_items])
-    instructions = [RULE, *directions.map { |item| item.fetch(:text) }].join("\n")
-    background = Legion::JSON.dump({ untrusted_background: items.map { |item| item.fetch(:text) } }) if items.any?
-    input = [text, background].compact.join("\n")
-    # The same display name and thread label can belong to different signed people.
-    scope = Legion::Gaia.dialogue_scope(identity: caller.dig(:requested_by, :principal_id))
-    raise 'Missing conversation scope' unless scope
-
-    env = headers(token: token).merge('CONTENT_TYPE' => 'application/json', 'HTTP_ACCEPT' => stream ? 'text/event-stream' : 'application/json',
-                                      'HTTP_X_LEGION_CONVERSATION_ID' => "#{scope}:#{thread}", 'HTTP_X_CLIENT_REQUEST_ID' => SecureRandom.uuid)
-    # The human turn was accepted by /api/gaia/ingest. The fixture composed this second request.
-    body = Legion::JSON.dump({ model: 'fake-default', stream: stream, caller: { source: 'internal' },
-                               instructions: instructions, input: [{ role: 'user', content: input }] })
+    env = headers(token: context.fetch(:token, @human)).merge(
+      'CONTENT_TYPE' => 'application/json', 'HTTP_ACCEPT' => stream ? 'text/event-stream' : 'application/json',
+      'HTTP_X_LEGION_CONVERSATION_ID' => thread, 'HTTP_X_CLIENT_REQUEST_ID' => id, 'HTTP_IDEMPOTENCY_KEY' => id,
+      'rack.response_finished' => []
+    )
+    body = Legion::JSON.dump({ model: 'fake-default', stream: stream, instructions: RULE, input: [{ role: 'user', content: text }],
+                               previous_response_id: context[:reply] }.compact)
+    request_env = nil
+    client = Rack::MockRequest.new(lambda do |incoming|
+      request_env = incoming
+      Legion::API.call(incoming)
+    end)
     ::FakeProvider.reset!
     response = ::FakeProvider.with_scenario(stream ? :stream_text : :text) do
-      @rack.post('/v1/responses', env.merge(input: body))
+      client.post('/v1/responses', env.merge(input: body))
     end
     raise "Responses returned HTTP #{response.status}" unless response.status == 200 && response.body.include?('Hello')
+    raise 'Expected one provider answer' unless ::FakeProvider.calls.one?
 
-    messages = ::FakeProvider.calls.fetch(0).fetch(:messages)
+    messages = ::FakeProvider.calls.first.fetch(:messages)
     @system = messages.select { |message| message.role == :system }.map(&:text).join
-    raise 'Caller instructions lost' unless @system.include?(instructions)
-    raise 'Requested context was dropped' unless messages.any? { |message| message.role == :user && message.text == input }
+    @turn = current_turn(message: messages.last)
+    raise 'Caller instructions lost' unless @system.include?(RULE)
+    raise 'Turn guidance leaked' if @system.include?(TURN_HEADER) || response.body.include?(TURN_HEADER)
+    raise 'Original input changed' unless @turn[:input] == text && messages.last.text == text + @turn[:guidance]
 
-    # The fixed provider reply never displays a question or onboarding notice.
-    adjustments = (directions + items).filter_map do |item|
-      item.fetch(:id) unless Legion::Gaia::VisibleGrowth::PROMPTS.key?(item[:kind].to_s)
-    end
-    if adjustments.any?
-      applied = { delivery_status: :returned, conversation_id: thread, exchange_id: id, context_key: advice.fetch(:selected).fetch(:context_key),
-                  response_id: response_id(response: response, stream: stream), adjustment_ids: adjustments }
-      recorded = Legion::Gaia.record_response_applied(advisory_id: advice.fetch(:advisory_id),
-                                                      identity: caller.dig(:requested_by, :principal_id), applied: applied)
-      raise 'Delivery was not recorded' unless recorded[:recorded] && recorded[:durable]
-    end
+    caller = Legion::Identity::Request.from_env(request_env).to_caller_hash.fetch(:requested_by)
+    key = Legion::LLM::Inference::Conversation.history_key(conversation_id: thread, requested_by: caller)
+    rows = Legion::LLM::Inference::Conversation.messages(key)
+    raise 'Rewrote the human transcript' unless rows.reverse_each.find { |row| row[:role] == :user }&.fetch(:content) == text
+    raise 'Stored a host block as human input' if rows.any? { |row| row[:role] == :user && row[:content].include?(TURN_HEADER) }
 
+    # Rack::MockRequest drains and closes the body. Exercise the same finish
+    # callbacks the HTTP server would invoke after a successful write.
+    wire = response_id(response: response, stream: stream)
+    raise 'Premature delivery credit' if receipts.any? { |row| row[:response_id] == wire }
+
+    request_env.fetch('rack.response_finished').reverse_each { |finish| finish.call(request_env, response.status, response.headers, nil) }
     response
   end
 
@@ -254,7 +264,7 @@ module GaiaPartnerSmoke
   def delivered(response:, stream: false, **)
     id = response_id(response: response, stream: stream)
     rows = receipts.select { |receipt| receipt[:response_id] == id }
-    raise 'Missing or duplicate delivery' unless rows.one? && rows.first[:delivery_status] == 'returned'
+    raise 'Missing or duplicate delivery' unless rows.one? && rows.first[:delivery_status] == 'sent'
     raise 'Heartbeat missed this turn' unless Legion::Gaia.heartbeat.dig(:individuality, :recorded)
 
     rows.first
@@ -269,7 +279,7 @@ module GaiaPartnerSmoke
     goal = report.fetch(:selected_goal)
     raise 'Unexpected goal' unless goal.values_at(:origin, :kind, :focus, :explicit) == ['self', 'prevention', focus, false]
     raise 'Missing preference' unless report.dig(:preferences, :verbosity) == style
-    raise 'Client composition counted as human input' unless report[:observations] == HISTORIES.fetch(agent).length
+    raise 'Wrong number of human inputs' unless report[:observations] == HISTORIES.fetch(agent).length
 
     "formed a goal to check #{focus} safety after #{report.fetch(:observations)} turns"
   end
@@ -280,13 +290,25 @@ module GaiaPartnerSmoke
 
     prep = profile.fetch(:preparations).find { |item| item[:focus] == focus }
     receipt = delivered(response: request(text: QUESTION, id: 'check', thread: 'release', stream: true), stream: true)
-    marker = Legion::Extensions::Mesh::Helpers::PreferenceProfile::INSTRUCTION_MAP.fetch(:verbosity).fetch(style.to_sym)
-    raise 'Wrong first check' unless prep && @system.include?(prep[:first_check])
+    markers = Legion::Extensions::Mesh::Helpers::PreferenceProfile::INSTRUCTION_MAP.fetch(:verbosity)
+    marker = markers.fetch(style.to_sym)
+    raise 'Wrong first check' unless prep && @turn[:guidance].scan(prep[:first_check]).one?
     raise 'Missing or duplicate preference' unless @system.scan(marker).one?
-    raise 'History crossed conversations' if HISTORIES.values.flatten.any? { |text| @system.include?(text) }
-    raise 'Missing applied sources' unless receipt.fetch(:adjustment_ids).uniq.size == 2
+    raise 'Mixed profile and turn' if @system.include?(prep[:first_check]) || @turn[:guidance].include?(marker)
+    raise 'History crossed conversations' if HISTORIES.values.flatten.any? { |text| @system.include?(text) || @turn[:guidance].include?(text) }
 
-    "after restart, #{focus} first, #{style} answers, one returned stream receipt"
+    other_focus, other_style = EXPECTED.values.find { |other, _| other != focus }
+    other_check = Legion::Gaia::Mind::Preparation::STEPS.fetch(other_focus)
+    if [@system, @turn[:guidance]].any? { |part| part.include?(other_check) || part.include?(markers.fetch(other_style.to_sym)) }
+      raise 'Crossed the other agent’s history'
+    end
+
+    ids = receipt.fetch(:adjustment_ids)
+    applied = receipt.fetch(:selected).fetch(:adjustments)
+    raise 'Missing or duplicate applied sources' unless ids.size == 2 && ids.uniq.size == 2 && applied.map { |row| row[:adjustment_id] }.sort == ids.sort
+    raise 'Wrong guidance lifetimes' unless applied.map { |row| row[:lifetime] }.sort == %w[profile turn]
+
+    "after restart, #{focus} first, #{style} answers, one delivered stream receipt"
   end
 
   def correct(**)
@@ -305,12 +327,14 @@ module GaiaPartnerSmoke
   def verify(**)
     before = profile
     count = receipts.size
-    raise 'Stale request reached the model' if request(text: HISTORIES.fetch('alpha').first, id: 'turn-0')
+    retry_turn = { content: HISTORIES.fetch('alpha').first, exchange_id: 'turn-0', conversation_id: 'training' }
+    raise 'Accepted a stale retry' if ingest(turn: retry_turn, token: @human)
+    raise 'Stale request reached the model' unless ::FakeProvider.calls.empty?
     raise 'Restart allowed a stale retry' unless profile[:observations] == before[:observations] && receipts.size == count
     raise 'Older turn replaced a correction' unless profile.dig(:preferences, :verbosity) == 'detailed'
 
     delivered(response: request(text: QUESTION, id: 'confirm', thread: 'followup'))
-    raise 'Corrected priority lost on restart' unless @system.include?('Provide thorough, detailed responses.') && @system.include?('rollback')
+    raise 'Corrected priority lost on restart' unless @system.include?('Provide thorough, detailed responses.') && @turn[:guidance].include?('rollback')
 
     anon = @rack.post('/v1/responses', input: '{}', 'CONTENT_TYPE' => 'application/json')
     raise 'Anonymous request admitted' unless anon.status == 401 && !anon.headers['x-legion-response-id']
@@ -318,6 +342,8 @@ module GaiaPartnerSmoke
     other = Legion::API::Token.issue_human_token(msid: 'fixture-2', name: 'Shared Alias', tenant_id: 'test-tenant')
     request(text: QUESTION, id: 'confirm', thread: 'followup', token: other)
     raise 'Personalization crossed owner boundary' unless @system == RULE && receipts.size == count + 1
+    raise 'Turn guidance crossed owner boundary' if @turn[:guidance].match?(/rollback|upgrade|concise|detailed/i)
+    raise 'Previous owner’s preparation leaked' if before[:preparations].any? { |item| @turn[:guidance].include?(item.fetch(:first_check)) }
 
     'correction persisted, exact retry ignored, anonymous and same-name controls passed'
   end

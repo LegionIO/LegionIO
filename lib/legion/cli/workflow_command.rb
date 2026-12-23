@@ -1,10 +1,15 @@
 # frozen_string_literal: true
 
+require 'legion/cli/connection'
+require 'legion/cli/output'
+require 'legion/logging/helper'
 require 'thor'
 
 module Legion
   module CLI
     class Workflow < Thor
+      include Legion::Logging::Helper
+
       def self.exit_on_failure?
         true
       end
@@ -12,6 +17,41 @@ module Legion
       class_option :json, type: :boolean, default: false, desc: 'Output as JSON'
       class_option :no_color, type: :boolean, default: false, desc: 'Disable color output'
       class_option :config_dir, type: :string, desc: 'Config directory path'
+
+      check_unknown_options! only: :gaia_review
+
+      desc 'gaia-review', 'Inspect or enable the ready-goal review through Tasker and Synapse'
+      option :status, type: :boolean, desc: 'Inspect the existing workflow without changing it (default)'
+      option :history, type: :boolean, desc: 'Show verified review counts and Synapse challenges for the configured tenant'
+      option :enable, type: :boolean, desc: 'Enable after verifying Executive receipts and updating all consumers to Tasker 0.4.2+ and Synapse 0.4.43+'
+      option :disable, type: :boolean, desc: 'Stop new reviews and keep the relationship and its history'
+      option :dry_run, type: :boolean, desc: 'Preview the change without writing (defaults to enable)'
+      def gaia_review(**)
+        require 'legion/workflow/gaia_review'
+
+        out = Legion::CLI::Output::Formatter.new(json:  options[:json] || parent_options&.[](:json),
+                                                 color: !(options[:no_color] || parent_options&.[](:no_color)))
+        if Legion::Logging.current_settings.empty?
+          Legion::CLI::Connection.ensure_logging
+          Legion::Logging.log.reopen($stderr)
+        end
+        modes = %i[status history enable disable].select { |name| options[name] }
+        raise Legion::CLI::Error, 'Choose only one of --status, --history, --enable or --disable' if modes.size > 1
+        raise Legion::CLI::Error, 'Use --dry-run only with --enable or --disable' if options[:dry_run] && (options[:status] || options[:history])
+
+        mode = modes.first || (options[:dry_run] ? :enable : :status)
+        plan = Legion::Workflow::GaiaReview.new(mode: mode, dry_run: options[:dry_run] == true)
+        result = with_review_data(read_only: %i[status history].include?(mode) || options[:dry_run]) { plan.call }
+        return out.json(result) if out.json_mode
+        return show_review_history(out: out, result: result) if mode == :history
+
+        out.detail(result.except(:eligible_workflow_count))
+        show_eligible_workflows(out: out, result: result)
+      rescue Legion::CLI::Error, Legion::Workflow::GaiaReview::Conflict => e
+        handle_exception(e, level: :warn, operation: :gaia_review)
+        out.error(e.message)
+        raise SystemExit, 1, cause: nil
+      end
 
       desc 'install FILE', 'Install a workflow from a YAML manifest'
       def install(file)
@@ -119,6 +159,67 @@ module Legion
       end
 
       no_commands do
+        # Enrollment operates on an existing shared catalog. The broader
+        # ensure_data path also migrates and opens the private local store.
+        def with_review_data(read_only:)
+          directory = options[:config_dir] || parent_options&.[](:config_dir)
+          if directory && (directory.strip.empty? || !Dir.exist?(File.expand_path(directory)))
+            raise Legion::CLI::Error, 'The selected config directory does not exist'
+          end
+
+          Legion::CLI::Connection.config_dir = directory if directory
+          Legion::CLI::Connection.log_level = 'error'
+          Legion::CLI::Connection.ensure_settings
+          require 'legion/data'
+
+          opened = !Legion::Data.connected?
+          overrides = { dev_fallback: false }
+          overrides[:readonly] = true if read_only
+          Legion::Settings.with_overlay(data: overrides) do
+            Legion::Data::Connection.setup if opened
+            require 'legion/data/models/extension'
+            require 'legion/data/models/runner'
+            require 'legion/data/models/relationship'
+            require 'legion/data/models/task'
+            yield
+          ensure
+            Legion::Data::Connection.shutdown if opened
+          end
+        rescue Sequel::Error => e
+          handle_exception(e, level: :error, operation: :gaia_workflow_setup)
+          raise Legion::CLI::Error, 'Could not read or update the registered workflow. Check the shared database and extension migrations.', cause: nil
+        end
+
+        def show_eligible_workflows(out:, result:)
+          count = result[:eligible_workflow_count]
+          return if count.nil?
+
+          out.detail({ 'Eligible independent workflows' => count })
+          return unless count.zero?
+
+          out.info('To enroll intended workflows, add their approved relationship IDs to extensions.synapse.crystallize.relationship_ids.')
+        end
+
+        def show_review_history(out:, result:)
+          out.header('GAIA workflow review')
+          out.detail({ 'Status' => result[:status], 'Relationship ID' => result[:relationship_id], 'Synapse ID' => result[:synapse_id],
+                       'Verified reviews' => result[:review_count], 'Challenges' => result[:challenge_count] })
+          show_eligible_workflows(out: out, result: result)
+          return out.info('No Synapse route is enrolled for GAIA review.') if result[:evidence] == :not_enrolled
+          return out.info('The review workflow is disabled. Its history is retained.') if result[:evidence] == :disabled
+          return out.info('No verified review tasks in the current window.') if result[:reviews].empty?
+
+          rows = result[:reviews].map { |review| review.values_at(:task_id, :measured, :check_count, :recovery_count) }
+          out.table(['Review task', 'Measured', 'Checks', 'Recoveries'], rows)
+          return out.info('The latest review completed with no eligible deliveries to measure.') unless result[:reviews].first[:measured]
+          return out.info('No verified challenges in the latest review.') if result[:challenges].empty?
+
+          rows = result[:challenges].map do |entry|
+            [*entry.values_at(:review_task_id, :synapse_id, :proposal_id, :challenge_id, :verdict), entry[:grade] || 'pending']
+          end
+          out.table(['Review task', 'Synapse', 'Proposal', 'Challenge', 'Verdict', 'Grade'], rows)
+        end
+
         def formatter
           @formatter ||= Output::Formatter.new(json: options[:json], color: !options[:no_color])
         end

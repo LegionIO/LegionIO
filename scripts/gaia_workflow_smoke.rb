@@ -9,6 +9,8 @@
 # Both installations use the same synthetic owner, request and scripted model.
 # Only one has prior task failures. SQLite, actor routing, the technical review,
 # HTTP middleware, provider selection, MCP, the job engine and restarts are real.
+# Only the next delivery on the original relationship can grade its prediction.
+# A successful delivery should yield grade=incorrect for a predicted failure.
 # The fixture blocks network access and never starts a daemon or listener.
 require 'digest/sha2'
 require 'securerandom'
@@ -17,9 +19,10 @@ require File.join(Gem.loaded_specs.fetch('legionio').full_gem_path, 'spec/suppor
 module GaiaWorkflowSmoke
   PACKAGES = %w[lex-lex lex-tasker lex-scheduler lex-conditioner lex-transformer lex-synapse lex-mind-growth
                 lex-agentic-learning lex-tick lex-agentic-executive].freeze
-  PHASES = %w[schema history decide verify].freeze
+  PHASES = %w[schema history decide verify recovery].freeze
   HISTORIES = %w[baseline failures].freeze
   ASK = 'I need a recovery checklist for the Synapse report before the next scheduled delivery.'
+  FOLLOW_UP = 'I need a handoff note for the team receiving the next Synapse report.'
   OPERATION = 'Legion::Extensions::Synapse::Runners::Report'
   BASELINE = 'Establish a Synapse report baseline before assuming any failure.'
   CHECK = 'Confirm a successful delivery before closing the recovery checklist.'
@@ -34,10 +37,11 @@ module GaiaWorkflowSmoke
     def interpretation(messages:, **)
       input = Legion::JSON.load(messages.last.text)
       @interpretations << input
+      title = input.dig(:need, :topic) == 'team handoff' ? 'Synapse report team handoff' : 'Synapse report recovery checklist'
       output = case input[:stage]
                when nil then interpret(human: input.fetch(:human))
                when 'plan'
-                 { objective: 'Prepare a recovery checklist for the Synapse report', benefit: 'Confirm the next scheduled delivery',
+                 { objective: "Prepare a #{title}", benefit: 'Confirm the next scheduled delivery',
                    steps: ['Measure report failures', 'Check recovery'], criteria: ['Establish a baseline or cite confirmed failures', 'Check delivery'] }
                when 'research'
                  tool = Legion::Extensions::Agentic::Executive::SYNAPSE_REFLECTION
@@ -47,7 +51,7 @@ module GaiaWorkflowSmoke
                    { action: tool, question: 'What happened to the Synapse report?' }
                  end
                when 'work'
-                 { title: 'Synapse report recovery checklist', body: "#{summary(input: input)} #{CHECK}" }
+                 { title: title, body: "#{summary(input: input)} #{CHECK}" }
                when 'verify'
                  quotes = input.fetch(:artifact).fetch(:body).split(/(?<=\.) /)
                  { passed: quotes.last == CHECK, quotes: quotes, reason: 'The checklist includes a delivery check.' }
@@ -59,10 +63,13 @@ module GaiaWorkflowSmoke
     def interpret(human:, **)
       need = { kind: 'need', action: 'assert', scope: 'standing', topic: 'synapse report', value: 'Synapse report recovery checklist',
                ref: '', cues: %w[synapse report], source: 'explicit', confidence: 0.96, evidence: human }
+      need.merge!(topic: 'team handoff', value: 'Report handoff note', cues: %w[team handoff]) if human == FOLLOW_UP
       { domain: 'general', topic: need[:topic], cues: need[:cues], preferences: [], signals: [], relevant_ids: [], concepts: [need] }
     end
 
     def summary(input:, **)
+      return 'Give the receiving team a Synapse delivery baseline.' if input.dig(:need, :topic) == 'team handoff'
+
       content = input.dig(:observation, :sources, 0, :content)
       return BASELINE unless content
 
@@ -88,14 +95,20 @@ module GaiaWorkflowSmoke
         return
       end
 
+      require 'legion/workflow/gaia_review'
+      Legion::Settings.merge_settings(:extensions, synapse: { challenge: { interval_seconds: 1 } })
       start
       case phase
-      when 'history' then establish
-      when 'decide' then decide
-      when 'verify' then verify
+      when 'history' then install
+      when 'decide'
+        decide
+        verify_review
+      when 'verify'
+        verify
+        grade if @failed
+      when 'recovery' then verify_recovery
       end
-      detail = @failed ? 'two failures, one scoped tool result and a scheduled recovery' : 'baseline checklist without a workflow lookup'
-      puts "PASS #{history} #{phase}#{" — #{detail}" if phase == 'verify'}"
+      $stdout.write("PASS #{history} #{phase}\n")
     ensure
       stop if @started
       Legion::Data::Connection.shutdown if @connected
@@ -164,32 +177,52 @@ module GaiaWorkflowSmoke
       Legion::JSON.load(response.body)
     end
 
-    def establish
-      # A missing report is deliberate. Both the stored relationship and
-      # its real Synapse evaluation must succeed before the target can fail.
+    def workflow(mode:)
+      Legion::Workflow::GaiaReview.new(mode: mode).call
+    end
+
+    def install
+      raise 'Expected a fresh workflow catalog' unless Legion::Data::Model::Synapse::Synapse.empty? && Legion::Data::Model::Relationship.empty?
+
+      # The first route looks up the second before it exists. Installing
+      # the review fixes that lookup without changing the route being graded.
+      expected_review_id = 2
+      establish(report_id: expected_review_id)
+      link = workflow(mode: :enable)
+      raise 'Wrong review route' unless link[:changed] && link[:status] == :enabled && link[:synapse_id] == expected_review_id
+      raise 'Duplicate installation' if workflow(mode: :enable)[:changed]
+      raise 'Unexpected review before the owner turn' unless workflow(mode: :history)[:review_count].zero?
+
+      $stdout.write("PASS installed review_relationship=#{link[:relationship_id]} review_synapse=#{link[:synapse_id]}\n")
+    end
+
+    def establish(report_id: -1)
       relationship = Legion::Data::Model::Relationship.create(
         trigger_id: function_id(runner: Legion::Extensions::Synapse::Runners::GaiaReport, name: 'gaia_summary'),
         action_id: function_id(runner: Legion::Extensions::Synapse::Runners::Report, name: 'report'),
         active: true, allow_new_chains: true, conditions: Legion::JSON.dump({ all: [{ fact: 'results.success', operator: 'is_true' }] }),
-        engine: 'static', transformation: Legion::JSON.dump({ synapse_id: -1 })
+        engine: 'static', transformation: Legion::JSON.dump({ synapse_id: report_id })
       )
-      Legion::Extensions::Synapse::Helpers::RelationshipWrapper.wrap(relationship)
+      Legion::Extensions::Synapse::Helpers::RelationshipWrapper.wrap(relationship: relationship)
       return unless @failed
 
-      2.times do
-        data = { runner_class: Legion::Extensions::Synapse::Runners::GaiaReport.name, function: 'gaia_summary', args: {} }
-        parent = post_json(path: '/api/tasks', data: data, expected: 201).fetch(:data)
-        children = Legion::Data::Model::Task.where(parent_id: parent.fetch(:task_id))
-        child = children.first
-        raise 'Expected exactly one failed destination' unless child && children.count == 1 && child.status == 'task.failed' &&
-                                                               child.function_id == relationship.action_id
-
-        # A duplicate delivery must leave the original child intact.
-        Legion::Transport::Messages::CheckSubtask.new(runner_class: data[:runner_class], function: data[:function],
-                                                      result: parent.fetch(:result), task_id: parent.fetch(:task_id)).publish!
-        raise 'Replayed subtask changed its destination' unless children.select_map(:id) == [child.id]
-      end
+      2.times { deliver(relationship: relationship, status: 'task.failed') }
       eventually(description: 'Two failed reports') { trials.count == 2 }
+    end
+
+    def deliver(relationship:, status:)
+      data = { runner_class: Legion::Extensions::Synapse::Runners::GaiaReport.name, function: 'gaia_summary', args: {} }
+      parent = post_json(path: '/api/tasks', data: data, expected: 201).fetch(:data)
+      children = Legion::Data::Model::Task.where(parent_id: parent.fetch(:task_id))
+      child = children.first
+      raise "Expected one #{status} report" unless child && child.status == status && child.function_id == relationship.action_id &&
+                                                   child.relationship_id == relationship.id && child.master_id == parent.fetch(:task_id)
+
+      Legion::Transport::Messages::CheckSubtask.new(runner_class: data[:runner_class], function: data[:function],
+                                                    result: parent.fetch(:result), task_id: parent.fetch(:task_id)).publish!
+      raise 'Replayed subtask changed its destination' unless children.select_map(:id) == [child.id]
+
+      child.id
     end
 
     def function_id(runner:, name:, **)
@@ -249,10 +282,51 @@ module GaiaWorkflowSmoke
       raise 'Wrong tool history' unless calls == expected_tools
     end
 
+    def report_route
+      target = function_id(runner: Legion::Extensions::Synapse::Runners::Report, name: 'report')
+      routes = Legion::Data::Model::Synapse::Synapse.where(target_function_id: target).all
+      raise 'Expected one enrolled report route' unless routes.one?
+
+      routes.first
+    end
+
+    def verify_review
+      eventually(description: 'Confirmed review') { workflow(mode: :history)[:review_count] == 1 }
+      eventually(description: 'Scheduled prediction') { workflow(mode: :history)[:challenge_count] == 1 } if @failed
+      history = workflow(mode: :history)
+      jobs = Legion::Data::Model::Task.where(relationship_id: history.fetch(:relationship_id))
+      child = jobs.first
+      raise 'Expected one confirmed Tasker review' unless jobs.count == 1 && child.id == history.dig(:reviews, 0, :task_id)
+
+      source = child.parent
+      receipt = Legion::JSON.load(source.results)
+      raise 'Expected a ready goal' unless receipt == { success: true, status: 'ready' } && child.master_id == source.id
+      raise 'Original input reached a review' unless Legion::JSON.load(child.function_args) == { status: 'ready' }
+
+      Legion::Transport::Messages::CheckSubtask.new(
+        runner_class: Legion::Extensions::Agentic::Executive::Runners::Goals.name, function: 'advance',
+        task_id: source.id, required_parent_status: 'task.completed', result: receipt
+      ).publish!
+      raise 'Replay created another review' unless jobs.select_map(:id) == [child.id] && workflow(mode: :history) == history
+
+      $stdout.write("PASS ready_task=#{source.id} review_task=#{child.id} evidence=#{history[:evidence]}\n")
+      if @failed
+        check = Legion::Extensions::MindGrowth::Runners::Monitor.review_workflow.fetch(:checks).first
+        ids = report_route.signals.map(&:task_id).sort
+        raise 'Prediction lost its evidence' unless ids.size == 2 && check && check[:task_ids].sort == ids && check[:review_task_id] == child.id
+        raise 'Prediction lost its challenge' unless check[:challenge_id] == history.dig(:challenges, 0, :challenge_id)
+
+        $stdout.write("PASS report_relationship=#{check[:relationship_id]} failed_tasks=#{ids.join(',')} proposal=#{check[:proposal_id]} " \
+                      "challenge=#{check[:challenge_id]} prediction=failed\n")
+      elsif history[:evidence] != :no_evidence || history[:challenge_count].positive?
+        raise 'Idle review invented evidence'
+      end
+    end
+
     def verify
       check_goal
       if @failed
-        synapse = Legion::Data::Model::Synapse::Synapse.first
+        synapse = report_route
         claims = synapse.signals
         raise 'Missing or duplicate outcomes' unless claims.map(&:downstream_outcome) == %w[failed failed] && claims.map(&:task_id).uniq.size == 2
 
@@ -279,6 +353,53 @@ module GaiaWorkflowSmoke
       raise 'Goal work was missed or repeated' unless statuses == Array.new(3, 'task.completed') && @provider.interpretations.empty?
 
       check_goal
+    end
+
+    def grade
+      route = report_route
+      predictions = route.proposals.select { |item| item.proposal_type == 'workflow_review' }
+      raise 'Expected one review-only prediction' unless predictions.one? && predictions.first.challenge_state == 'review_only'
+
+      prediction = predictions.first
+      raise 'Unexpected forecast' unless Legion::JSON.load(prediction.output)[:prediction] == 'failed'
+
+      challenges = Legion::Extensions::Synapse::Client.new.challenges(proposal_id: prediction.id)
+      raise 'Standalone schedule graded a route' unless challenges.one? && challenges.first.outcome.nil?
+
+      standalone = Legion::Data::Model::Task.where(function_id: route.target_function_id, relationship_id: nil, status: 'task.completed').select_map(:id)
+      raise 'Missing or repeated standalone recovery' unless standalone.one?
+
+      $stdout.write("PASS scheduled_task=#{standalone.first} challenge=#{challenges.first.id} grade=pending\n")
+      # Only another delivery through the same registered relationship counts.
+      recovery = deliver(relationship: Legion::Data::Model::Relationship[route.relationship_id], status: 'task.completed')
+      eventually(description: 'Independent challenge grade') { challenges.first.refresh.outcome == 'incorrect' }
+      raise 'Prediction modified the route' unless route.refresh.version == Legion::JSON.load(prediction.inputs).fetch(:version)
+
+      $stdout.write("PASS independent_task=#{recovery} observed=success challenge=#{challenges.first.id} grade=incorrect route_version=#{route.version}\n")
+      post_json(path: '/v1/responses', data: { model: ReviewProvider::MODEL, input: FOLLOW_UP, stream: false }, expected: 200)
+      eventually(description: 'Recovery review') { workflow(mode: :history)[:review_count] == 2 }
+      verify_recovery
+    end
+
+    def verify_recovery
+      raise 'Recovery review created extra human turns' unless profile[:observations] == 2 && profile.fetch(:pursuits).count { |goal| goal[:verified] } == 2
+
+      history = workflow(mode: :history)
+      findings = Legion::Extensions::MindGrowth::Runners::Monitor.review_workflow
+      recovered = findings.fetch(:recoveries)
+      raise 'Missing independent recovery' unless findings[:checks].empty? && recovered.one?
+
+      row = recovered.first
+      signals = report_route.signals.sort_by(&:id)
+      raise 'Repeated report delivery' unless signals.map(&:downstream_outcome) == %w[failed failed success]
+      raise 'Wrong recovery evidence' unless row[:task_ids] == signals.take(2).map(&:task_id) && row[:recovery_id] == signals.last.task_id
+      raise 'Missing or duplicate challenge' unless history[:review_count] == 2 && history[:challenge_count] == 1
+
+      vote = history.fetch(:challenges).first
+      keys = %i[relationship_id synapse_id proposal_id challenge_id review_task_id]
+      raise 'Wrong challenge grade' unless vote[:grade] == 'incorrect' && row[:challenge_outcome] == vote[:grade] && vote.slice(*keys) == row.slice(*keys)
+
+      $stdout.write("PASS recovery_task=#{row[:recovery_id]} review_task=#{row[:review_task_id]} challenge=#{vote[:challenge_id]} grade=#{vote[:grade]}\n")
     end
 
     def eventually(description:, **)
@@ -315,7 +436,8 @@ module GaiaWorkflowSmoke
     abort "Include the local development gems #{missing.join(', ')}" if missing.any?
 
     HISTORIES.each do |history|
-      GaiaPartnerSmoke.run_workers(script: __FILE__, steps: PHASES.product([history]))
+      phases = history == 'baseline' ? PHASES - ['recovery'] : PHASES
+      GaiaPartnerSmoke.run_workers(script: __FILE__, steps: phases.product([history]))
     end
   end
 

@@ -537,6 +537,139 @@ RSpec.describe Legion::CLI::Gaia do
       end
     end
 
+    context 'when inspecting the research behind a goal' do
+      let(:goal) do
+        { id: 'goal-2', objective: 'Check the release policy', stage: 'feedback', status: 'ready', approach: 'checklist', scope: 'standing', verified: true }
+      end
+      let(:turn) do
+        { id: '8' * 64, stage: 'work', attempt: 1, round: 1, action: 'tool', tool: 'legion-knowledge-query-retrieve',
+          question: 'Which checks block a release?', status: 'observed', duration_ms: 12, outcome: 'drafted', provided_to: %w[research work],
+          summary: 'Verify delivery independently.', sources: [{ id: 73, digest: 'a' * 64 }, { id: 'runbook:4', digest: 'b' * 64 }] }
+      end
+      let(:work) { { stage: 'work', status: 'completed', turns: [turn] } }
+      let(:data) { { goal: goal, research_status: 'recorded', research_withheld: false, steps: [work] } }
+
+      def review_reply(**changes)
+        allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: data.merge(changes) }))
+      end
+
+      it 'retrieves the review once through the owner client and identifies the sources and their use' do
+        output = capture_stdout { described_class.start(['review', 'goal-2', *options]) }
+        expect(output).to match(/Check the release policy.*standing.*ready.*feedback.*checklist.*Work.*1 turn\b/m)
+        expect(output).to match(/Turn 1.*legion-knowledge-query-retrieve.*observed.*12 ms.*Which checks.*Verify delivery.*Provided to.*research, work/m)
+        expect(output).to match(/#{turn[:id]}.*Source.*73.*a{64}.*Source.*runbook:4.*b{64}/m)
+        expect(mock_http).to have_received(:request).once do |request|
+          expect([request.method, request.path, request.body]).to eq(['GET', '/api/gaia/goals/goal-2/review', nil])
+          expect(request['Authorization']).to eq('Bearer header.payload.signature')
+        end
+      end
+
+      it 'preserves the scoped JSON data at both executable entry points and requests only the selected stage' do
+        args = %w[gaia review goal-2 --stage work --json]
+        expected = "#{Legion::JSON.dump(data)}\n"
+        expect { Legion::CLI::Interactive.start(args.dup) }.to output(expected).to_stdout
+        expect { Legion::CLI::Main.start(['ai', *args]) }.to output(expected).to_stdout
+        expect(mock_http).to have_received(:request).twice do |request|
+          expect([request.method, request.path, request.body]).to eq(['GET', '/api/gaia/goals/goal-2/review/work', nil])
+          expect(request['Authorization']).to be_nil
+        end
+      end
+
+      it 'separates an empty stage, an unavailable tool and a completed review without inventing sources' do
+        tool = turn.merge(status: 'unavailable', summary: 'The index is offline.', sources: [], provided_to: [])
+        stop = turn.except(:tool, :question).merge(id: '0' * 64, stage: 'verify', action: 'done', status: 'done',
+                                                   outcome: 'ready', duration_ms: 0, summary: 'No new sources.', sources: [], provided_to: [])
+        review_reply(steps: [{ stage: 'plan', status: 'pending', turns: [] }, work.merge(turns: [tool]),
+                             { stage: 'verify', status: 'completed', turns: [stop] }])
+        output = capture_stdout { described_class.start(%w[review goal-2 --no-color]) }
+        expect(output).to match(/Plan.*No research turns.*Work.*unavailable.*index is offline.*Verify.*done.*0 ms.*No new sources/m)
+        expect(output).not_to include('Digest', 'runbook:4')
+      end
+
+      it 'shows earlier references without claiming that a research turn was recorded' do
+        reference = turn.slice(:id, :tool, :sources)
+        review_reply(research_status: 'legacy', steps: [work.merge(turns: [], references: [reference])])
+        output = capture_stdout { described_class.start(%w[review goal-2 --stage work]) }
+        expect(output).to match(/Only source references.*Work.*0 turns.*legion-knowledge.*runbook:4.*b{64}/m)
+        expect(output).not_to include('Turn 1', 'Question')
+      end
+
+      it 'preserves turn order and renders a later tool result independently of an empty first lookup' do
+        first = turn.merge(status: 'no_evidence', summary: 'No matching runbook.', sources: [], provided_to: ['research'])
+        second = turn.merge(id: '7' * 64, round: 2, tool: 'legion-apollo-knowledge-query_knowledge',
+                            status: 'observed', provided_to: ['work'])
+        review_reply(goal: goal.except(:objective).merge(scope: 'project'), steps: [work.merge(turns: [first, second])])
+        output = capture_stdout { described_class.start(%w[review goal-2 --stage work]) }
+        expect(output).to match(/project.*2 turns.*Turn 1.*no evidence.*No matching runbook.*Turn 2.*legion-apollo.*Stage outcome.*drafted.*runbook:4/m)
+        expect(output).not_to include('Objective')
+      end
+
+      it 'shows separate attempts and the reviewer assessment when the same turn number recurs' do
+        review = turn.merge(id: '6' * 64, tool: 'legion-llm_plexus-deathmatch-request', attempt: 2, assessment: 'disagreement', current_draft: true)
+        review_reply(steps: [work.merge(turns: [turn, review])])
+        output = capture_stdout { described_class.start(%w[review goal-2 --no-color]) }
+        expect(output).to match(/Attempt 1 · Turn 1.*Attempt 2 · Turn 1.*plexus.*Assessment.*disagreement.*Current draft.*yes/m)
+        expect(output.scan('Current draft').size).to eq(1)
+      end
+
+      it 'distinguishes a partial report while retaining available turn references' do
+        review_reply(research_withheld: true, steps: [{ stage: 'plan', status: 'completed', turns: [] }, work])
+        expected = /Some research is unavailable.*Plan.*No research turns available.*Work.*runbook:4/m
+        expect { described_class.start(%w[review goal-2]) }.to output(expected).to_stdout
+      end
+
+      it 'labels only the research that supports the current plan after a replan' do
+        older = turn.merge(stage: 'plan', outcome: 'planned', provided_to: ['plan'])
+        current = older.merge(id: '7' * 64, attempt: 2, current_plan: true)
+        review_reply(steps: [{ stage: 'plan', status: 'completed', turns: [older, current] }])
+        output = capture_stdout { described_class.start(%w[review goal-2 --stage plan]) }
+        expect(output).to match(/Plan.*Attempt 1.*Attempt 2.*Current plan.*yes/m)
+        expect(output.scan('Current plan').size).to eq(1)
+        expect(output).not_to include('Current draft')
+      end
+
+      it 'reports an empty history separately from disabled, withheld or inaccessible work' do
+        messages = { 'none' => /No research turns recorded for this goal/, 'disabled' => /Research is disabled/, 'withheld' => /unavailable in this context/ }
+        messages.each do |status, expected|
+          review_reply(research_status: status, steps: [])
+          expect { described_class.start(%w[review goal-2]) }.to output(expected).to_stdout
+        end
+        allow(response).to receive(:code).and_return('409')
+        expect { expect { described_class.start(%w[review goal-2]) }.to raise_error(SystemExit) }.to output(/Research is unavailable/).to_stdout
+      end
+
+      it 'keeps Unicode intact and removes terminal escapes from the text report' do
+        unsafe = turn.merge(question: "¿Cómo?\e[2J", summary: "確認\u202e", tool: "probe\rname", sources: [{ id: "ref\a", digest: 'c' * 64 }])
+        review_reply(steps: [work.merge(turns: [unsafe])])
+        output = capture_stdout { described_class.start(%w[review goal-2 --no-color]) }
+        expect(output).to include('¿Cómo?', '確認', 'probe name')
+        expect(output).not_to match(/[\e\u202e\r\a]/)
+      end
+
+      it 'rejects invalid IDs and stage paths before contacting the daemon' do
+        expect(mock_http).not_to receive(:request)
+        expect do
+          expect { described_class.start(%w[review ../other]) }.to raise_error(SystemExit)
+          expect { described_class.start(%w[review goal-2 --stage work?project=other]) }.to raise_error(SystemExit)
+        end.to output(/Invalid goal.*Choose plan, work or verify/m).to_stdout
+      end
+
+      it 'rejects a different goal, a different stage and held work before printing JSON' do
+        replies = [data.merge(goal: goal.merge(id: 'other')), data, data.merge(goal: goal.merge(paused: true))]
+        allow(response).to receive(:body).and_return(*replies.map { |row| Legion::JSON.dump({ data: row }) })
+        expect do
+          3.times { expect { described_class.start(%w[review goal-2 --stage plan --json]) }.to raise_error(SystemExit) }
+        end.to output(/\A(?!.*runbook:4).*different item.*different research stage.*on hold/m).to_stdout
+      end
+
+      it 'validates every turn before printing any part of a malformed review' do
+        review_reply(steps: [work.merge(turns: [turn, turn.merge(sources: [nil])])])
+        expect do
+          expect { described_class.start(%w[review goal-2]) }.to raise_error(SystemExit)
+        end.to output(/\A(?!.*runbook:4).*Invalid GAIA goal review/m).to_stdout
+      end
+    end
+
     context 'with a personal pursuit' do
       let(:pursuit) do
         { id: 'goal-2', objective: 'Preparar una lista', status: 'ready', stage: 'feedback', evidence_count: 4, verified: true,
@@ -550,6 +683,17 @@ RSpec.describe Legion::CLI::Gaia do
         expect(mock_http).to have_received(:request) do |request|
           expect(request.path).to eq('/api/gaia/goals/goal-2')
         end
+      end
+
+      it 'links a self-selected goal to its research without requesting the history automatically' do
+        allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: { goal: pursuit.merge(origin: 'self') } }))
+        expect { described_class.start(%w[goal goal-2]) }.to output(/legion gaia review goal-2/).to_stdout
+        expect(mock_http).to have_received(:request).once
+      end
+
+      it 'does not advertise a research history for an agenda item without a pursuit stage' do
+        allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: { goal: goal.merge(origin: 'self') } }))
+        expect { described_class.start(%w[goal goal-1]) }.to output(/\A(?!.*gaia review).*Check rollback/m).to_stdout
       end
 
       it 'does not expose an unverified draft through the detail command' do

@@ -1,5 +1,20 @@
 # Legion Changelog
 
+## [1.9.67] - 2026-12-23
+
+### Added
+- Inspect research for a pursuit with `legion gaia review GOAL_ID`. Select one stage with `--stage plan`, `--stage work` or `--stage verify`. Signed owner checks cover the complete review and individual stages.
+- Preview, enable, inspect or disable the Tasker relationship from Executive to Synapse with `legionio workflow gaia-review`. Read verified reviews and challenge outcomes with `--history`.
+- Load a compatible local Exec checkout for configured Mind Growth project verification.
+- Demonstrate review installation, independent task failures, challenge grading and recovery across restarts in `scripts/gaia_workflow_smoke.rb`.
+
+### Changed
+- Require GAIA 0.13.6 and LLM 0.16.89. Check stable guidance and per-turn recommendations independently across client restarts.
+
+### Fixed
+- Keep the execution tenant on generated tasks. Persist only public fields explicitly marked for handoff on a completed parent. Verify the committed result before starting a dependent job.
+- Load the optional Eval and Dataset clients on standalone evaluation runs. Honor the global JSON flag and report failed evaluations.
+
 ## [1.9.66] - 2026-12-23
 
 ### Added

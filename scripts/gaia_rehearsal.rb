@@ -94,8 +94,11 @@ module GaiaRehearsal
       raise "Missed turn on #{key}" unless Legion::Gaia.heartbeat.dig(:individuality, :recorded)
       raise "Unexpected model calls on #{key}" unless ::FakeProvider.calls.one?
 
+      users = ::FakeProvider.calls.first.fetch(:messages).select { |message| message.role == :user }
+      raise "Replayed an old conversation on #{key}" unless users.one? && users.first.text == text + @turn.fetch(:guidance)
+
       @prior = calls.first.last.fetch(:prior)
-      ::FakeProvider.calls.first.fetch(:messages).select { |message| message.role == :user }.map(&:text).join
+      @turn
     end
 
     def observe(**)
@@ -135,29 +138,38 @@ module GaiaRehearsal
       question = @model.turns.dig(:leaving, :human)
       raise 'Question supplies the answer' if question.match?(/oboe|cañas/i)
 
-      text = turn(key: :leaving)
-      goal = profile.fetch(:pursuits).first
-      row = text.each_line.find { |line| line.start_with?('{"untrusted_background"') }
-      items = row && Legion::JSON.load(row).fetch(:untrusted_background)
-      work = goal.fetch(:artifact)
-      checklist = items&.find { |item| item == work.values_at(:title, :body).join("\n") }
-      raise 'Checklist missing or elevated' unless checklist && !@system.match?(/oboe|cañas/i)
+      current = turn(key: :leaving)
+      report = profile
+      fact = report.fetch(:concepts).first
+      standing = @system.lines.find { |line| line.include?('Inferred opportunity') && line.include?(fact.fetch(:value)) }
+      raise 'Missing corroborated standing fact' unless standing
 
-      receipt = receipts.find { |entry| entry[:response_id] == @response_id }
-      source = receipt&.dig(:selected, :adjustments)&.find { |item| item[:goal_id] == goal[:id] }
-      raise 'Missing checklist receipt' unless source && receipt[:adjustment_ids].include?(source[:adjustment_id])
-
+      checklist = ::GaiaConversationSmoke.verified_artifact(goal: report.fetch(:pursuits).first, turn: current, system: @system,
+                                                            response_id: @response_id, receipts: receipts)
       title, *lines = checklist.lines.map(&:strip)
       excerpt = lines.find { |line| line.include?('oboe') }&.sub(/\s+_+\z/, '')
       raise 'Missing checklist question' unless excerpt
 
       $stdout.write("PASS New question — #{question}\nPASS Checklist sent as quoted data — #{title} · #{excerpt}\n")
       dinner = turn(key: :dinner)
-      plain = dinner == @model.turns.dig(:dinner, :human) && @system == ::GaiaPartnerSmoke::RULE && @prior.empty?
-      raise 'Unrelated dinner request inherited context' unless plain
+      raise 'Standing fact changed' unless @system.scan(standing).one?
+      raise 'Dinner inherited the checklist' if checklist.lines(chomp: true).reject(&:empty?).any? { |line| @system.include?(line) }
+      raise 'Unrelated dinner request inherited task context' unless dinner.fetch(:guidance).empty? && @prior.empty?
 
-      $stdout.write("PASS Dinner — no rehearsal history, checklist or extra instructions.\n")
-      raise 'Checklist leaked during withdrawal' if turn(key: :withdraw).include?(title)
+      $stdout.write("PASS Dinner — same standing fact, no prior turns, checklist or task instructions.\n")
+      check_withdrawal(key: :withdraw)
+    end
+
+    def check_withdrawal(key:, **)
+      current = turn(key: key)
+      # The withdrawal carries only the host's confirmation notice. A later
+      # request may have a suggested approach, but no prior rehearsal notes.
+      expected = key == :withdraw ? 'Paused. Confirm deletion in owner controls. A chat reply cannot erase this record.' : ''
+      raise 'Unexpected withdrawal context' unless ::GaiaConversationSmoke.prior_context(turn: current) == expected
+
+      if [@system, current.fetch(:guidance)].any? { |part| part.include?(@model.work.fetch(:title)) || part.match?(/oboe|cañas/i) }
+        raise 'Withdrawn fact or checklist reached the provider'
+      end
 
       assert_held
     end
@@ -171,10 +183,9 @@ module GaiaRehearsal
 
     def after_restart(**)
       assert_held
-      text = turn(key: :return)
-      raise 'Paused history returned' unless @prior.empty? && text == @model.turns.dig(:return, :human) && !@system.match?(/oboe|cañas/i)
+      check_withdrawal(key: :return)
+      raise 'Paused history reached interpretation after restart' unless @prior.empty?
 
-      assert_held
       $stdout.write("PASS Withdrawal survived restart — both records paused for owner confirmation, no checklist on the next rehearsal.\n")
     end
   end

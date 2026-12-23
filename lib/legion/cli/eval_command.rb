@@ -1,10 +1,12 @@
 # frozen_string_literal: true
 
-require 'json'
+require 'legion/logging/helper'
 
 module Legion
   module CLI
     class Eval < Thor
+      include Legion::Logging::Helper
+
       def self.exit_on_failure?
         true
       end
@@ -23,7 +25,6 @@ module Legion
       def execute
         setup_connection
         require_eval!
-        require_dataset!
 
         rows   = fetch_dataset_rows(options[:dataset])
         report = run_evaluations(rows)
@@ -33,7 +34,7 @@ module Legion
 
         ci_report = build_ci_report(report, avg_score, passed)
 
-        if options[:json]
+        if options[:json] || parent_options&.[](:json)
           formatter.json(ci_report)
         else
           render_human_report(ci_report, avg_score, passed)
@@ -144,10 +145,15 @@ module Legion
           Connection.ensure_data
         end
 
-        def require_eval!
-          return if defined?(Legion::Extensions::Eval::Client)
+        # Both extensions are optional. A standalone CLI has no daemon boot
+        # phase to load their clients.
+        def require_eval!(**)
+          require 'legion/extensions/eval' unless defined?(Legion::Extensions::Eval::Client)
+          require 'legion/extensions/dataset' unless defined?(Legion::Extensions::Dataset::Client)
+        rescue LoadError => e
+          raise unless %w[legion/extensions/eval legion/extensions/dataset].include?(e.path)
 
-          raise CLI::Error, 'lex-eval extension is not loaded. Install and enable it first.'
+          raise Legion::CLI::Error, "lex-#{File.basename(e.path)} extension is not loaded. Install and enable it first."
         end
 
         def require_dataset!
@@ -163,17 +169,26 @@ module Legion
         end
 
         def fetch_dataset_rows(name)
-          client = Legion::Extensions::Dataset::Client.new
+          client = Legion::Extensions::Dataset::Client.new(db: Legion::Data.connection)
           result = client.get_dataset(name: name)
-          raise CLI::Error, "Dataset '#{name}' not found" if result[:error]
+          raise Legion::CLI::Error, "Dataset '#{name}' not found" if result[:error]
 
           result[:rows].map do |r|
-            { input: r[:input], output: r[:input], expected: r[:expected_output] }
+            # Older datasets store the candidate in input and have no output column.
+            { input: r[:input], output: r.fetch(:output, r[:input]), expected: r[:expected_output] }
           end
         end
 
         def run_evaluations(rows)
-          Legion::Extensions::Eval::Client.new.run_evaluation(inputs: rows)
+          client = Legion::Extensions::Eval::Client.new
+          templates = client.list_evaluators.fetch(:evaluators)
+          name = options[:evaluator]
+          template = name ? templates.find { |entry| entry[:name] == name } : templates.first
+          raise Legion::CLI::Error, 'No evaluators are available' if templates.empty?
+          raise Legion::CLI::Error, "Evaluator '#{name}' not found" unless template
+
+          Legion::CLI::Connection.ensure_llm if template[:type].to_s == 'llm_judge'
+          client.run_evaluation(evaluator_name: template.fetch(:name), evaluator_config: template, inputs: rows)
         end
 
         def build_ci_report(report, avg_score, passed)

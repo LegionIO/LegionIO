@@ -88,6 +88,8 @@ module GaiaOwnerSmoke
         'POST /api/gaia/ingest'              => { resource: 'gaia/ingest', action: 'use' },
         'GET /api/gaia/mind'                 => { resource: 'gaia/mind', action: 'read' },
         'GET /api/gaia/goals/*'              => { resource: 'gaia/goals', action: 'read' },
+        'GET /api/gaia/goals/*/review'       => { resource: 'gaia/goals', action: 'read' },
+        'GET /api/gaia/goals/*/review/*'     => { resource: 'gaia/goals', action: 'read' },
         'POST /api/gaia/goals/*/feedback'    => { resource: 'gaia/goals', action: 'update' },
         'GET /api/gaia/concepts'             => { resource: 'gaia/concepts', action: 'read' },
         'POST /api/gaia/concepts/*/feedback' => { resource: 'gaia/concepts', action: 'update' },
@@ -180,6 +182,13 @@ module GaiaOwnerSmoke
       item = work
       raise 'Missing verified work' unless item[:verified] && item.dig(:artifact, :body)&.include?(::GaiaConversationSmoke::Model::SECOND)
       raise 'Missing plan' unless item[:replans] == 1 && item[:steps].any? && item[:criteria].any?
+
+      review = cli(arguments: ['review', item.fetch(:id)])
+      raise 'Lost verified research owner' unless review.dig(:goal, :id) == item[:id] && review.dig(:goal, :verified)
+      raise 'Incomplete research stages' unless review[:steps].map { |step| step[:stage] } == %w[plan work verify]
+
+      stage = cli(arguments: ['review', item.fetch(:id), '--stage', 'work'])
+      raise 'Wrong work stage' unless stage[:steps] == [review[:steps][1]]
     end
 
     def learn(**)

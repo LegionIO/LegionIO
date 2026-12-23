@@ -10,12 +10,15 @@ require File.join(Gem.loaded_specs.fetch('legionio').full_gem_path, 'scripts/gai
 
 module GaiaResearchSmoke
   PACKAGES = (GaiaWorkflowSmoke::PACKAGES + %w[lex-knowledge lex-apollo lex-llm-plexus]).freeze
-  PHASES = %w[schema control import decide verify].freeze
+  PHASES = %w[schema control import decide verify forgotten].freeze
   TOOLS = %w[legion-knowledge-query-retrieve legion-apollo-knowledge-query_knowledge legion-llm_plexus-deathmatch-request].freeze
   ACTIONS = { 'immediate' => 'begin rollback on a failed health check', 'confirm' => 'wait for a repeat check before rollback',
               'ambiguous' => 'compare the timeout with independent delivery logs before rollback' }.freeze
   EXCEPTION = 'unless the probe is unreliable'
   COUNTEREXAMPLE = 'A stale probe can time out after successful delivery.'
+  PLAN_QUERY = 'What evidence should determine the initial response plan?'
+  FOLLOW_UP = 'Does the runbook make an exception for an unreliable probe?'
+  HISTORIES = [*ACTIONS.keys, 'approved', 'signed'].freeze
 
   # Publish two actual SSoT lanes. Only the provider I/O is scripted.
   # The model receives the same request each time and has no database access.
@@ -23,6 +26,8 @@ module GaiaResearchSmoke
     include Legion::Logging::Helper
 
     DIMENSIONS = 1024
+
+    attr_writer :on_plan
 
     def publish!(**)
       super
@@ -56,6 +61,13 @@ module GaiaResearchSmoke
 
     def interpretation(messages:, **)
       input = Legion::JSON.load(messages.last.text)
+      @on_plan&.call if input[:stage] == 'plan'
+      return investigate(messages: messages, input: input, question: PLAN_QUERY, purpose: 'approved_reference') if input[:phase] == 'plan'
+
+      if input[:stage] == 'verify' || input[:phase] == 'verify'
+        raise 'Verifier inherited a reviewer answer' if messages.any? { |message| message.text.include?(COUNTEREXAMPLE) }
+        return investigate(messages: messages, input: input, question: FOLLOW_UP, purpose: 'independent_check') if input[:stage] == 'research'
+      end
       return super unless input[:stage] == 'research'
 
       @interpretations << input
@@ -66,6 +78,24 @@ module GaiaResearchSmoke
                        else ['done', '']
                        end
       Legion::JSON.dump({ action: tool, question: question })
+    end
+
+    def investigate(messages:, input:, question:, purpose:)
+      @interpretations << input
+      if input[:phase] == 'verify'
+        raise 'Reviewer checked its own opinion' if input.fetch(:available).include?(TOOLS.last)
+        raise 'Verification inherited a work question' if Array(input[:prior]).any? { |prior| prior.key?(:question) || prior.key?(:summary) }
+      end
+      if input[:observation]
+        raise 'Research continuation lost the question' unless messages.any? { |message| message.text.include?(question) }
+        raise 'No exception found' unless passage(input: input).include?(EXCEPTION)
+
+        return Legion::JSON.dump({ action: 'done', question: '' })
+      end
+
+      raise 'Unexpected independent lookup' unless input[:purpose] == purpose && input[:available].include?(TOOLS.first)
+
+      Legion::JSON.dump({ action: TOOLS.first, question: question })
     end
 
     def answer(messages:, **)
@@ -117,6 +147,8 @@ module GaiaResearchSmoke
       raise 'Migration failed' if phase == 'schema'
 
       @control = phase == 'control'
+      @planning = history == 'approved'
+      history = 'ambiguous' if @planning
       start(provider: GaiaResearchSmoke::Model.new, signed: !@control && history == 'signed', packages: PACKAGES)
       return import_runbook(text: 'An unrelated source about the same incident.') if @control
 
@@ -125,6 +157,8 @@ module GaiaResearchSmoke
         action = history == 'ambiguous' ? "#{ACTIONS.fetch('immediate')} #{EXCEPTION}" : ACTIONS.fetch(history, ACTIONS.values.first)
         return import_runbook(text: "The runbook says to #{action}.")
       end
+
+      return confirm_withdrawal(history: @planning ? 'approved' : history) if phase == 'forgotten'
 
       decide(history: history) if phase == 'decide'
       verify(history: history, restarted: phase == 'verify')
@@ -145,7 +179,11 @@ module GaiaResearchSmoke
       Legion::Identity::Process.bind!(nil, identity)
       @owner = Legion::Identity::Middleware.system_principal(bind: api[:bind]).to_caller_hash.fetch(:requested_by).fetch(:principal_id)
       Legion::Settings[:rbac][:static_assignments] << { principal_id: 'legion:plexus', principal_type: 'service', role: 'model' }
-      Legion::Settings[:rbac][:static_assignments] << { principal_id: 'fixture-1', principal_type: 'human', role: 'model' } if @signed
+      if @signed
+        %w[fixture-1 fixture-2].each do |id|
+          Legion::Settings[:rbac][:static_assignments] << { principal_id: id, principal_type: 'human', role: 'model' }
+        end
+      end
       Legion::Settings[:extensions][:tick].merge!(heartbeat_interval: 0.4, jitter_enabled: false)
     end
 
@@ -195,19 +233,51 @@ module GaiaResearchSmoke
     def decide(history:)
       check_idle
       runbook(owner: @principal_id)
+      # Observe the real lease while the provider has the planning request.
+      # No draft, pending tool result or other assignment may appear yet.
+      @provider.on_plan = method(:check_pending_plan)
+      if @planning
+        text = 'Synapse report. Compare the report workflow against its published runbook.'
+        grant = Legion::Gaia.approve_reference(identity: @owner, content: text, approved: true, sha256: Digest::SHA256.hexdigest(text))
+        raise 'Reference was not approved' unless grant[:approved]
+      end
       data = Legion::JSON.dump({ model: ReviewProvider::MODEL, input: GaiaWorkflowSmoke::ASK, stream: false })
       options = headers(token: @human).merge('CONTENT_TYPE' => 'application/json', 'HTTP_X_CLIENT_REQUEST_ID' => SecureRandom.uuid, input: data)
       response = @rack.post('/v1/responses', options)
       raise "Request failed with #{response.status}" unless response.status == 200
 
       eventually(description: 'Verified research draft') { profile.dig(:pursuits, 0, :verified) }
+      raise 'Pending review was never read' unless @inspected
+
       check_inference(history: history)
+    end
+
+    def check_pending_plan
+      id = profile.fetch(:pursuits).first.fetch(:id)
+      pending = review(path: "/api/gaia/goals/#{id}/review")
+      raise 'Unexpected work at reservation' unless pending[:steps].map { |step| step[:status] } == %w[current pending pending]
+      raise 'Released a pending lookup' unless pending[:research_status] == 'none' && pending[:steps].all? { |step| step[:turns].empty? }
+
+      @inspected = true
     end
 
     def check_inference(history:)
       stages = @provider.interpretations.map { |row| row[:stage] }
-      raise 'Unexpected inferences' unless stages == [nil, 'plan', *(@signed ? [] : ['research'] * 3), 'work', 'verify']
+      preliminary = @planning ? %w[research research] : []
+      follow_up = history == 'ambiguous' ? %w[research research] : []
+      expected = [nil, *preliminary, 'plan', *(@signed ? [] : ['research'] * 3), 'work', *follow_up, 'verify']
+      raise "Unexpected inferences #{stages}" unless stages == expected
       raise 'Wrong human turn' unless @provider.interpretations.first[:human] == GaiaWorkflowSmoke::ASK
+
+      if @planning
+        plan = @provider.interpretations.find { |row| row[:stage] == 'plan' }
+        raise 'Approved finding missing from plan' unless plan.dig(:observation, :sources, 0, :content)&.include?(EXCEPTION)
+      end
+      if history == 'ambiguous'
+        verification = @provider.interpretations.last
+        source = verification.dig(:observation, :sources, 0, :content)
+        raise 'Independent source missing from final review' unless source&.include?(EXCEPTION)
+      end
 
       reviews = @provider.requests.select { |row| row[:messages].any? { |_, text| text.include?('Review this policy.') } }
       raise 'Wrong reviewer count' unless reviews.size == (@signed ? 0 : 2) && @provider.requests.size == reviews.size + 1
@@ -269,7 +339,119 @@ module GaiaResearchSmoke
       states = Legion::Data::Model::Task.where(function_id: function).select_map(:status)
       raise 'Unexpected work' unless states == ['task.completed'] * 3
 
-      puts "PASS #{history} → restart → #{calls.size} tools → #{goal.dig(:artifact, :body)}" if restarted
+      check_review(goal: goal, calls: calls, history: history, restarted: restarted, source: source)
+    end
+
+    def review(path:, token: @human, expected: 200, **)
+      response = @rack.get(path, headers(token: token))
+      raise "Expected HTTP #{expected}, got #{response.status}" unless response.status == expected
+
+      envelope = Legion::JSON.load(response.body)
+      return envelope.fetch(:data) if expected == 200
+
+      raise 'Denied review exposed goal data' if envelope.key?(:data)
+    end
+
+    def check_review(goal:, calls:, history:, restarted:, source:)
+      path = "/api/gaia/goals/#{goal.fetch(:id)}/review"
+      before = [@provider.interpretations.size, @provider.requests.size]
+      data = review(path: path)
+      raise 'Wrong goal' unless data.dig(:goal, :id) == goal[:id] && data.dig(:goal, :verified)
+      raise 'Wrong stage order' unless data[:steps].map { |step| step[:stage] } == %w[plan work verify]
+      raise 'Raw source passage retained' if Legion::JSON.dump(data).include?(source.content)
+
+      data[:steps].each do |step|
+        filtered = review(path: "#{path}/#{step[:stage]}")
+        raise 'Filtered review changed a turn' unless filtered == data.merge(steps: [step])
+      end
+      check_planning(turns: data[:steps].first[:turns], calls: calls, restarted: restarted)
+      if @signed
+        check_shared_review(path: path, steps: data[:steps])
+      else
+        check_receipts(data: data, calls: calls, history: history)
+      end
+      raise 'Review repeated model work' unless [@provider.interpretations.size, @provider.requests.size] == before
+      return File.write('review.json', Legion::JSON.dump(data)) unless restarted
+
+      check_restart(data: data)
+      withdraw(goal_id: goal[:id])
+    end
+
+    def check_planning(turns:, calls:, restarted:)
+      if @planning && !restarted
+        raise 'Plan approval did not trigger research' unless turns.map { |turn| turn[:status] } == %w[observed done]
+        raise 'Wrong approved reference' unless turns.first[:current_plan] && turns.first[:sources] == calls.first[:sources]
+        raise 'First question did not inform the plan' unless turns.first[:question] == PLAN_QUERY && turns.first[:provided_to].include?('plan')
+      elsif turns.any?
+        raise 'Unapproved planning research'
+      end
+    end
+
+    def check_shared_review(path:, steps:)
+      other = Legion::API::Token.issue_human_token(msid: 'fixture-2', name: 'Fixture', tenant_id: 'test-tenant')
+      review(path: path, token: nil, expected: 401)
+      review(path: path, token: other, expected: 404)
+      review(path: "#{path}/work", token: other, expected: 404)
+      raise 'No record of the unavailable grant' unless steps[1][:turns].map { |turn| turn[:status] } == ['unavailable']
+      raise 'Machine-owned source disclosed' if steps.any? { |step| step[:turns].any? { |turn| turn[:tool] || turn[:sources].any? } }
+    end
+
+    def check_restart(data:)
+      previous = Legion::JSON.load(File.read('review.json'))
+      if @planning
+        # The synthetic reference is approved for one process. Its protected
+        # records and any cross-source comparison must leave the projection.
+        raise 'Expired approval not reported' unless data[:research_withheld]
+
+        retained = previous[:steps].drop(1).flat_map { |step| step[:turns] }
+        visible = data[:steps].flat_map { |step| step[:turns] }
+        raise 'Other receipts changed' unless visible.map { |turn| turn.except(:summary) } == retained.map { |turn| turn.except(:summary) }
+      elsif data != previous
+        raise 'Restart changed the review'
+      end
+    end
+
+    def check_receipts(data:, calls:, history:)
+      work = data[:steps][1][:turns]
+      actual = work.map { |turn| turn.slice(:id, :tool, :sources) }
+      raise 'Research citations diverged' unless actual == calls
+      raise 'Missing reviewer assessment' unless work.last[:assessment] == (history == 'ambiguous' ? 'disagreement' : 'agreement')
+
+      work.each_with_index do |turn, index|
+        raise 'Lost research turn' unless turn[:current_draft] && turn[:attempt] == 1 && turn[:round] == index + 1
+        raise 'Missing research details' if turn[:question].to_s.empty? || turn[:summary].to_s.empty?
+        raise 'Evidence never reached the draft' unless turn[:provided_to].include?('work') && turn[:outcome] == 'drafted'
+      end
+      verification = data[:steps].last[:turns]
+      if history == 'ambiguous'
+        raise 'Unrecorded follow-up' unless verification.map { |turn| turn[:status] } == %w[observed done]
+        raise 'Missing verifier citation' unless verification.first[:sources] == calls.first[:sources]
+        raise 'Wrong independent question' unless verification.first[:question] == FOLLOW_UP
+        raise 'Wrong recipient' unless verification.first[:provided_to] == %w[research verify]
+      elsif verification.any?
+        raise 'An agreement prompted another check'
+      end
+    end
+
+    def withdraw(goal_id:)
+      body = Legion::JSON.dump({ outcome: 'forgotten', evidence_id: 'withdraw-research', confirm: true })
+      options = headers(token: @human).merge('CONTENT_TYPE' => 'application/json', input: body)
+      response = @rack.post("/api/gaia/goals/#{goal_id}/feedback", options)
+      raise 'Withdrawal refused' unless response.status == 200 && Legion::JSON.load(response.body).dig(:data, :recorded)
+
+      confirm_withdrawal
+    end
+
+    def confirm_withdrawal(history: nil, **)
+      data = Legion::JSON.load(File.read('review.json'))
+      path = "/api/gaia/goals/#{data.fetch(:goal).fetch(:id)}/review"
+      review(path: path, expected: 404)
+      review(path: "#{path}/work", expected: 404)
+      raise 'Withdrawal repeated inference' unless @provider.interpretations.empty? && @provider.requests.empty?
+
+      return unless history
+
+      puts "PASS #{history} → #{data[:steps].map { |step| step[:turns].size }.join('/')} turns → restart → withdrawn → restart"
     end
   end
 
@@ -277,7 +459,7 @@ module GaiaResearchSmoke
     missing = PACKAGES - Gem.loaded_specs.keys
     abort "Include the local development gems #{missing.join(', ')}" if missing.any?
 
-    [*ACTIONS.keys, 'signed'].each do |history|
+    HISTORIES.each do |history|
       GaiaPartnerSmoke.run_workers(script: __FILE__, steps: PHASES.product([history]))
     end
   end
@@ -288,7 +470,7 @@ if $PROGRAM_NAME == __FILE__
     GaiaResearchSmoke.run
   else
     phase, history = ARGV
-    abort 'Run without arguments' unless GaiaResearchSmoke::PHASES.include?(phase) && (GaiaResearchSmoke::ACTIONS.key?(history) || history == 'signed')
+    abort 'Run without arguments' unless GaiaResearchSmoke::PHASES.include?(phase) && GaiaResearchSmoke::HISTORIES.include?(history)
     ENV['LEGION_MODE'] = 'infra' if phase == 'schema'
     GaiaResearchSmoke::Trial.new.execute(phase: phase, history: history)
   end
