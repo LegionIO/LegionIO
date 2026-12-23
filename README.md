@@ -20,25 +20,25 @@ LEGION_MODE=lite legion start   # no RabbitMQ, no Redis, no database required
 
 ## What this is
 
-LegionIO is a distributed async job engine (RabbitMQ-backed, in the Sidekiq/Celery
-family) that chains tasks into dependency graphs, plus a set of optional layers that
-install as separate gems:
+LegionIO is a distributed job engine. It runs tasks through RabbitMQ or
+uses in-process dispatch in Lite mode. The host installs several Ruby gems
+together. Deployment settings decide which services start.
 
-| Layer | Gem | What it adds | Requires |
-|-------|-----|--------------|----------|
-| Task engine | [legionio](https://github.com/LegionIO/LegionIO) | Task chains, scheduling, 8 actor types, CLI, REST API | nothing (lite mode) |
-| LLM gateway | [legion-llm](https://github.com/LegionIO/legion-llm) | Any-client-to-any-provider routing, tiered escalation, mid-stream failover, context curation, fleet dispatch to pooled workstation GPUs | usable standalone |
-| MCP server | [legion-mcp](https://github.com/LegionIO/legion-mcp) | Exposes tasks and extensions as MCP tools (stdio or HTTP) | legion-llm |
-| Knowledge store | [legion-apollo](https://github.com/LegionIO/legion-apollo) | RAG retrieval, embeddings, confidence-decayed knowledge | activated by lex-apollo / lex-knowledge |
-| Access control | [legion-rbac](https://github.com/LegionIO/legion-rbac) | Vault-style flat policies | usable standalone |
-| Cognitive layer | [legion-gaia](https://github.com/LegionIO/legion-gaia) | Experimental: tick-cycle scheduling over agentic extensions | see "The experimental part" below |
+| Layer | Gem | What it adds | Dependencies in this stack |
+|---|---|---|---|
+| Task engine | [legionio](https://github.com/LegionIO/LegionIO) | Task chains, scheduling, actors, CLI and REST API | Data, Apollo, GAIA, LLM and MCP |
+| LLM gateway | [legion-llm](https://github.com/LegionIO/legion-llm) | Model routing, streaming, tool execution and context curation | MCP and the canonical LLM extension |
+| MCP server | [legion-mcp](https://github.com/LegionIO/legion-mcp) | Exposes authorized tools over stdio or HTTP | Data and the MCP SDK |
+| Knowledge store | [legion-apollo](https://github.com/LegionIO/legion-apollo) | Retrieval, embeddings and knowledge storage | Legion JSON, Logging and Settings |
+| Access control | [legion-rbac](https://github.com/LegionIO/legion-rbac) | Permission policies | Legion JSON, Logging and Settings |
+| Cognitive layer | [legion-gaia](https://github.com/LegionIO/legion-gaia) | Coordinates a person's observations, preferences and goals | LLM, Apollo, Data, Tick, Executive, Memory and other agentic extensions |
 
-The composition rules are simple and enforced by gemspecs, not documentation: every
-layer is optional, dependencies between layers are declared where they exist
-(legion-mcp depends on legion-llm; Apollo does little until a lex-* extension activates
-it), and installing a core gem you don't use adds a contract, not overhead. You can run
-the LLM gateway without the task engine, the task engine without any AI, or the whole
-stack together.
+Each gemspec describes the packages installed with that gem. For example,
+`legion-llm` depends on `legion-mcp`. MCP can serve tools without installing
+the LLM gateway. Similarly, `legion-gaia` depends on `lex-agentic-memory`.
+Memory can store evidence without importing GAIA. At runtime the host
+connects these components. Tick submits eligible work to the job engine,
+and Executive advances the goal.
 
 There are no paid tiers, no enterprise editions, and no feature gates. RBAC, the audit
 ledger, identity integration, and every operational control ship in the open-source
@@ -111,8 +111,8 @@ about whether the agent learned from a conversation.
 [Synapse](https://github.com/LegionIO/lex-synapse) also tracks how often task
 chains succeed. Connections strengthen with successful use and decay when idle.
 
-Whether this framing earns its keep is an open question we're running in production to
-answer. If you don't install these gems, none of this exists in your deployment.
+Use the [goal and workflow commands](#inspect-goal-research-and-synapse-reviews)
+to check what the enabled components have recorded on a running node.
 
 ## Interfaces
 
