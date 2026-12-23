@@ -4,6 +4,14 @@ require 'spec_helper'
 require_relative '../../support/gaia_client_restart'
 
 RSpec.describe GaiaClientRestart do
+  it 'resolves the same correction against opposite delivered answers and retains only the chosen checks after restart' do
+    expect(described_class.dialogue).to eq(['upgrade', 'rollback', 'upgrade', nil])
+  end
+
+  it 'anticipates the alternative after three questions about the check the assistant did not recommend' do
+    expect(described_class.inquiries).to eq(%w[upgrade rollback])
+  end
+
   it 'changes the first provider check after real client histories, a restart, and a scoped correction' do
     results = described_class.run
     expect(results.fetch(:original)).to eq([%w[rollback concise], %w[upgrade detailed]])

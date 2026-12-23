@@ -492,10 +492,12 @@ end
 
 if $PROGRAM_NAME == __FILE__
   require_relative 'coldstart'
+  require_relative 'dialogue'
   require_relative 'release'
   phase = ARGV.fetch(1)
   scenario = case phase
              when *ColdstartReview::PHASES then ColdstartReview
+             when *DialogueReview::PHASES then DialogueReview
              when *ReleaseReview::PHASES then ReleaseReview
              else ClientRestart
              end

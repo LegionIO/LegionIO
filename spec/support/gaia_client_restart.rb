@@ -44,6 +44,30 @@ module GaiaClientRestart
     results
   end
 
+  # Keep the dialogue experiment independent of the measured release histories.
+  def self.dialogue(**)
+    root = File.expand_path('../../tmp', __dir__)
+    FileUtils.mkdir_p(root)
+    Dir.mktmpdir('review-', root) do |home|
+      options = { home: home, agent: 'dialogue', order: :original }
+      worker(**options, phase: 'recommend')
+      worker(**options, phase: 'recall').fetch(:checks)
+    end
+  end
+
+  # Only the initial recommendation varies. Both fresh probes receive the
+  # same agent, person, thread and request IDs, with no scenario selector.
+  def self.inquiries(**)
+    root = File.expand_path('../../tmp', __dir__)
+    FileUtils.mkdir_p(root)
+    2.times.map do |index|
+      Dir.mktmpdir('review-', root) do |home|
+        worker(home: home, agent: 'inquiry', phase: 'questions', order: index)
+        worker(home: home, agent: 'inquiry', phase: 'forecast', order: :probe).fetch(:check)
+      end
+    end
+  end
+
   # The two agents share one fully migrated backend. Their Data Local,
   # Apollo, signing keys, case permissions and relationships stay separate.
   def self.shared_pair(root:)
