@@ -39,7 +39,7 @@ module Legion
           task_id = Legion::Runner::Status.generate_task_id(
             function: function,
             runner_class: runner_class,
-            parent_id: parent_id, master_id: master_id, task_id: task_id, **opts
+            parent_id: parent_id, master_id: master_id, task_id: task_id, **opts.except(:status)
           )&.dig(:task_id)
           task_context[:task_id] = task_id
         end
@@ -203,7 +203,9 @@ module Legion
     private_class_method :active_relationship?
 
     def self.publish_check(task_context:, confirmed:, restricted:, **work)
-      fields = task_context.except(:exchange, :parent_id, :token, :publisher_confirm, :mandatory, :spool, :return_result, :publish_confirm_timeout_ms)
+      # A function may take a business status such as "failed". Tasker reads
+      # top-level status as the parent state. Keep business input in original_args.
+      fields = task_context.except(:status, :exchange, :parent_id, :token, :publisher_confirm, :mandatory, :spool, :return_result, :publish_confirm_timeout_ms)
       fields[:required_parent_status] = 'task.completed' if task_context[:task_id]
       fields[:gaia_private] = true if restricted && task_context[:task_id]
       message = Legion::Transport::Messages::CheckSubtask.new(**fields, result: work.fetch(:result), original_args: work.fetch(:args))

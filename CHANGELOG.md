@@ -13,6 +13,7 @@
 - Persist payload and function arguments through the positional task helper. If publishing a status or a dependent check fails on a worker, retry only that message. After `transport.task_update_attempts` attempts (default 3), reject the delivery without repeating completed work.
 - Carry a generated task ID into a subscription retry and confirm delivery before acknowledging the original. Report a terminal exception only when no further attempt was delivered, so a later successful run can still start its follow-up.
 - Preserve the subscription's retry decision through Ingress. Keep pending statuses out of the failure listeners and never replay a programming error as a transient delivery.
+- Keep a runner's `status` argument in the original inputs. It cannot mark a newly created task terminal or suppress a follow-up for successful work.
 - Load the audit recorder before the first runner completes, even when the archiver is the only other audit component at startup.
 - Locate the five framework extensions under `extensions-framework` in development. Retain the earlier directory layout and exercise Detect with the local Memory binding in CI.
 - Restore generated runner queue bindings after a transport restart. Explicit queue declarations and local-only registrations retain their own routing.
