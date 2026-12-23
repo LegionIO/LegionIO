@@ -6,30 +6,15 @@ require 'fileutils'
 require 'shellwords'
 
 RSpec.describe 'Legion::Extensions YAML agent loading' do
-  before do
-    Legion::Extensions.instance_variable_set(:@load_yaml_agents, nil)
-
-    # Stub the AgentLoader in case the installed legion-settings gem doesn't yet include it
-    unless defined?(Legion::Settings::AgentLoader)
-      stub_const('Legion::Settings::AgentLoader', Module.new do
-        def self.load_agents(dir)
-          return [] unless dir && Dir.exist?(dir)
-
-          require 'yaml'
-          Dir.glob(File.join(dir, '*.{yaml,yml,json}')).filter_map do |path|
-            content = File.read(path)
-            defn = YAML.safe_load(content, symbolize_names: true)
-            next unless defn.is_a?(Hash) && defn[:name] && defn.dig(:runner, :functions)&.any?
-
-            defn
-          end
-        end
-      end)
-      $LOADED_FEATURES << 'legion/settings/agent_loader.rb'
-    end
-  end
-
   describe '.load_yaml_agents' do
+    around do |example|
+      previous = Legion::Extensions.instance_variable_get(:@load_yaml_agents)
+      Legion::Extensions.instance_variable_set(:@load_yaml_agents, nil)
+      example.run
+    ensure
+      Legion::Extensions.instance_variable_set(:@load_yaml_agents, previous)
+    end
+
     context 'when agents directory exists' do
       let(:agents_dir) { Dir.mktmpdir }
       let(:agent_yaml) do
@@ -44,10 +29,11 @@ RSpec.describe 'Legion::Extensions YAML agent loading' do
         }
       end
 
+      around { |example| Legion::Settings.with_overlay(agents: { directory: agents_dir }) { example.run } }
+
       before do
         require 'yaml'
         File.write(File.join(agents_dir, 'test.yaml'), YAML.dump(agent_yaml))
-        allow(Legion::Settings).to receive(:dig).with(:agents, :directory).and_return(agents_dir)
       end
 
       after { FileUtils.rm_rf(agents_dir) }
@@ -71,7 +57,7 @@ RSpec.describe 'Legion::Extensions YAML agent loading' do
 
     context 'when agents directory does not exist' do
       before do
-        allow(Legion::Settings).to receive(:dig).with(:agents, :directory).and_return(nil)
+        allow(Legion::Extensions).to receive(:default_agents_directory).and_return(nil)
       end
 
       it 'returns empty array' do
