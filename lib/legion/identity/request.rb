@@ -23,6 +23,8 @@ module Legion
         system:   :system
       }.freeze
 
+      PROJECT_NAME = /\A[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}\z/
+
       attr_reader :principal_id, :canonical_name, :kind, :groups, :roles, :source, :metadata
 
       alias id principal_id
@@ -37,6 +39,7 @@ module Legion
         @source = Legion::Identity::Request::SOURCE_NORMALIZATION.fetch(source&.to_sym, source)
         @metadata = attributes.fetch(:metadata, {}).freeze
         @scope = attributes[:scope]
+        @project = attributes[:project]&.dup&.freeze
         freeze
       end
 
@@ -94,6 +97,27 @@ module Legion
         }
       end
 
+      # Resolve the alias against the issuer-scoped human key used by GAIA.
+      def for_project(name:, bindings:, **)
+        return unless kind == :human && bindings.is_a?(Array)
+        return unless name.is_a?(String) && name.ascii_only? && Legion::Identity::Request::PROJECT_NAME.match?(name)
+
+        owner = to_caller_hash.dig(:requested_by, :principal_id)
+        return unless owner
+
+        matches = bindings.select { |item| item.is_a?(Hash) && item[:name] == name && item[:principal_id] == owner }
+        return unless matches.one?
+
+        project = matches.first[:project]
+        return unless project.is_a?(String) && project.valid_encoding? && project.bytesize.between?(1, 512)
+        return unless project.encoding == Encoding::UTF_8 || project.ascii_only?
+        return if project.strip.empty? || %w[anonymous default unknown].include?(project.strip.downcase)
+
+        # Never attach a project to the cached process principal.
+        Legion::Identity::Request.new(principal_id:, canonical_name:, kind:, groups:, roles:, source:,
+                                      metadata:, scope: @scope, project:)
+      end
+
       # Pipeline-compatible caller hash (matches legion-llm pipeline format).
       def to_caller_hash(**)
         requested_by = { id: principal_id, identity: canonical_name, type: kind, credential: source }
@@ -101,6 +125,7 @@ module Legion
           # Keep the existing issuer-scoped key for previously saved login histories.
           requested_by[:principal_id] = @scope ? "human:#{Digest::SHA256.hexdigest(Legion::JSON.dump(@scope))}" : principal_id
         end
+        requested_by[:project] = @project if @project && requested_by[:principal_id]
         { requested_by: requested_by }
       end
     end

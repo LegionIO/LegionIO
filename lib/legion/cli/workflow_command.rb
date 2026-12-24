@@ -22,8 +22,8 @@ module Legion
 
       desc 'gaia-review', 'Inspect or enable the ready-goal review through Tasker and Synapse'
       option :status, type: :boolean, desc: 'Inspect the existing workflow without changing it (default)'
-      option :history, type: :boolean, desc: 'Show verified review counts and Synapse challenges for the configured tenant'
-      option :enable, type: :boolean, desc: 'Enable after verifying Executive receipts and updating all consumers to Tasker 0.4.2+ and Synapse 0.4.43+'
+      option :history, type: :boolean, desc: 'Show reviews and grades. Synapse 0.4.52+ can report predicted and observed delivery outcomes'
+      option :enable, type: :boolean, desc: 'Check ready receipts. Use Tasker 0.4.7+ on all delayed workers and Synapse 0.4.50+ for verified review credit'
       option :disable, type: :boolean, desc: 'Stop new reviews and keep the relationship and its history'
       option :dry_run, type: :boolean, desc: 'Preview the change without writing (defaults to enable)'
       def gaia_review(**)
@@ -41,7 +41,7 @@ module Legion
       option :status, type: :boolean, desc: 'Inspect the relationship and schedules (default)'
       option :history, type: :boolean, desc: 'Show the latest poll, evaluation and verified issue reference status'
       option :limit, type: :numeric, desc: 'Maximum issue reviews to return with --history (defaults to Synapse settings)'
-      option :enable, type: :boolean, desc: 'Enroll the workflow and reconcile the configured repository schedules'
+      option :enable, type: :boolean, desc: 'Reconcile schedules. Tasker 0.4.9+ keeps evaluations queued if interrupted during broker confirmation'
       option :disable, type: :boolean, desc: 'Stop new polls and deliveries while retaining history'
       option :dry_run, type: :boolean, desc: 'Preview the change without writing (defaults to enable)'
       def github_eval(**)
@@ -254,10 +254,15 @@ module Legion
           return out.info('The latest review completed with no eligible deliveries to measure.') unless result[:reviews].first[:measured]
           return out.info('No verified challenges in the latest review.') if result[:challenges].empty?
 
+          outcomes = result[:challenges].any? { |entry| entry.key?(:predicted_outcome) }
+          headers = ['Review task', 'Synapse', 'Proposal', 'Challenge', 'Verdict']
+          headers.push('Predicted', 'Observed') if outcomes
           rows = result[:challenges].map do |entry|
-            [*entry.values_at(:review_task_id, :synapse_id, :proposal_id, :challenge_id, :verdict), entry[:grade] || 'pending']
+            values = entry.values_at(:review_task_id, :synapse_id, :proposal_id, :challenge_id, :verdict)
+            values.push(entry[:predicted_outcome] || 'unknown', entry[:observed_outcome] || 'unknown') if outcomes
+            values << (entry[:grade] || 'pending')
           end
-          out.table(['Review task', 'Synapse', 'Proposal', 'Challenge', 'Verdict', 'Grade'], rows)
+          out.table(headers << 'Grade', rows)
         end
 
         def formatter

@@ -8,7 +8,7 @@ module Legion
       module Settings
         extend Legion::Logging::Helper
 
-        SENSITIVE_KEYS = %i[password secret token key cert private_key api_key approved_sources].freeze
+        SENSITIVE_KEYS = %i[password secret token key cert private_key api_key approved_sources project_bindings].freeze
         READONLY_SECTIONS = %i[crypt transport identity rbac api].freeze
 
         def self.registered(app, **)

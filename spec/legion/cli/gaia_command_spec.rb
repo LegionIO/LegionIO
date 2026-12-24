@@ -1,6 +1,9 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'open3'
+require 'rbconfig'
+require 'tmpdir'
 require 'tempfile'
 require 'stringio'
 require 'thor'
@@ -38,6 +41,19 @@ RSpec.describe Legion::CLI::Gaia do
     allow(mock_http).to receive(:read_timeout=)
   end
 
+  it 'keeps project errors as a single JSON document in fresh CLI processes' do
+    Dir.mktmpdir('gaia-cli-', File.expand_path('../../../tmp', __dir__)) do |dir|
+      env = { 'HOME' => dir, 'TMPDIR' => dir, 'LEGION_SETTINGS_DIRS' => dir, 'LEGION_DNS_BOOTSTRAP' => 'false' }
+      [%w[legion gaia goals], %w[legionio ai gaia status]].each do |binary, *args|
+        executable = File.expand_path("../../../exe/#{binary}", __dir__)
+        output, _errors, result = Open3.capture3(env, RbConfig.ruby, executable, *args, '--project', 'invalid alias', '--json')
+        expect(result.exitstatus).to eq(1)
+        expect(output.lines.size).to eq(1)
+        expect(Legion::JSON.load(output)).to include(error: true, message: 'Use the project name configured on the daemon')
+      end
+    end
+  end
+
   describe 'personal agenda and feedback' do
     let(:goal) { { id: 'goal-1', status: 'active', content: 'Check rollback', evidence_ids: %w[ev1 ev2] } }
     let(:options) { ['--identity-token-file', token_path, '--no-color'] }
@@ -62,6 +78,52 @@ RSpec.describe Legion::CLI::Gaia do
     before do
       allow(mock_http).to receive(:use_ssl=)
       allow(mock_http).to receive(:request).and_return(response)
+    end
+
+    describe 'named projects' do
+      let(:binding_name) { 'orchard' }
+      let(:list) { { scope: 'project', goals: [{ id: 'goal-1', kind: 'preparation', status: 'ready', stage: 'feedback' }], count: 1 } }
+
+      before { allow(response).to receive(:[]).with('X-Legion-Project').and_return(binding_name) }
+
+      it 'lists only the selected scope and sends the alias separately from the query' do
+        allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: list }))
+        args = %w[goals --project orchard --no-color]
+        expect { described_class.start(args.dup) }.to output(/project goals.*goal-1.*ready.*feedback/m).to_stdout
+        expect { described_class.start([*args, '--json']) }.to output("#{Legion::JSON.dump(list)}\n").to_stdout
+        expect(mock_http).to have_received(:request).twice do |request|
+          expect(request.path).to eq('/api/gaia/goals')
+          expect(request['X-Legion-Project']).to eq(binding_name)
+          expect(request.body).to be_nil
+        end
+      end
+
+      it 'requires scope confirmation before presenting goal details from an older daemon' do
+        allow(response).to receive(:[]).with('X-Legion-Project').and_return(nil)
+        expect { described_class.start(%w[mind --project orchard --json]) }.to raise_error(SystemExit)
+      end
+
+      it 'confirms the project before posting feedback with the same identity and no selector in the body' do
+        requests = []
+        allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: { recorded: true } }))
+        allow(mock_http).to receive(:request) do |req|
+          requests << req
+          response
+        end
+        args = ['feedback', 'goal-1', 'retry', *options, '--evidence-id', 'change-1', '--project', binding_name]
+        expect { described_class.start(args) }.to output(/Recorded retry/).to_stdout
+        expect(requests.map(&:method)).to eq(%w[HEAD POST])
+        expect(requests.map(&:path)).to eq(['/api/gaia/status', '/api/gaia/goals/goal-1/feedback'])
+        expect(requests.map { |req| req['X-Legion-Project'] }.uniq).to eq([binding_name])
+        expect(requests.map { |req| req['Authorization'] }.uniq).to eq(['Bearer header.payload.signature'])
+        expect(Legion::JSON.load(requests.last.body)).to eq(outcome: 'retry', evidence_id: 'change-1')
+      end
+
+      it 'does not send feedback if the old server ignores the project header' do
+        allow(response).to receive(:[]).with('X-Legion-Project').and_return(nil)
+        expect { described_class.start(%w[feedback goal-1 retry --project orchard]) }.to raise_error(SystemExit)
+        expect(mock_http).to(have_received(:request).once { |req| expect(req.method).to eq('HEAD') })
+      end
     end
 
     it 'lets the server resolve the owner without a token file' do
@@ -600,6 +662,29 @@ RSpec.describe Legion::CLI::Gaia do
           end
         end
 
+        it 'explains a required review failure on both owner screens and preserves the JSON' do
+          messages = { 'missing_review' => 'required review missing', 'invalid_review' => 'required review could not be validated' }
+          messages.each do |reason, text|
+            view = report.merge(goal: blocked.merge(reason: reason, requires_review: true))
+            review_reply(**view)
+            %w[goal review].each do |command|
+              out = capture_stdout { described_class.start([command, 'goal-2', '--no-color']) }
+              expect(out).to include("Work blocked · #{text}")
+              expect(out).not_to include('retry')
+            end
+            expect(Legion::JSON.load(capture_stdout { described_class.start(%w[review goal-2 --json]) })).to eq(view)
+          end
+        end
+
+        it 'limits the explanation to a current blocked review requirement' do
+          item = blocked.merge(reason: 'missing_review', requires_review: true)
+          [{ requires_review: false }, { verified: true }, { paused: true }, { stage: 'feedback' },
+           { status: 'completed' }, { source_status: 'withheld' }, { outcome: 'cancelled' }, { scope: 'unknown' }].each do |change|
+            review_reply(goal: item.merge(change))
+            expect(capture_stdout { described_class.start(%w[goal goal-2]) }).not_to include('required review missing')
+          end
+        end
+
         it 'rejects unsafe or invented metadata before printing a single receipt' do
           changes = [{ id: 'invalid' }, { attempt: 0 }, { round: '1' }, { tool: "legion-knowledge\e[2J" },
                      { tool: 'legion-invented' }, { status: "observed\u202e" }, { outcome: 'planned' }, { summary: 'private' }]
@@ -777,6 +862,94 @@ RSpec.describe Legion::CLI::Gaia do
         expect do
           expect { described_class.start(%w[review goal-2]) }.to raise_error(SystemExit)
         end.to output(/\A(?!.*runbook:4).*Invalid GAIA goal review/m).to_stdout
+      end
+    end
+
+    context 'when stored readiness and current verification differ' do
+      let(:unverified) { { id: 'goal-2', status: 'ready', stage: 'feedback', verified: false } }
+
+      it 'distinguishes unverified, verified, held and retired items in both lists without changing the JSON' do
+        items = [
+          unverified,
+          unverified.merge(id: 'verified', verified: true),
+          unverified.merge(id: 'held', paused: true),
+          unverified.merge(id: 'pending', forget_pending: true),
+          unverified.merge(id: 'closed', status: 'completed', stage: 'closed'),
+          unverified.merge(id: 'stopped', status: 'blocked', stage: 'closed'),
+          unverified.merge(id: 'planning', status: 'active', stage: 'plan')
+        ]
+        allow(response).to receive(:[]).with('X-Legion-Project').and_return('orchard')
+        { 'standing' => [], 'project' => %w[--project orchard] }.each do |scope, selector|
+          list = { scope: scope, count: items.size, goals: items }
+          allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: list }))
+          text = capture_stdout { described_class.start(['goals', *selector, '--no-color']) }
+          expect(text).to include('goal-2 [work withheld · feedback]', 'verified [ready · feedback]', 'held [on hold', 'pending [on hold')
+          expect(text).to include('closed [completed · closed]', 'stopped [blocked · closed]', 'planning [active · plan]')
+          expect(text).not_to include('retry')
+          expect { described_class.start(['goals', *selector, '--json']) }.to output("#{Legion::JSON.dump(list)}\n").to_stdout
+        end
+      end
+
+      it 'labels unavailable work in the agenda, goal and review even when the objective says ready' do
+        item = unverified.merge(objective: 'Check whether the release is ready', scope: 'standing')
+        agenda = { pursuits: [item] }
+        review = { goal: item, research_status: 'withheld', research_withheld: true, steps: [] }
+        [
+          [%w[mind], agenda, agenda, /goal-2 \[work withheld · feedback\]/],
+          [%w[goal goal-2], { goal: item }, item, /Status\s*:\s*work withheld/],
+          [%w[review goal-2], review, review, /Progress\s*:\s*work withheld · feedback/]
+        ].each do |args, body, expected, label|
+          allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: body }))
+          text = capture_stdout { described_class.start([*args, '--no-color']) }
+          expect(text).to match(label)
+          expect(text).not_to match(/work ready for review|retry|numeric limit|invalid citation/)
+          expect { described_class.start([*args, '--json']) }.to output("#{Legion::JSON.dump(expected)}\n").to_stdout
+        end
+      end
+
+      it 'keeps the permitted retry in the selected project and makes no additional request' do
+        item = unverified.merge(scope: 'project', requires_evidence: true, source_status: 'withheld', next_action: 'retry')
+        allow(response).to receive(:[]).with('X-Legion-Project').and_return('orchard')
+        allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: { goal: item } }))
+        text = capture_stdout { described_class.start(%w[goal goal-2 --project orchard --no-color]) }
+        expect(text).to match(/Status\s*:\s*work withheld/)
+        expect(text).to include('legion gaia feedback goal-2 retry --project orchard')
+        expect(mock_http).to(have_received(:request).once { |request| expect(request.method).to eq('GET') })
+      end
+    end
+
+    context 'with withheld sources' do
+      let(:item) do
+        { id: 'goal-2', status: 'ready', stage: 'feedback', verified: false,
+          requires_evidence: true, source_status: 'withheld', next_action: 'retry' }
+      end
+      let(:warning) { 'Work withheld because its sources need to be checked again.' }
+      let(:hint) { 'legion gaia feedback goal-2 retry' }
+
+      it 'shows an explicit source retry on owner reads and preserves their JSON' do
+        agenda = { pursuits: [item] }
+        review = { goal: item.merge(scope: 'project', deliverable: 'checklist'), research_status: 'withheld', research_withheld: true, steps: [] }
+        [[%w[mind], agenda, agenda], [%w[goal goal-2], { goal: item }, item], [%w[review goal-2], review, review]].each do |args, data, expected|
+          allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: data }))
+          text = capture_stdout { described_class.start([*args, '--no-color']) }
+          expect(text).to include(warning, hint)
+          expect(text).not_to match(/numeric limit|Checklist withheld|work ready for review/)
+          expect { described_class.start([*args, '--json']) }.to output("#{Legion::JSON.dump(expected)}\n").to_stdout
+        end
+        expect(mock_http).to(have_received(:request).exactly(6).times { |request| expect(request.method).to eq('GET') })
+      end
+
+      it 'does not infer permission from an unavailable source or a conflicting decision' do
+        changes = [{ next_action: 'review' }, { source_status: 'stale' }, { requires_evidence: 'true' }, { verified: true },
+                   { status: 'completed', stage: 'closed' }, { paused: true }, { forget_pending: true }, { review_status: 'withheld' },
+                   { reason: 'unsupported_details' }, { outcome: 'helpful' }, { deliverable: 'unknown' }, { id: 'bad;command' }]
+        rows = changes.each_with_index.map { |change, index| item.merge(id: "case-#{index}").merge(change) }
+        rows << item.except(:next_action).merge(id: 'project-goal', scope: 'project')
+        rows << item.except(:requires_evidence).merge(id: 'legacy-goal')
+        allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: { pursuits: rows } }))
+        text = capture_stdout { described_class.start(%w[mind --no-color]) }
+        expect(text).not_to include(warning)
+        expect(text).not_to include('retry')
       end
     end
 
@@ -1128,7 +1301,7 @@ RSpec.describe Legion::CLI::Gaia do
 
     let(:buffer_response) do
       response = instance_double(Net::HTTPOK)
-      allow(response).to receive(:body).and_return(JSON.generate({ data: buffer_data }))
+      allow(response).to receive(:body) { Legion::JSON.dump({ data: buffer_data }) }
       response
     end
 
@@ -1136,6 +1309,17 @@ RSpec.describe Legion::CLI::Gaia do
 
     it 'outputs buffer header' do
       expect { described_class.start(%w[buffer --no-color]) }.to output(/Sensory Buffer/).to_stdout
+    end
+
+    it 'prints actual false and true states instead of defaulting to empty' do
+      expect { described_class.start(%w[buffer --no-color]) }.to output(/Depth.*5.*Empty.*false/m).to_stdout
+      buffer_data.merge!(depth: 0, empty: true)
+      expect { described_class.start(%w[buffer --no-color]) }.to output(/Depth.*0.*Empty.*true/m).to_stdout
+    end
+
+    it 'rejects an API error instead of displaying an empty buffer' do
+      allow(buffer_response).to receive(:body).and_return(Legion::JSON.dump({ error: { code: 'gaia_unavailable' } }))
+      expect { described_class.start(%w[buffer --no-color]) }.to raise_error(SystemExit)
     end
 
     it 'shows depth' do

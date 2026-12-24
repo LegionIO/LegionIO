@@ -1,5 +1,16 @@
 # Legion Changelog
 
+## [1.9.76] - 2026-12-24
+
+### Added
+- Use a host-approved project on the existing human principal for inference, Coldstart approvals, GAIA reviews and feedback. List IDs with `legion gaia goals`. Ordinary requests without a selector are unchanged.
+- Show the prediction and observed task result separately from forecast accuracy when Synapse supplies both.
+
+### Fixed
+- Require a still-queued task for explicitly conditional skips. Preserve normal skipped results and an active worker's transition to running.
+- Show authorized GAIA source refreshes and project-specific retry hints. Identify withheld drafts and explain missing or invalid reviews. Report queue size and emptiness from the same sample.
+- Render both Mind Growth capability formats and score only observed, active registry entries.
+
 ## [1.9.75] - 2026-12-24
 
 ### Fixed

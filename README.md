@@ -355,6 +355,51 @@ Ruby processes. They leave the running daemon and its data alone.
   cannot use the machine owner's documents. This check needs the sibling
   `lex-llm-plexus` checkout with per-review tool control.
 
+### Select a project for GAIA
+
+Project selection is optional. A binding in the daemon's settings ties one
+short name to an existing owner and their stored project. A human process
+with the canonical name `reader` on a loopback listener could use this entry.
+
+```json
+{
+  "api": {
+    "project_bindings": [
+      { "principal_id": "system:reader", "name": "orchard", "project": "orchard-review" }
+    ]
+  }
+}
+```
+
+Use the existing effective `requested_by.principal_id`. Authenticated logins
+use an issuer-scoped or realm-scoped identifier. A display name or an
+unqualified token subject cannot select that history. Keep the stored project
+ID stable. Names use ASCII letters, digits, hyphens, periods and underscores,
+start with a letter or digit and are limited to 128 characters.
+
+To remove a binding, remove its entry from every contributing configuration
+file and restart the host. Settings merges arrays across files. An empty array
+in a later file does not clear an earlier assignment.
+
+Send `X-Legion-Project: orchard` on an inference request and inspect the same
+scope with the CLI. The response confirms the alias in that header. An
+unknown or ambiguous name returns 403. The request body, prompt and query
+cannot override the host binding.
+
+```sh
+bundle exec exe/legion gaia goals --project orchard --json
+bundle exec exe/legion gaia review "$GOAL_ID" --stage work --project orchard
+bundle exec exe/legionio dream --history --project orchard --json
+```
+
+Use the ID of a listed pursuit. The index shows IDs and progress, leaving
+out drafts and source passages. The `mind` report still lists standing goals.
+The same selector applies to Coldstart approvals, revocation, concept and
+goal feedback. Before a change the CLI checks for project confirmation on
+`HEAD /api/gaia/status`. This prevents an older service treating the change
+as a standing edit. When enforcing RBAC, allow the check and the specific
+routes in use.
+
 ### Inspect goal research and Synapse reviews
 
 The daemon runs Tick and Executive as long as their extensions are active.
@@ -381,8 +426,8 @@ changes during the lookup. If a required source is missing, the proposal
 cannot be presented as verified. Other goals can proceed without Knowledge.
 
 The optional Tasker relationship starts a technical review when Executive
-completes a goal with a verified `ready` result. Install Tasker 0.4.2 or later,
-Synapse 0.4.43 or later and Executive 0.2.10 or later on the participating
+completes a goal with a verified `ready` result. Use Tasker 0.4.9 or later,
+Synapse 0.4.54 or later and Executive 0.2.18 or later on the participating
 nodes. Start the host so all three can register against the same catalog.
 Use these commands on a host connected to that catalog.
 
@@ -420,6 +465,13 @@ and its approved project settings. The host development bundle recognizes
 a compatible sibling `lex-exec` checkout. Automatic generation and execution
 of generated specs require their own explicit settings.
 
+For a capability inventory run `bundle exec exe/legionio ai mind-growth profile`.
+The `health` command scores observed active extensions in the current process.
+A fresh process can have no observations. Registration alone supplies no
+fitness evidence. For workflow results, inspect the shared catalog with
+`workflow gaia-review --history --json`. Check the predicted and observed
+outcomes separately. A correct forecast can describe a failed delivery.
+
 ### Review a Mind Growth proposal
 
 Run `bundle exec exe/legionio ai mind-growth status --json` from the same
@@ -449,8 +501,8 @@ evidence independently of a person's preferences. Each configured repository
 gets a Scheduler entry. Tasker delivers accepted changes to Eval. Synapse
 links the source task, evaluation and any review to the same tenant.
 
-Start the daemon with GitHub 0.3.11, Scheduler 0.4.3, Tasker 0.4.3,
-Eval 0.3.18 and Synapse 0.4.45 or compatible later versions on the workers.
+Start the daemon with GitHub 0.3.13, Scheduler 0.4.4, Tasker 0.4.9,
+Eval 0.3.26 and Synapse 0.4.54 or compatible later versions on the workers.
 Enable `extensions.github.technical_events.enabled` and
 `extensions.eval.canary.enabled`. Set
 `extensions.github.technical_events.only` to `true` for a collector-only
@@ -500,7 +552,7 @@ exact routes for the CLI and the replay. Each `*` matches one ID segment.
 | Operation | Route permissions |
 | --- | --- |
 | Chat | `POST /api/llm/inference` for interactive chat, `POST /api/gaia/ingest` and `POST /v1/responses` for the replay |
-| Inspect | `GET /api/gaia/mind`, `GET /api/gaia/concepts`, `GET /api/gaia/concepts/*`, `GET /api/gaia/goals/*` |
+| Inspect | `GET /api/gaia/mind`, `GET /api/gaia/concepts`, `GET /api/gaia/concepts/*`, `GET /api/gaia/goals`, `GET /api/gaia/goals/*` |
 | Inspect research | `GET /api/gaia/goals/*/review` and `GET /api/gaia/goals/*/review/*` with `read` on `gaia/goals` |
 | Give feedback | `POST /api/gaia/concepts/*/feedback`, `POST /api/gaia/goals/*/feedback` |
 | Forget a concept | `DELETE /api/gaia/concepts/*` |

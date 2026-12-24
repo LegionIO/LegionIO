@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require 'legion/logging/helper'
+require 'legion/settings'
+require 'legion/json'
 require 'legion/identity/process'
 require 'legion/identity/request'
 
@@ -39,6 +41,14 @@ module Legion
                     @system_principal = Legion::Identity::Middleware.system_principal(bind: @bind, previous: @system_principal)
                   end
 
+        selector = env['HTTP_X_LEGION_PROJECT']
+        unless selector.nil?
+          request = request&.for_project(name: selector, bindings: Legion::Settings[:api][:project_bindings])
+          unless request
+            body = Legion::JSON.dump({ error: { code: 'project_unavailable', message: 'This project is unavailable.' } })
+            return [403, { 'content-type' => 'application/json', 'cache-control' => 'no-store' }, [body]]
+          end
+        end
         env['legion.principal'] = request
 
         # Bridge to RBAC principal if legion-rbac is loaded.
@@ -61,7 +71,11 @@ module Legion
           end
         end
 
-        @app.call(env)
+        response = @app.call(env)
+        return response unless selector
+
+        status, headers, body = response
+        [status, headers.merge('x-legion-project' => selector), body]
       end
 
       # Returns whether the API should require authentication.

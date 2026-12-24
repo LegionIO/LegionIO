@@ -38,6 +38,7 @@ module Legion
       class_option :port,       type: :numeric, default: 4567, desc: 'API port'
       class_option :host,       type: :string,  default: '127.0.0.1', desc: 'API host'
       class_option :tls, type: :boolean, default: false, desc: 'Use HTTPS (required for credentials off loopback)'
+      class_option :project, type: :string, desc: 'Project name assigned by the daemon to this owner'
       class_option :identity_token_file, type: :string, desc: 'Owner-only file with a Legion human JWT'
 
       desc 'mind', 'Show your GAIA goals, evidence and preparations'
@@ -45,6 +46,27 @@ module Legion
         owner_action do
           data = owner_request(path: '/api/gaia/mind')
           json_output? ? formatter.json(data) : show_mind(data: data)
+        end
+      end
+
+      desc 'goals', 'List the goals you can inspect in the selected scope'
+      def goals(**)
+        owner_action do
+          data = owner_request(path: '/api/gaia/goals')
+          expected = options[:project] ? 'project' : 'standing'
+          items = data[:goals]
+          unless data[:scope] == expected && items.is_a?(Array) && items.size == data[:count] &&
+                 items.all? { |entry| entry.is_a?(Hash) && entry[:id].is_a?(String) && Legion::CLI::Gaia::REFERENCE.match?(entry[:id]) }
+            raise Legion::CLI::Error, 'Unexpected GAIA goal list'
+          end
+
+          next formatter.json(data) if json_output?
+
+          formatter.header("GAIA #{expected} goals (#{items.size})")
+          items.each do |item|
+            labels = [goal_status_label(item: item), *item.values_at(:stage, :deliverable, :kind)].compact
+            formatter.info(terminal_text(value: "#{item[:id]} [#{labels.join(' · ')}]"))
+          end
         end
       end
 
@@ -171,6 +193,11 @@ module Legion
           return
         end
 
+        unless data.is_a?(Hash) && data[:depth].is_a?(Integer) && data[:depth] >= 0 && [true, false].include?(data[:empty])
+          out.error('GAIA buffer status is unavailable')
+          raise SystemExit, 1
+        end
+
         if json_output?
           out.json(data)
           return
@@ -178,8 +205,8 @@ module Legion
 
         out.header('GAIA Sensory Buffer')
         out.detail({
-                     'Depth'    => (data[:depth] || 0).to_s,
-                     'Empty'    => (data[:empty] || true).to_s,
+                     'Depth'    => data[:depth].to_s,
+                     'Empty'    => data[:empty].to_s,
                      'Max Size' => (data[:max_size] || 'unknown').to_s
                    })
       end
@@ -454,6 +481,7 @@ module Legion
         end
 
         def owner_action
+          prepare_output
           yield
         rescue Legion::CLI::Error => e
           Legion::Exception::PrivateError.isolate(error: e, message: 'GAIA command rejected') do |failure|
@@ -626,7 +654,7 @@ module Legion
           Array(data[:goals]).each do |goal|
             next show_hold(item: goal, kind: :goal) if held_ids.include?(goal[:id])
 
-            formatter.info(terminal_text(value: "#{goal[:id]} [#{goal[:status]}] #{goal[:content]}#{agenda_note(item: goal)}"))
+            formatter.info(terminal_text(value: "#{goal[:id]} [#{goal_status_label(item: goal)}] #{goal[:content]}#{agenda_note(item: goal)}"))
           end
           Array(data[:preparations]).each do |item|
             next if held_ids.include?(item[:goal_id])
@@ -637,9 +665,17 @@ module Legion
             next show_hold(item: item, kind: :goal) if held_ids.include?(item[:id])
 
             label = item[:objective] || item[:topic]
-            formatter.info(terminal_text(value: "#{item[:id]} [#{item[:status]} · #{item[:stage]}] #{label}#{agenda_note(item: item)}"))
+            formatter.info(terminal_text(value: "#{item[:id]} [#{goal_status_label(item: item)} · #{item[:stage]}] #{label}#{agenda_note(item: item)}"))
             show_withheld_work(item: item)
           end
+        end
+
+        # A stored ready state can outlive its evidence. Keep the original status in JSON.
+        def goal_status_label(item:, **)
+          return 'on hold' if paused?(item: item)
+          return 'work withheld' if item[:status] == 'ready' && item[:verified] == false
+
+          item[:status]
         end
 
         def agenda_note(item:, **)
@@ -727,36 +763,62 @@ module Legion
             !paused?(item: item) && item[:review_status] != 'withheld' && [nil, 'current'].include?(item[:source_status])
         end
 
+        # A source refresh is distinct from a withheld review or a completed judgment.
+        def source_recheck?(item:, **)
+          item[:source_status] == 'withheld' && item[:requires_evidence] == true &&
+            !item.key?(:review_status) && !item.key?(:reason) && !item.key?(:outcome)
+        end
+
+        def blocked_work_message(item:, **)
+          return "Work blocked · #{item[:reason].tr('_', ' ')}" if blocked_evidence?(item: item) && Legion::CLI::Gaia::CITATION_REASONS.include?(item[:reason])
+          return unless item.values_at(:status, :stage, :verified, :requires_review) == ['blocked', 'closed', false, true]
+          return unless item[:outcome].nil? && [nil, 'current'].include?(item[:source_status])
+          return unless [nil, 'standing', 'project'].include?(item[:scope])
+
+          case item[:reason]
+          when 'missing_review' then 'Work blocked · required review missing'
+          when 'invalid_review' then 'Work blocked · required review could not be validated'
+          end
+        end
+
         # Completed work can explain why it is hidden. Only a current
         # owner response can offer another attempt, including in a project.
         def show_withheld_work(item:, **)
-          if blocked_evidence?(item: item) && Legion::CLI::Gaia::CITATION_REASONS.include?(item[:reason])
-            return formatter.warn("Work blocked · #{item[:reason].tr('_', ' ')}")
-          end
-          return if paused?(item: item) || (item[:source_status] && item[:source_status] != 'current')
+          return if paused?(item: item)
+
+          message = blocked_work_message(item: item)
+          return formatter.warn(message) if message
           return if item.key?(:deliverable) && !Legion::CLI::Gaia::REVIEW_APPROACHES.include?(item[:deliverable])
           return unless item[:verified] == false
-          return unless item[:reason] == 'unsupported_details' && item[:review_status] == 'withheld'
 
           ready = item.values_at(:status, :stage) == %w[ready feedback]
           return unless ready || item.values_at(:status, :stage) == %w[completed closed]
 
-          if item[:deliverable] == 'checklist'
-            formatter.warn('Checklist withheld because the cited sources do not support all its details.')
+          valid_id = item[:id].is_a?(String) && Legion::CLI::Gaia::REFERENCE.match?(item[:id])
+          retryable = ready && valid_id && item[:next_action] == 'retry'
+          if retryable && source_recheck?(item: item)
+            formatter.warn('Work withheld because its sources need to be checked again.')
           else
-            formatter.warn('Work withheld because GAIA could not verify a numeric limit.')
-          end
-          return unless ready && item[:next_action] == 'retry'
-          return unless item[:id].is_a?(String) && Legion::CLI::Gaia::REFERENCE.match?(item[:id])
+            return if item[:source_status] && item[:source_status] != 'current'
+            return unless item[:reason] == 'unsupported_details' && item[:review_status] == 'withheld'
 
-          formatter.info("To try again, run legion gaia feedback #{item[:id]} retry")
+            if item[:deliverable] == 'checklist'
+              formatter.warn('Checklist withheld because the cited sources do not support all its details.')
+            else
+              formatter.warn('Work withheld because GAIA could not verify a numeric limit.')
+            end
+          end
+          return unless retryable
+
+          project = item[:scope] == 'project' && options[:project] ? " --project #{options[:project]}" : ''
+          formatter.info("To try again, run legion gaia feedback #{item[:id]} retry#{project}")
         end
 
         def show_goal(item:, **)
           formatter.header('GAIA goal')
           fields = {
             'ID'          => terminal_text(value: item[:id]),
-            'Status'      => terminal_text(value: item[:status]),
+            'Status'      => terminal_text(value: goal_status_label(item: item)),
             'Stage'       => terminal_text(value: item[:stage]),
             'Outcome'     => recorded_outcome(item: item),
             'Objective'   => terminal_text(value: item[:objective] || item[:content]),
@@ -771,7 +833,8 @@ module Legion
           show_hold(item: item, kind: :goal) if paused?(item: item)
           show_withheld_work(item: item)
           unless paused?(item: item) || item[:reason] == 'unsupported_details'
-            formatter.info("Inspect research turns with legion gaia review #{terminal_text(value: item[:id])}") if item[:stage]
+            project = item[:scope] == 'project' && options[:project] ? " --project #{options[:project]}" : ''
+            formatter.info("Inspect research turns with legion gaia review #{terminal_text(value: item[:id])}#{project}") if item[:stage]
             if item[:status] == 'blocked' && item[:origin] == 'self' && item[:next_action] == 'retry'
               formatter.info('Work stopped before it passed review. To try again, use legion gaia feedback GOAL_ID retry.')
             end
@@ -801,7 +864,7 @@ module Legion
             'Goal'      => terminal_text(value: goal[:id]),
             'Objective' => terminal_text(value: goal[:objective]),
             'Scope'     => activity_text(item: goal, fields: %i[scope]),
-            'Progress'  => activity_text(item: goal, fields: %i[status stage]),
+            'Progress'  => activity_text(item: goal.merge(status: goal_status_label(item: goal)), fields: %i[status stage]),
             'Approach'  => activity_text(item: goal, fields: %i[approach]),
             'Attempts'  => terminal_text(value: goal[:attempts]),
             'Replans'   => terminal_text(value: goal[:replans]),
@@ -912,7 +975,8 @@ module Legion
         end
 
         def api_get(path)
-          return owner_request(path: path) if options[:identity_token_file]
+          prepare_output
+          return owner_request(path: path) if options[:identity_token_file] || options[:project]
 
           http = Net::HTTP.new(options[:host], options[:port])
           http.use_ssl = true if options[:tls]

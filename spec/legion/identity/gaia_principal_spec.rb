@@ -52,6 +52,83 @@ RSpec.describe 'Request identity for GAIA' do
     expect(partner_key(request: first)).not_to eq(partner_key(request: other))
   end
 
+  describe 'host project selection' do
+    let(:name) { 'orchard' }
+    let(:record) { { name: name, principal_id: partner_key(request: resolve(auth: claims)), project: 'Vivero norte' } }
+    let(:records) { [record] }
+    let(:received) { [] }
+    let(:inner) do
+      lambda { |env|
+        received << Legion::Identity::Request.from_env(env).to_caller_hash.fetch(:requested_by)
+        [200, {}.freeze, ['ok']]
+      }
+    end
+    let(:app) { Legion::Identity::Middleware.new(inner, bind: '127.0.0.1') }
+
+    def selection(name:, context: claims, method: 'jwt', route: '/v1/responses', **)
+      env = Rack::MockRequest.env_for(route, 'legion.auth' => context, 'legion.auth_method' => method)
+      env['HTTP_X_LEGION_PROJECT'] = name unless name.nil?
+      app.call(env)
+    end
+
+    before do
+      allow(Legion::Settings).to receive(:[]).and_call_original
+      allow(Legion::Settings).to receive(:[]).with(:api).and_return(project_bindings: records)
+    end
+
+    it 'carries the same host project on client requests and owner reads without changing the owner key' do
+      %w[/v1/responses /v1/messages /v1/chat/completions /api/gaia/goals /api/coldstart/ingest].each do |path|
+        status, headers = selection(name: name, route: path)
+        expect(status).to eq(200)
+        expect(headers.fetch('x-legion-project')).to eq(name)
+        expect(received.last).to eq(resolve(auth: claims).to_caller_hash.fetch(:requested_by).merge(project: record[:project]))
+      end
+      expect(selection(name: nil, context: claims.merge(project: 'untrusted'))[1]).not_to have_key('x-legion-project')
+      expect(received.last).not_to have_key(:project)
+    end
+
+    it 'keeps a selected project off the cached local principal' do
+      allow(Legion::Identity::Process).to receive_messages(canonical_name: 'reader', kind: :human, source: :system)
+      records.replace([record.merge(principal_id: 'system:reader')])
+      [nil, name, nil, name].each do |chosen|
+        expect(selection(name: chosen, context: nil, method: nil).first).to eq(200)
+        expect(received.last[:principal_id]).to eq('system:reader')
+        expect(received.last[:project]).to eq(chosen && record[:project])
+      end
+      records.clear
+      expect(selection(name: name, context: nil, method: nil).first).to eq(403)
+      expect(received.length).to eq(4)
+    end
+
+    it 'refuses unknown and ambiguous bindings before dispatch' do
+      ['', ' ', 'other', 'orchard,garden', 'Orchard', "orchard\n"].each do |value|
+        expect(selection(name: value).first).to eq(403)
+      end
+      records << record.merge(project: 'another')
+      status, headers, body = selection(name: name)
+      expect(status).to eq(403)
+      expect(headers).not_to have_key('x-legion-project')
+      expect(body.join).not_to include(record[:project])
+      [nil, '', ' ', 'unknown', false, [:bad]].each do |invalid|
+        records.replace([record.merge(project: invalid)])
+        expect(selection(name: name).first).to eq(403)
+      end
+      expect(received).to be_empty
+    end
+
+    it 'uses the existing verified owner scope even for identical display names' do
+      [{ iss: 'another' }, { tid: 'tenant-b' }, { sub: 'other' }, { worker_id: 'worker-1' },
+       { kind: :service }, { scope: 'worker' }, { sub: nil }].each do |variant|
+        expect(selection(name: name, context: claims.merge(variant)).first).to eq(403)
+      end
+      expect(selection(name: name, method: 'kerberos').first).to eq(403)
+      expect(selection(name: name, method: 'api_key').first).to eq(403)
+      expect(received).to be_empty
+      expect(selection(name: name, context: claims.merge(name: 'renamed')).first).to eq(200)
+      expect(received.last).to include(project: record[:project], identity: 'renamed')
+    end
+  end
+
   describe 'service middleware order' do
     before do
       allow(Legion::Crypt).to receive(:cluster_secret).and_return(signing_key)

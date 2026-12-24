@@ -38,6 +38,7 @@ module Legion
       option :port, type: :numeric, default: 4567, desc: 'Local daemon API port'
       option :tls, type: :boolean, default: false, desc: 'Use HTTPS'
       option :identity_token_file, type: :string, desc: 'Owner-only file with a Legion human JWT'
+      option :project, type: :string, desc: 'Project name assigned by the daemon to this owner'
       def ingest(*paths)
         prepare_output
         raise Legion::CLI::Error, 'Specify a file or directory to preview' if paths.empty? || paths.any? { |path| path.strip.empty? }
@@ -98,14 +99,6 @@ module Legion
 
         def json_output?
           options[:json] || parent_options&.[](:json)
-        end
-
-        # Keep JSON on stdout. Leave an embedding host's logger untouched.
-        def prepare_output(**)
-          return unless json_output? && Legion::Logging.current_settings.empty?
-
-          Legion::CLI::Connection.ensure_logging
-          Legion::Logging.log.reopen($stderr)
         end
 
         def preview_document(path:, **)

@@ -44,8 +44,10 @@ module Legion
         end
       end
 
-      def self.update_rmq(task_id:, status: 'task.completed', **opts)
+      def self.update_rmq(task_id:, status: 'task.completed', skip_if_queued: false, **opts)
         return if status.nil?
+        # A plain TaskUpdate cannot prove the queued precondition.
+        return { changed: false, status: 'task.skipped' } if status == 'task.skipped' && skip_if_queued == true
 
         message = Legion::Transport::Messages::TaskUpdate.new(task_id: task_id, status: status, **opts)
         publish_task_message(message: message, task_id: task_id, confirmed: opts.key?(:runner_outcome))
@@ -89,6 +91,11 @@ module Legion
         scope = { token: token, tenant_id: opts[:tenant_id], attempt_id: opts[:attempt_id] || opts.dig(:runner_outcome, :attempt_id) }
         stopped = stop_reason(task: task, **scope)
         return { changed: false, status: stopped } if stopped
+
+        if status == 'task.skipped' && opts[:skip_if_queued] == true
+          return { changed: false, status: 'task.skipped' } unless task[:tenant_id] == scope[:tenant_id]
+          return { changed: false, status: task[:status] } unless task[:status] == 'task.queued'
+        end
 
         changes = opts.slice(:payload, :function_args)
         result = opts[:results]

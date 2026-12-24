@@ -384,6 +384,7 @@ module Legion
       option :port, type: :numeric, desc: 'API port'
       option :tls, type: :boolean, desc: 'Use HTTPS'
       option :identity_token_file, type: :string, desc: 'Owner-only file with a Legion human JWT'
+      option :project, type: :string, desc: 'Project name assigned by the daemon to this owner'
       def dream
         if options[:json] && Legion::Logging.current_settings.empty?
           Legion::CLI::Connection.ensure_logging
@@ -393,7 +394,7 @@ module Legion
           Legion::CLI::Connection.config_dir = options[:config_dir] if options[:config_dir]
           Legion::CLI::Connection.ensure_settings(resolve_secrets: false)
         end
-        connection = options.slice(:host, :tls, :identity_token_file)
+        connection = options.slice(:host, :tls, :identity_token_file, :project)
         connection[:port] = options[:port] || api_port
         client = Legion::CLI::Gaia.new([], connection)
         raise SystemExit, 1 unless client.request_dream(out: formatter, wait: options[:wait], history: options[:history])

@@ -127,6 +127,20 @@ RSpec.describe Legion::CLI::Coldstart do
       end
     end
 
+    it 'uses the project binding for both approval reads without uploading the file path' do
+      reply = instance_double(Net::HTTPOK, code: '200', body: Legion::JSON.dump({ data: context }))
+      allow(reply).to receive(:[]).with('X-Legion-Project').and_return('orchard')
+      allow(http).to receive(:request) do |request|
+        calls << request
+        reply
+      end
+
+      invoke('ingest', file, '--approve', '--project', 'orchard')
+      expect(calls.map(&:method)).to eq(%w[HEAD POST HEAD POST])
+      expect(calls.map { |request| request['X-Legion-Project'] }.uniq).to eq(['orchard'])
+      expect(calls.filter_map(&:body).uniq).to eq([Legion::JSON.dump({ approved: true })])
+    end
+
     it 'binds one exact revision and revokes it before another decision without a reload' do
       expect(Legion::JSON.load(invoke('ingest', file, '--approve', '--json'))).to eq(approved: true, purpose: 'reference')
       expect(sources.current(**selector).map { |record| record.read(scope: selector[:scope]) }).to eq([content])

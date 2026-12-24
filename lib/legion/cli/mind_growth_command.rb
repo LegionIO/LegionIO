@@ -130,42 +130,50 @@ module Legion
       end
 
       desc 'profile', 'Show cognitive architecture profile'
-      def profile
-        require_mind_growth!
-        result = mind_growth_client.cognitive_profile
+      option :config_dir, type: :string, desc: 'Config directory path'
+      def profile(**)
+        result = with_growth_catalog(component: 'helpers/constants') { mind_growth_client.cognitive_profile }
         out = formatter
-        if options[:json]
-          out.json(result)
-        else
-          out.header('Cognitive Architecture Profile')
-          out.spacer
-          out.detail({ total_extensions: result[:total_extensions],
-                       overall_coverage: result[:overall_coverage] })
-          out.spacer
-          coverage = result[:model_coverage] || {}
-          rows = coverage.map { |model, data| [model.to_s, data[:coverage].to_s, data[:missing].to_s] }
-          out.table(%w[model coverage missing], rows) unless rows.empty?
+        return out.json(result) if out.json_mode
+        return out.warn(result[:error].to_s.tr('_', ' ').capitalize) if result[:error]
+
+        out.header('Cognitive Architecture Profile')
+        return out.warn('No capability catalog is available to this process') if result[:inventory_source].to_s == 'unavailable'
+
+        out.spacer
+        out.detail(result.slice(:inventory_source, :total_extensions, :overall_coverage))
+        coverage = result[:model_coverage]
+        # Older analyzers keyed the rows by model. Current reports include the name in each row.
+        models = coverage.is_a?(Hash) ? coverage.map { |name, row| row.merge(model: name) } : Array(coverage)
+        return if models.empty?
+
+        columns = %i[model coverage missing]
+        columns << :unverified if models.any? { |row| row.key?(:unverified) }
+        rows = models.map do |row|
+          row.values_at(*columns).map { |value| value.is_a?(Array) ? value.join(', ') : value }
         end
+        out.spacer
+        out.table(columns.map(&:to_s), rows)
       end
 
-      desc 'health', 'Show extension health and fitness scores'
-      def health
-        require_mind_growth!
-        result = mind_growth_client.validate_fitness(extensions: [])
+      desc 'health', 'Score observed extensions in the registry available to this process'
+      option :config_dir, type: :string, desc: 'Config directory path'
+      def health(**)
+        result = with_growth_catalog(component: 'runners/registry') { registry_fitness }
         out = formatter
-        if options[:json]
-          out.json(result)
-        else
-          out.header('Extension Fitness')
-          out.spacer
-          ranked = result[:ranked] || []
-          if ranked.empty?
-            out.warn('No extensions to score')
-          else
-            rows = ranked.map { |e| [e[:name].to_s, format('%.3f', e[:fitness].to_f)] }
-            out.table(%w[extension fitness], rows)
-          end
+        return out.json(result) if out.json_mode
+        return out.warn(result[:error].to_s.tr('_', ' ').capitalize) if result[:error]
+
+        out.header('Extension Fitness')
+        return out.warn('No active extensions in the registry available to this process') if result[:reason] == :empty_registry
+        return out.warn('No usable activity measurements in the registry available to this process') if result[:ranked].empty?
+
+        out.info('Based on registry activity visible to this process. Missing metrics use the configured fitness defaults.')
+        rows = result[:ranked].map do |entry|
+          score = entry[:fitness]
+          [entry[:name], score.is_a?(Numeric) && score.real? && score.finite? ? format('%.3f', score) : 'unmeasured']
         end
+        out.table(%w[extension fitness], rows)
       end
 
       desc 'report', 'Generate retrospective report'
@@ -222,6 +230,53 @@ module Legion
       end
 
       private
+
+      def with_growth_catalog(component:, **)
+        restriction = prepare_growth_settings
+        return { success: false, error: restriction } if restriction
+
+        extensions = Legion::Settings[:extensions]
+        return { success: false, error: :agentic_self_blocked } if Array(extensions[:blocked]).include?('lex-agentic-self')
+
+        agentic = extensions[:agentic]
+        owner = agentic[:self] if agentic.is_a?(Hash)
+        catalog = owner[:metacognition] if owner.is_a?(Hash)
+        if [agentic, owner, catalog].any? { |item| item == false || (item.is_a?(Hash) && item[:enabled] == false) }
+          return { success: false, error: :agentic_self_disabled }
+        end
+
+        require_mind_growth!
+        path = "legion/extensions/agentic/self/metacognition/#{component}"
+        require path
+        yield
+      rescue LoadError => e
+        raise unless path && e.path == path
+
+        handle_exception(e, level: :warn, operation: :mind_growth_catalog)
+        { success: false, error: :catalog_unavailable }
+      end
+
+      # Self can read an existing Data connection or its own process-local registry.
+      # Names from the capability catalog and initial registration scores are not observations.
+      def registry_fitness(**)
+        report = Legion::Extensions::Agentic::Self::Metacognition::Runners::Registry.list_extensions(status: 'active')
+        return { success: false, error: :registry_unavailable } unless report in { success: true, extensions: Array => entries }
+
+        observations = entries.filter_map do |row|
+          next unless row in { name: String => name, invocation_count: Integer => count, health_score: Numeric }
+          next if name.strip.empty? || !count.positive?
+          next unless row.values_at(:health_score, :impact_score, :error_rate).compact.all? { |n| n.is_a?(Numeric) && n.real? && n.between?(0, 1) }
+
+          latency = row[:avg_latency_ms]
+          next unless latency.nil? || (latency.is_a?(Numeric) && latency.real? && latency.finite? && !latency.negative?)
+
+          row.slice(:name, :invocation_count, :health_score, :impact_score, :error_rate, :avg_latency_ms)
+        end
+        return mind_growth_client.validate_fitness(extensions: observations) if observations.any?
+
+        { success: true, ranked: [], prune_candidates: 0, improvement_candidates: 0, measured: false,
+          reason: entries.empty? ? :empty_registry : :no_observations }
+      end
 
       def show_proposals(result:, **)
         out = formatter

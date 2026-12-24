@@ -49,10 +49,10 @@ module Legion
           app.get '/api/gaia/buffer' do
             halt 503, json_error('gaia_unavailable', 'gaia is not started', status_code: 503) unless gaia_available?
 
-            buffer = Legion::Gaia.sensory_buffer
+            depth = Legion::Gaia.sensory_buffer&.size || 0
             json_response({
-                            depth:    buffer&.size || 0,
-                            empty:    buffer.nil? || buffer.empty?,
+                            depth:    depth,
+                            empty:    depth.zero?,
                             max_size: gaia_buffer_max_size
                           })
           end

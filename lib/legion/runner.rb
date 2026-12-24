@@ -147,6 +147,13 @@ module Legion
         updates[:attempt_id] = event[:attempt_id]
       end
 
+      # Only an opted-in function's own verdict can require a queued task.
+      # Incoming task metadata and business arguments cannot select this guard.
+      if event[:status] == 'task.skipped' && result.is_a?(Hash) && result[:skip_if_queued] == true &&
+         runner_class.is_a?(Legion::Extensions::Definitions) && runner_class.definition_for(event[:function].to_sym)&.[](:conditional_skip) == :queued
+        updates[:skip_if_queued] = true
+      end
+
       stored = task_result(runner_class: runner_class, event: event, result: result, child: task_context[:relationship_id])
       updates[:results] = stored if stored
       Legion::Runner::Status.update(**updates)

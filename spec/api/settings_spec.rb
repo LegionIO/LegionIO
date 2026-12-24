@@ -11,6 +11,22 @@ RSpec.describe 'Settings API' do
 
   before(:all) { ApiSpecSetup.configure_settings }
 
+  it 'keeps project bindings in the operator configuration only' do
+    api = { project_bindings: [{ principal_id: 'system:reader', name: 'vineyard', project: 'review notes' }] }
+    allow(Legion::Settings.get).to receive(:to_hash).and_return({ api: api })
+    allow(Legion::Settings).to receive(:[]).and_call_original
+    allow(Legion::Settings).to receive(:[]).with(:api).and_return(api)
+    %w[/api/settings /api/settings/api].each do |path|
+      get path
+      expect(last_response.status).to eq(200)
+      expect(last_response.body).to include('[REDACTED]')
+      api[:project_bindings].first.each_value { |field| expect(last_response.body).not_to include(field) }
+    end
+    expect(Legion::Settings).not_to receive(:set_prop)
+    put '/api/settings/api', Legion::JSON.dump({ value: api }), 'CONTENT_TYPE' => 'application/json'
+    expect(last_response.status).to eq(403)
+  end
+
   describe 'operator source permissions' do
     let(:approval) { { path: 'private-selection.md', sha256: '3' * 64, scope: '4' * 64, approved: true } }
     let(:extensions) { { knowledge: { approved_sources: [approval], enabled: true } } }

@@ -4,6 +4,7 @@ require 'spec_helper'
 require 'concurrent'
 require 'legion/cli/workflow_command'
 require 'legion/json'
+require 'legion/workflow/gaia_review'
 require 'open3'
 require 'rbconfig'
 require 'sequel'
@@ -139,6 +140,41 @@ RSpec.describe Legion::CLI::Workflow, 'gaia-review' do
     Legion::Data::Model::Function.where(id: action).update(tenant_id: nil)
     Legion::Data::Model::Synapse::Synapse.insert(attrs.merge(status: 'dampened'))
     expect(command('--history')).to include(eligible_workflow_count: 0, review_count: 0)
+  end
+
+  it 'keeps the original delivery distinct from its prediction grade and any later recovery', :review_history do
+    route = command('--enable')
+    reader = Legion::Workflow::GaiaReview.new(mode: :history)
+    client = double('Synapse', relationship_status: { success: true, enrolled: true, synapse_id: route.fetch(:synapse_id) })
+    allow(reader).to receive(:synapse_client).and_return(client)
+    allow(reader).to receive(:configured_tenant).and_return('scope')
+    allow(reader).to receive(:eligible_workflow_count).and_return(1)
+    finding = { review_task_id: 9, synapse_id: 3, relationship_id: 6, proposal_id: 12, challenge_verdict: 'support' }
+    forecast = finding.merge(predicted_outcome: 'failed')
+    correct = forecast.merge(challenge_id: 1, challenge_outcome: 'correct', observed_outcome: 'failed', recovery_id: 25)
+    checks = [
+      forecast.merge(challenge_id: 2, challenge_outcome: 'incorrect', observed_outcome: 'success'),
+      forecast.merge(challenge_id: 3),
+      finding.merge(challenge_id: 4, challenge_outcome: 'correct'),
+      forecast.merge(challenge_id: 5, challenge_outcome: 'incorrect', observed_outcome: 'failed'),
+      forecast.merge(challenge_id: 6, observed_outcome: 'success'),
+      finding.merge(challenge_id: 7, predicted_outcome: 'private details'),
+      forecast.merge(challenge_id: 8, challenge_outcome: 'correct', observed_outcome: 'private details'),
+      forecast.merge(challenge_id: 9, review_task_id: 10)
+    ]
+    report = { reviews: [{ task_id: 9, measured: true, check_count: 7, recovery_count: 1 }], checks: checks, recoveries: [correct] }
+    expect(reader).to receive(:verified_history).with(client: client, tenant: 'scope').and_return(report)
+    history = reader.call
+    expect(history).to include(changed: false, challenge_count: 8)
+    challenges = history[:challenges].to_h { |row| [row[:challenge_id], row] }
+    expect(challenges[1]).to include(predicted_outcome: 'failed', observed_outcome: 'failed', grade: 'correct')
+    expect(challenges[1]).not_to have_key(:recovery_id)
+    expect(challenges[2]).to include(predicted_outcome: 'failed', observed_outcome: 'success', grade: 'incorrect')
+    expect(challenges[3]).to include(predicted_outcome: 'failed', grade: nil)
+    expect(challenges[3]).not_to have_key(:observed_outcome)
+    expect(challenges[4]).to eq(review_task_id: 9, synapse_id: 3, relationship_id: 6, proposal_id: 12, challenge_id: 4, verdict: 'support', grade: 'correct')
+    expect(challenges.values_at(5, 6, 7, 8)).to all(satisfy { |row| row.slice(:predicted_outcome, :observed_outcome).empty? })
+    expect(challenges).not_to have_key(9)
   end
 
   it 'enrolls one explicit ready-goal edge and preserves the relationship and learned state across disable and enable' do

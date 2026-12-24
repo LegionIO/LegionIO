@@ -164,7 +164,7 @@ RSpec.describe Legion::CLI::MindGrowth do
         expect(Legion::Extensions::MindGrowth::Client).not_to receive(:new)
         expect(Legion::Extensions::MindGrowth::Runners::Orchestrator).not_to receive(:post_build_pipeline)
         Legion::Settings.with_overlay(extensions: config) do
-          [%w[status], %w[history], %w[build fixture], %w[wire fixture]].each do |command|
+          [%w[status], %w[history], %w[profile], %w[health], %w[build fixture], %w[wire fixture]].each do |command|
             output = capture_stdout { described_class.start([*command, '--json']) }
             expect(Legion::JSON.load(output)).to eq(success: false, error: reason)
           end
@@ -649,7 +649,27 @@ RSpec.describe Legion::CLI::MindGrowth do
 
     it 'renders the profile header' do
       output = capture_stdout { described_class.start(%w[profile --no-color]) }
-      expect(output).to include('Cognitive Architecture Profile')
+      expect(output).to include('Cognitive Architecture Profile', 'global_workspace', 'broadcasting', 'free_energy')
+    end
+
+    it 'renders the current array of models with unverified operations separate from missing ones' do
+      result.merge!(inventory_source: :catalog, model_coverage: [
+                      { model: :global_workspace, coverage: 0.6, missing: [:attention], unverified: [:broadcasting] },
+                      { model: :free_energy, coverage: 0.0, missing: %i[prediction belief_revision], unverified: [] }
+                    ])
+      text = capture_stdout { described_class.start(%w[profile --no-color]) }
+      expect(text).to include('catalog', 'UNVERIFIED', 'global_workspace', 'attention', 'broadcasting', 'prediction, belief_revision')
+      report = Legion::JSON.load(capture_stdout { described_class.start(%w[profile --json]) })
+      expect(report).to eq(Legion::JSON.load(Legion::JSON.dump(result)))
+    end
+
+    it 'distinguishes an unavailable catalog from measured zero coverage' do
+      result.merge!(inventory_source: :unavailable, overall_coverage: 0.0, total_extensions: 0, model_coverage: [])
+      text = capture_stdout { described_class.start(%w[profile --no-color]) }
+      expect(text).to include('No capability catalog')
+      expect(text).not_to include('overall_coverage')
+      result[:inventory_source] = :supplied
+      expect(capture_stdout { described_class.start(%w[profile --no-color]) }).to include('overall_coverage', '0.0')
     end
 
     it 'shows total extensions' do
@@ -659,12 +679,23 @@ RSpec.describe Legion::CLI::MindGrowth do
 
     it 'outputs JSON when --json is passed' do
       output = capture_stdout { described_class.start(%w[profile --json]) }
-      parsed = JSON.parse(output, symbolize_names: true)
+      parsed = Legion::JSON.load(output)
       expect(parsed[:total_extensions]).to eq(8)
     end
   end
 
   describe '#health' do
+    let(:registry) { Legion::Extensions::Agentic::Self::Metacognition::Runners::Registry }
+    let(:observations) do
+      [
+        { name: 'lex-attention', invocation_count: 50, health_score: 0.8, error_rate: 0.02, avg_latency_ms: 5 },
+        { name: 'lex-memory', invocation_count: 2, health_score: 0.0 }
+      ]
+    end
+    let(:entries) do
+      observations.map { |entry| entry.merge(description: 'private metadata') } +
+        [{ name: 'seeded', invocation_count: 0, health_score: 1.0 }, { name: 'unknown' }]
+    end
     let(:result) do
       {
         success:                true,
@@ -677,7 +708,11 @@ RSpec.describe Legion::CLI::MindGrowth do
       }
     end
 
-    before { allow(client).to receive(:validate_fitness).with(extensions: []).and_return(result) }
+    before do
+      require 'legion/extensions/agentic/self/metacognition/runners/registry'
+      allow(registry).to receive(:list_extensions).with(status: 'active').and_return(success: true, extensions: entries)
+      allow(client).to receive(:validate_fitness).with(extensions: observations).and_return(result)
+    end
 
     it 'renders the fitness header' do
       output = capture_stdout { described_class.start(%w[health --no-color]) }
@@ -690,10 +725,54 @@ RSpec.describe Legion::CLI::MindGrowth do
       expect(output).to include('0.870')
     end
 
-    it 'outputs JSON when --json is passed' do
+    it 'scores only observed entries and preserves the JSON result without opening services' do
+      expect(Legion::CLI::Connection).not_to receive(:ensure_data)
+      expect(Legion::CLI::Connection).not_to receive(:ensure_cache)
+      expect(registry).not_to receive(:seed_from_constants)
       output = capture_stdout { described_class.start(%w[health --json]) }
-      parsed = JSON.parse(output, symbolize_names: true)
-      expect(parsed[:ranked]).to be_an(Array)
+      expect(client).to have_received(:validate_fitness).with(extensions: observations).once
+      expect(Legion::JSON.load(output)).to eq(result)
+    end
+
+    it 'distinguishes an empty registry from active extensions without observations' do
+      expect(client).not_to receive(:validate_fitness)
+      entries.clear
+      text = capture_stdout { described_class.start(%w[health --no-color]) }
+      expect(text).to include('No active extensions', 'this process')
+      entries << { name: 'seeded', invocation_count: 0, health_score: 1.0 }
+      entries << { name: 'missing', invocation_count: 9 }
+      entries << { name: 'malformed', invocation_count: 3, health_score: 1.0, error_rate: 'unknown' }
+      text = capture_stdout { described_class.start(%w[health --no-color]) }
+      expect(text).to include('No usable activity measurements')
+      report = Legion::JSON.load(capture_stdout { described_class.start(%w[health --json]) })
+      expect(report).to include(measured: false, ranked: [], reason: 'no_observations')
+    end
+
+    it 'does not turn an unavailable registry or a missing score into a measured zero' do
+      result[:ranked] = [{ name: 'lex-attention', fitness: nil }]
+      text = capture_stdout { described_class.start(%w[health --no-color]) }
+      expect(text).to include('unmeasured')
+      expect(text).not_to include('0.000')
+
+      allow(registry).to receive(:list_extensions).and_return(success: false, error: :unavailable)
+      report = Legion::JSON.load(capture_stdout { described_class.start(%w[health --json]) })
+      expect(report).to include(success: false, error: 'registry_unavailable')
+    end
+
+    [
+      [{ agentic: { self: { enabled: false } } }, 'agentic_self_disabled'],
+      [{ blocked: ['lex-agentic-self'] }, 'agentic_self_blocked']
+    ].each do |config, reason|
+      it "respects #{reason} even with a previously loaded registry" do
+        expect(registry).not_to receive(:list_extensions)
+        expect(client).not_to receive(:cognitive_profile)
+        Legion::Settings.with_overlay(extensions: config) do
+          %w[profile health].each do |command|
+            output = capture_stdout { described_class.start([command, '--json']) }
+            expect(Legion::JSON.load(output)).to eq(success: false, error: reason)
+          end
+        end
+      end
     end
   end
 

@@ -261,11 +261,23 @@ module Legion
           next unless ids.include?(row[:review_task_id]) && row[:challenge_id] && row[:challenge_verdict]
 
           row.slice(:review_task_id, :synapse_id, :relationship_id, :proposal_id, :challenge_id)
-             .merge(verdict: row[:challenge_verdict], grade: row[:challenge_outcome])
+             .merge(verdict: row[:challenge_verdict], grade: row[:challenge_outcome], **delivery_outcomes(row: row))
         end
         challenges.uniq! { |row| row[:challenge_id] }
         evidence = reviews.any? { |row| row[:measured] } ? :verified : :no_evidence
         summary.merge(evidence: evidence, review_count: reviews.size, challenge_count: challenges.size, reviews: reviews, challenges: challenges)
+      end
+
+      # Synapse 0.4.52 can identify the delivery that graded a prediction.
+      # A historical grade or a later recovery cannot supply a missing observation.
+      def delivery_outcomes(row:, **)
+        predicted, observed, grade = row.values_at(:predicted_outcome, :observed_outcome, :challenge_outcome)
+        return {} unless row[:proposal_id] && %w[failed success].include?(predicted)
+        return {} unless grade.nil? || %w[correct incorrect].include?(grade)
+        return {} unless observed.nil? || %w[failed success].include?(observed)
+        return {} if observed && grade != (observed == predicted ? 'correct' : 'incorrect')
+
+        row.slice(:predicted_outcome, :observed_outcome).compact
       end
 
       def verified_history(client:, tenant:)

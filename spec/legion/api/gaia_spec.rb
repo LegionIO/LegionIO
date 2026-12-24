@@ -152,6 +152,19 @@ RSpec.describe 'Gaia API routes' do
         expect(body[:data][:empty]).to eq(false)
       end
 
+      it 'uses one depth sample even if a signal arrives immediately afterward' do
+        expect(mock_buffer).to receive(:size).once.and_return(0)
+        expect(mock_buffer).not_to receive(:empty?)
+        get '/api/gaia/buffer'
+        expect(Legion::JSON.load(last_response.body)[:data]).to include(depth: 0, empty: true)
+      end
+
+      it 'keeps the empty response when this host has no buffer' do
+        allow(Legion::Gaia).to receive(:sensory_buffer).and_return(nil)
+        get '/api/gaia/buffer'
+        expect(Legion::JSON.load(last_response.body)[:data]).to include(depth: 0, empty: true, max_size: 1000)
+      end
+
       it 'returns max_size' do
         get '/api/gaia/buffer'
         body = Legion::JSON.load(last_response.body)
