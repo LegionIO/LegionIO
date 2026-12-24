@@ -348,6 +348,12 @@ how the results were used. A stage can proceed without tools. Plan research
 requires an approved reference. A verifier can request independent evidence.
 The human, project and source permissions are checked again at review time.
 
+For a source-backed conclusion the host checks the cited document revision
+again using the active research owner. Knowledge 0.6.29 can return only
+the cited passages for verification. The worker discards them if the owner
+changes during the lookup. If a required source is missing, the proposal
+cannot be presented as verified. Other goals can proceed without Knowledge.
+
 The optional Tasker relationship starts a technical review when Executive
 completes a goal with a verified `ready` result. Install Tasker 0.4.2 or later,
 Synapse 0.4.43 or later and Executive 0.2.10 or later on the participating

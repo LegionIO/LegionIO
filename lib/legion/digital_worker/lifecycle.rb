@@ -118,16 +118,15 @@ module Legion
         )
 
         if defined?(Legion::Events)
-          Legion::Events.emit('worker.lifecycle', {
-                                worker_id:        worker.worker_id,
-                                from_state:       from_state,
-                                to_state:         to_state,
-                                by:               by,
-                                reason:           reason,
-                                extinction_level: extinction_level(to_state),
-                                consent_tier:     consent_tier(to_state),
-                                at:               Time.now.utc
-                              })
+          Legion::Events.emit('worker.lifecycle',
+                              worker_id:        worker.worker_id,
+                              from_state:       from_state,
+                              to_state:         to_state,
+                              by:               by,
+                              reason:           reason,
+                              extinction_level: extinction_level(to_state),
+                              consent_tier:     consent_tier(to_state),
+                              at:               Time.now.utc)
         end
 
         if defined?(Legion::Audit)

@@ -72,12 +72,11 @@ module Legion
             authority_verified: true
           )
           if defined?(Legion::Events)
-            Legion::Events.emit('worker.orphan_detected', {
-                                  worker_id:         worker.worker_id,
-                                  owner_msid:        worker.owner_msid,
-                                  last_heartbeat_at: worker.last_heartbeat_at,
-                                  at:                Time.now.utc
-                                })
+            Legion::Events.emit('worker.orphan_detected',
+                                worker_id:         worker.worker_id,
+                                owner_msid:        worker.owner_msid,
+                                last_heartbeat_at: worker.last_heartbeat_at,
+                                at:                Time.now.utc)
           end
         rescue Lifecycle::InvalidTransition => e
           Legion::Logging.debug("[OrphanDetection] skip #{worker.worker_id}: #{e.message}")

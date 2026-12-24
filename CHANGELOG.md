@@ -1,5 +1,12 @@
 # Legion Changelog
 
+## [1.9.69] - 2026-12-24
+
+### Fixed
+- Recheck the saved revision of a required document against the same active installation and owner before relying on it. Keep research optional when no source was requested.
+- Rebuild extension migration and model bindings on a replacement data connection. Refresh associations only after the new extension tables exist. Reject a stale shared catalog before a write.
+- Deliver lifecycle and orphan events after the worker update using the existing keyword payload. A successful transition no longer raises an argument error before notifying subscribers.
+
 ## [1.9.68] - 2026-12-24
 
 ### Added

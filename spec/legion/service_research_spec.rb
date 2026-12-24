@@ -70,6 +70,67 @@ RSpec.describe Legion::Service, 'GAIA research tools' do
     expect(Legion::MCP::Server).not_to have_received(:for_tools)
   end
 
+  describe 'a cited document revision' do
+    let(:sources) { [{ id: 'passage-7', revision: 'c' * 64, digest: 'd' * 64, document_id: 'e' * 64, source_label: 'guide.md' }] }
+    let(:receipts) { Class.new }
+
+    before do
+      allow(Legion::Gaia).to receive(:agent_id).and_return(claim[:worker_id])
+      stub_const('Legion::Extensions::Knowledge::Helpers::CorpusReceipts', receipts)
+      allow(receipts).to receive(:current_sources?).and_return(true)
+    end
+
+    def current_source(**, &)
+      service.send(:gaia_current_source, **claim.slice(:worker_id, :authorized_owner), sources: sources, **, &)
+    end
+
+    it 'uses the process principal for this installation and the exact cited sources' do
+      expect(current_source).to be(true)
+      expect(receipts).to have_received(:current_sources?).with(sources: sources, request_identity: have_attributes(principal_id: owner)).once
+      expect(Legion::MCP::Server).not_to have_received(:for_tools)
+    end
+
+    it 'rejects changed or unavailable evidence' do
+      allow(receipts).to receive(:current_sources?).and_return(false)
+      expect(current_source).to be(false)
+      hide_const('Legion::Extensions::Knowledge::Helpers::CorpusReceipts')
+      expect(current_source).to be(false)
+    end
+
+    it 'only hands quotes to the reviewer after rechecking the current owner' do
+      spans = [{ id: 'passage-7', offset: 10, length: 4, digest: 'f' * 64 }]
+      allow(receipts).to receive(:current_sources?).with(hash_including(sources: sources, spans: spans)).and_yield(['pear']).and_return(true)
+      expect { |deliver| current_source(spans: spans, &deliver) }.to yield_with_args(['pear'])
+
+      allow(receipts).to receive(:current_sources?) do |**_, &deliver|
+        deliver.call(['pear'])
+        client[:shutting_down] = true
+        true
+      end
+      expect { |deliver| current_source(spans: spans, &deliver) }.not_to yield_control
+    end
+
+    it 'rejects an unavailable span even when the underlying source is current' do
+      expect(current_source(spans: [{ id: 'passage-7' }]) { raise 'unexpected quote' }).to be(false)
+    end
+
+    it 'does not inspect sources for another installation, an inactive owner or a shared host' do
+      expect(current_source(worker_id: 'another')).to be(false)
+      expect(current_source(authorized_owner: ->(**) { false })).to be(false)
+      api[:bind] = '0.0.0.0'
+      expect(current_source).to be(false)
+      expect(receipts).not_to have_received(:current_sources?)
+    end
+
+    it 'discards the result if the owner changes during the lookup' do
+      allow(receipts).to receive(:current_sources?) do
+        allow(Legion::Identity::Process).to receive(:canonical_name).and_return('different')
+        true
+      end
+      expect(current_source).to be(false)
+    end
+  end
+
   it 'never substitutes the process user for a shared or service identity' do
     api[:bind] = '0.0.0.0'
     expect(service.send(:gaia_research, **claim)).to be_nil

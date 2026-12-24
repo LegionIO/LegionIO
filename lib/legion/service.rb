@@ -565,7 +565,7 @@ module Legion
       log.info 'Setting up Legion::Gaia'
       require 'legion/gaia'
       @gaia_boot_attempted = true
-      Legion::Gaia.boot(research: method(:gaia_research))
+      Legion::Gaia.boot(research: method(:gaia_research), current_source: method(:gaia_current_source))
       learning = Legion::Settings[:gaia][:learning][:enabled] == true && !Legion::Gaia.router_mode?
       unless Legion::Gaia.started? && (!learning || Legion::Gaia.status[:learning_ready])
         log.warn 'Legion::Gaia did not start with the requested capabilities'
@@ -602,6 +602,29 @@ module Legion
       end
     end
 
+    # Knowledge is optional. Version 0.6.29 can recheck document revisions
+    # without another model call. Unavailable evidence cannot support a claim.
+    def gaia_current_source(worker_id:, authorized_owner:, sources:, spans: nil, **)
+      return false unless defined?(Legion::Extensions::Knowledge::Helpers::CorpusReceipts.current_sources?)
+      return false unless worker_id && worker_id == Legion::Gaia.agent_id
+      return false if spans && !block_given?
+
+      current = gaia_research_owner do |owner, principal|
+        next false unless authorized_owner.call(identity: owner[:user_id])
+
+        query = { sources: sources, request_identity: principal }
+        query[:spans] = spans if spans
+        quotes = nil
+        valid = Legion::Extensions::Knowledge::Helpers::CorpusReceipts.current_sources?(**query) { |evidence| quotes = evidence }
+        next false unless valid == true && (!spans || quotes)
+        next false unless worker_id == Legion::Gaia.agent_id && gaia_research_owner == owner && authorized_owner.call(identity: owner[:user_id])
+
+        yield quotes if spans
+        true
+      end
+      current == true
+    end
+
     def gaia_research_owner(**)
       return unless personal_gaia_listener? && Legion::Gaia.started? && !Legion::Gaia.router_mode?
       return if Legion::Settings[:client][:shutting_down]
@@ -610,9 +633,10 @@ module Legion
       user_id = principal.to_caller_hash.dig(:requested_by, :principal_id)
       return unless user_id
 
-      { user_id: user_id, tenant_id: Legion::Settings[:data][:tenant_id], db_principal_id: Legion::Identity::Process.db_principal_id }
+      owner = { user_id: user_id, tenant_id: Legion::Settings[:data][:tenant_id], db_principal_id: Legion::Identity::Process.db_principal_id }
+      block_given? ? yield(owner, principal) : owner
     end
-    private :gaia_research, :gaia_research_owner
+    private :gaia_research, :gaia_research_owner, :gaia_current_source
 
     def rediscover_gaia(**)
       return unless gaia_requested? && @gaia_boot_attempted && Legion::Gaia.started?
