@@ -21,6 +21,7 @@ module Legion
       OUTCOMES = %w[helpful unhelpful cancelled resolved abandoned disconfirmed kept forgotten retry].freeze
       REVIEW_STAGES = %w[plan work verify].freeze
       REVIEW_APPROACHES = %w[checklist comparison diagnostic_questions draft].freeze
+      CITATION_REASONS = %w[missing_evidence conflicting_evidence invalid_citation].freeze
       REFERENCE = /\A[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}\z/
       CONCEPT_ID = /\A[0-9a-f]{64}\z/
       REPLACEMENT_BYTES = 320
@@ -369,10 +370,34 @@ module Legion
             step.is_a?(Hash) && Legion::CLI::Gaia::REVIEW_STAGES.include?(step[:stage]) &&
               step[:status].is_a?(String) && step[:turns].is_a?(Array) &&
               review_references?(references: step.fetch(:references, [])) &&
+              review_calls?(step: step, data: data) &&
               step[:turns].all? { |turn| review_turn?(turn: turn, stage: step[:stage]) }
           end
           raise Legion::CLI::Error, 'Invalid GAIA goal review' unless valid
           raise Legion::CLI::Error, 'GAIA returned a different research stage' if stage && (!steps.one? || steps.first[:stage] != stage)
+        end
+
+        # The owner response can retain call receipts after the underlying findings are retired.
+        def review_calls?(step:, data:, **)
+          return true unless step.key?(:calls)
+
+          goal = data[:goal]
+          return false unless blocked_evidence?(item: goal) && %w[standing project].include?(goal[:scope])
+          return false unless data[:research_status] == 'withheld' && data[:research_withheld] == true
+          return false unless step[:turns].empty? && step.fetch(:references, []).empty? && step[:calls].is_a?(Array)
+
+          require 'legion/extensions/agentic/executive/settings'
+          step[:calls].all? { |call| review_call?(call: call, stage: step[:stage]) }
+        end
+
+        def review_call?(call:, stage:, **)
+          return false unless call.is_a?(Hash) && call.size == 6 && call[:id].is_a?(String) && call[:id].match?(/\A[0-9a-f]{64}\z/)
+          return false unless call.values_at(:attempt, :round).all? { |number| number.is_a?(Integer) && number.positive? }
+          return false unless Legion::Extensions::Agentic::Executive::RESEARCH_OPERATIONS.value?(call[:tool])
+          return false unless %w[observed no_evidence unavailable rejected].include?(call[:status])
+
+          %w[blocked deferred retry].include?(call[:outcome]) ||
+            { 'plan' => %w[planned], 'work' => %w[drafted], 'verify' => %w[ready replan] }.fetch(stage).include?(call[:outcome])
         end
 
         def review_turn?(turn:, stage:, **)
@@ -697,9 +722,17 @@ module Legion
             %w[feedback closed].include?(item[:stage]) && item[:artifact].is_a?(Hash)
         end
 
+        def blocked_evidence?(item:, **)
+          item[:requires_evidence] == true && item[:verified] == false && item.values_at(:status, :stage) == %w[blocked closed] &&
+            !paused?(item: item) && item[:review_status] != 'withheld' && [nil, 'current'].include?(item[:source_status])
+        end
+
         # Completed work can explain why it is hidden. Only a current
         # owner response can offer another attempt, including in a project.
         def show_withheld_work(item:, **)
+          if blocked_evidence?(item: item) && Legion::CLI::Gaia::CITATION_REASONS.include?(item[:reason])
+            return formatter.warn("Work blocked · #{item[:reason].tr('_', ' ')}")
+          end
           return if paused?(item: item) || (item[:source_status] && item[:source_status] != 'current')
           return if item.key?(:deliverable) && !Legion::CLI::Gaia::REVIEW_APPROACHES.include?(item[:deliverable])
           return unless item[:verified] == false
@@ -736,11 +769,10 @@ module Legion
           }
           formatter.detail(fields.reject { |_, value| value == '' })
           show_hold(item: item, kind: :goal) if paused?(item: item)
-          if item[:reason] == 'unsupported_details'
-            show_withheld_work(item: item)
-          elsif !paused?(item: item)
+          show_withheld_work(item: item)
+          unless paused?(item: item) || item[:reason] == 'unsupported_details'
             formatter.info("Inspect research turns with legion gaia review #{terminal_text(value: item[:id])}") if item[:stage]
-            if item[:status] == 'blocked' && item[:origin] == 'self'
+            if item[:status] == 'blocked' && item[:origin] == 'self' && item[:next_action] == 'retry'
               formatter.info('Work stopped before it passed review. To try again, use legion gaia feedback GOAL_ID retry.')
             end
           end
@@ -781,7 +813,9 @@ module Legion
           show_selection(goal: goal, data: data) if goal[:selection]
           case data[:research_status]
           when 'disabled' then return formatter.info('Research is disabled.')
-          when 'withheld' then return formatter.info('Research details are unavailable in this context.')
+          when 'withheld'
+            data[:steps].each { |step| show_review_calls(step: step) }
+            return formatter.info('Research details are unavailable in this context.')
           when 'legacy' then formatter.info('Only source references were retained for this earlier work.')
           end
           formatter.info('Some research is unavailable in this context.') if data[:research_withheld] == true
@@ -799,6 +833,14 @@ module Legion
               formatter.info(terminal_text(value: "#{reference[:tool]} · #{reference[:id]}"))
               show_review_sources(sources: reference[:sources])
             end
+          end
+        end
+
+        def show_review_calls(step:, **)
+          step.fetch(:calls, []).each do |call|
+            status = activity_text(item: call, fields: %i[status])
+            formatter.info("#{step[:stage].capitalize} · Attempt #{call[:attempt]} · Round #{call[:round]} · #{call[:tool]} · #{status}")
+            formatter.detail({ 'Stage outcome' => call[:outcome], 'Call ID' => call[:id] }, indent: 2)
           end
         end
 

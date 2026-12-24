@@ -1,5 +1,10 @@
 # Legion Changelog
 
+## [1.9.75] - 2026-12-24
+
+### Fixed
+- Show the reason a citation check stopped work in the GAIA owner CLI. List permitted tool receipts when the supporting findings are withheld. Keep JSON unchanged and offer a retry only when the owner response allows it.
+
 ## [1.9.74] - 2026-12-24
 
 ### Fixed

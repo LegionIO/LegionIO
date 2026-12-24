@@ -553,6 +553,75 @@ RSpec.describe Legion::CLI::Gaia do
         allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: data.merge(changes) }))
       end
 
+      context 'when a citation check blocks the work' do
+        let(:blocked) do
+          { id: 'goal-2', scope: 'project', status: 'blocked', stage: 'closed', verified: false,
+            requires_evidence: true, reason: 'invalid_citation' }
+        end
+        let(:call) { turn.slice(:id, :attempt, :round, :tool, :status).merge(outcome: 'blocked') }
+        let(:calls) do
+          [call.merge(id: '6' * 64, outcome: 'drafted'),
+           call.merge(id: '7' * 64, tool: 'legion-apollo-knowledge-query_knowledge', round: 2, outcome: 'drafted', status: 'no_evidence'),
+           call.merge(attempt: 2, tool: 'legion-llm_plexus-deathmatch-request')]
+        end
+        let(:stage) { { stage: 'work', status: 'blocked', turns: [], calls: calls } }
+        let(:report) { { goal: blocked, research_status: 'withheld', research_withheld: true, steps: [stage] } }
+
+        it 'shows only the permitted receipts in order before the withholding notice and preserves the owner JSON' do
+          review_reply(**report)
+          output = capture_stdout { described_class.start(%w[review goal-2 --stage work --no-color]) }
+          expect(output).to match(/invalid citation.*Work · Attempt 1 · Round 1 · legion-knowledge.*Round 2 · legion-apollo.*no evidence/m)
+          expect(output).to match(/Attempt 2 · Round 1 · legion-llm_plexus.*observed.*Stage outcome.*blocked.*Research details are unavailable/m)
+          expect(output.scan('Call ID').size).to eq(3)
+          expect(output).to include(*calls.map { |row| row[:id] })
+          expect(output).not_to match(/Question|Assessment|Source|Current draft|feedback|retry/)
+          expect { described_class.start(%w[review goal-2 --json]) }.to output("#{Legion::JSON.dump(report)}\n").to_stdout
+        end
+
+        it 'does not invent a tool from a reason, another stage or a retired turn' do
+          review_reply(**report, steps: [{ stage: 'verify', status: 'closed', turns: [] }])
+          output = capture_stdout { described_class.start(%w[review goal-2 --stage verify --no-color]) }
+          expect(output).to include('invalid citation', 'Research details are unavailable')
+          expect(output).not_to match(/Call ID|Attempt 1|retry|legion-knowledge/)
+          review_reply(**report, steps: [work])
+          expect(capture_stdout { described_class.start(%w[review goal-2]) }).not_to match(/runbook|Question|legion-knowledge/)
+        end
+
+        it 'reports only typed reasons on a blocked goal without inferring retry permission from its origin' do
+          %w[missing_evidence conflicting_evidence invalid_citation].each do |reason|
+            review_reply(goal: blocked.merge(reason: reason, origin: 'self'))
+            output = capture_stdout { described_class.start(%w[goal goal-2 --no-color]) }
+            expect(output).to include(reason.tr('_', ' '))
+            expect(output).not_to include('retry')
+          end
+          [{ reason: "private\e[2J" }, { requires_evidence: false }, { verified: true }, { stage: 'feedback' }, { paused: true }].each do |change|
+            review_reply(goal: blocked.merge(change))
+            expect(capture_stdout { described_class.start(%w[goal goal-2]) }).not_to match(/invalid citation|private|retry/)
+          end
+        end
+
+        it 'rejects unsafe or invented metadata before printing a single receipt' do
+          changes = [{ id: 'invalid' }, { attempt: 0 }, { round: '1' }, { tool: "legion-knowledge\e[2J" },
+                     { tool: 'legion-invented' }, { status: "observed\u202e" }, { outcome: 'planned' }, { summary: 'private' }]
+          changes.each do |change|
+            review_reply(**report, steps: [stage.merge(calls: [calls.first, call.merge(change)])])
+            expect do
+              expect { described_class.start(%w[review goal-2 --no-color]) }.to raise_error(SystemExit)
+            end.to output(/\A(?!.*(?:Call ID|private|legion-knowledge|\e|\u202e)).*Invalid GAIA goal review/m).to_stdout
+          end
+        end
+
+        it 'does not accept a call outside the blocked owner projection' do
+          [{ research_status: 'disabled' }, { research_withheld: false }, { goal: blocked.merge(source_status: 'withheld') },
+           { goal: blocked.merge(status: 'ready') }, { steps: [stage.merge(turns: [turn])] }, { steps: [stage.merge(calls: nil)] }].each do |change|
+            review_reply(**report, **change)
+            expect do
+              expect { described_class.start(%w[review goal-2 --no-color]) }.to raise_error(SystemExit)
+            end.to output(/\A(?!.*(?:Call ID|runbook)).*Invalid GAIA goal review/m).to_stdout
+          end
+        end
+      end
+
       context 'with a summary of the earlier judgments' do
         let(:selection) do
           { basis: 'revised_after_feedback', reviewed_approach: 'checklist', verified_results: 6,
