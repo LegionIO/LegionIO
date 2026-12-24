@@ -4,6 +4,7 @@ require 'legion/cli/connection'
 require 'legion/cli/output'
 require 'legion/json'
 require 'legion/mode'
+require 'legion/readiness'
 require 'legion/settings'
 require 'thor'
 require 'uri'
@@ -318,6 +319,8 @@ module Legion
       end
 
       def prepare_growth_settings(**)
+        return :settings_reloading if Legion::Readiness.status[:settings] == false
+
         if Legion::Logging.current_settings.empty?
           Legion::CLI::Connection.ensure_logging
           Legion::Logging.log.reopen($stderr)

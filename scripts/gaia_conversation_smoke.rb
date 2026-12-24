@@ -43,6 +43,8 @@ module GaiaConversationSmoke
       @calls = []
     end
 
+    attr_writer :work_visibility
+
     def calls(**) = @calls
     def normalize_dispatch_error(error:, **) = ::FakeProvider.adapter.normalize_dispatch_error(error: error)
     def count_tokens(model:, messages:, **) = ::FakeProvider.adapter.count_tokens(model: model, messages: messages, **)
@@ -57,8 +59,20 @@ module GaiaConversationSmoke
       params&.response_format&.dig(:type).to_s == 'json_schema'
     end
 
+    # Return only work that reached the current provider call. A heading
+    # alone exercises the same projection without delivering the draft.
+    def terminal_answer(messages:, model:, **)
+      response = ::FakeProvider.adapter.chat(messages, model: model, **)
+      turn = ::GaiaPartnerSmoke.current_turn(message: messages.last)
+      text = ::GaiaConversationSmoke.prepared_work(turn: turn)
+      return response if text.empty? || @work_visibility == :omitted
+
+      text = text.lines.first.chomp if @work_visibility == :partial
+      response.with(text: "#{response.text}\n#{text}")
+    end
+
     def answer(messages:, model:, **options)
-      return ::FakeProvider.adapter.chat(messages, model: model, **options) unless structured?(**options)
+      return terminal_answer(messages: messages, model: model, **options) unless structured?(**options)
 
       raise 'Unexpected structured request' unless messages.map(&:role) == %i[system user]
       raise 'Goal work enabled tool use' if options[:tools]&.any? && options.dig(:tool_prefs, :choice).to_s != 'none'
@@ -165,21 +179,39 @@ module GaiaConversationSmoke
       turn.fetch(:guidance).partition(WORK_HEADER).last
     end
 
-    def verified_artifact(goal:, turn:, system:, **delivery)
+    def visible_answer(body:, **)
+      raise 'Incomplete answer' unless body[:status] == 'completed'
+
+      messages = body.fetch(:output).select { |item| item[:role] == 'assistant' }
+      messages.flat_map { |message| Array(message[:content]) }.filter_map { |part| part[:text] if part[:type] == 'output_text' }.join
+    end
+
+    def verified_artifact(goal:, turn:, system:, visibility: :complete, **delivery)
       text = goal.fetch(:artifact).fetch_values(:title, :body).join("\n")
       guidance = turn.fetch(:guidance)
       raise 'Missing or duplicated proposed answer' unless guidance.scan(WORK_HEADER).one? && prepared_work(turn: turn).start_with?(text)
       raise 'Missing or duplicated verified work' unless guidance.scan(text).one?
       raise 'Goal work entered system instructions' if text.lines(chomp: true).reject(&:empty?).any? { |line| system.include?(line) }
 
-      response_id = delivery.fetch(:response_id)
-      rows = delivery.fetch(:receipts).select { |row| row[:response_id] == response_id }
+      body = delivery.fetch(:body)
+      greeting = ::FakeProvider::Fixtures.text_response(body.fetch(:model)).text
+      work = { omitted: nil, partial: goal.dig(:artifact, :title), complete: text }.fetch(visibility)
+      raise 'Unexpected visible draft' unless visible_answer(body: body) == [greeting, work].compact.join("\n")
+
+      rows = delivery.fetch(:receipts).select { |row| row[:response_id] == body.fetch(:id) }
+      applied = rows.flat_map do |receipt|
+        receipt.fetch(:selected).fetch(:adjustments).select do |item|
+          item[:kind] == 'artifact' && receipt.fetch(:adjustment_ids).include?(item[:adjustment_id])
+        end
+      end
+      if visibility != :complete
+        raise 'Unseen work received delivery credit' unless applied.empty?
+
+        return
+      end
+
       raise 'Missing or duplicate artifact delivery' unless rows.one? && rows.first[:delivery_status] == 'sent'
 
-      receipt = rows.first
-      applied = receipt.fetch(:selected).fetch(:adjustments).select do |item|
-        item[:kind] == 'artifact' && receipt.fetch(:adjustment_ids).include?(item[:adjustment_id])
-      end
       fields = %i[goal_id lifetime requested replayable]
       raise 'Wrong artifact attribution' unless applied.one? && applied.first.values_at(*fields) == [goal.fetch(:id), 'turn', true, false]
 
@@ -245,7 +277,7 @@ module GaiaConversationSmoke
     def ask(text:, id:, token: @human, **)
       before = @model.calls.size
       response = request(text: text, id: id, thread: id, token: token)
-      @response_id = Legion::JSON.load(response.body).fetch(:id)
+      @body = Legion::JSON.load(response.body)
       calls = @model.calls.drop(before)
       raise 'Expected one interpretation per human turn' unless calls.map(&:first) == ['interpret'] && calls.first.last[:human] == text
       raise 'Expected a single answer' unless ::FakeProvider.calls.one?
@@ -337,9 +369,9 @@ module GaiaConversationSmoke
       goal = profile.fetch(:pursuits).first
       concept = profile.fetch(:concepts).first
       ask(text: QUESTION, id: 'related')
-      unrequested_artifact(goal: goal, turn: @turn, system: @system, response_id: @response_id, receipts: receipts)
+      unrequested_artifact(goal: goal, turn: @turn, system: @system, response_id: @body.fetch(:id), receipts: receipts)
       answer = ask(text: SHOW_WORK, id: 'review')
-      verified_artifact(goal: goal, turn: @turn, system: @system, response_id: @response_id, receipts: receipts)
+      verified_artifact(goal: goal, turn: @turn, system: @system, body: @body, receipts: receipts)
       raise 'Provider did not receive exactly one revision' unless answer.scan(::GaiaConversationSmoke::Model::SECOND).one?
       raise 'Private identifiers leaked' if answer.include?(goal[:id]) || answer.include?(concept[:id])
       raise 'Wrong person received the artifact' if ask(text: SHOW_WORK, id: 'review', token: @other).include?('regla de cobre')

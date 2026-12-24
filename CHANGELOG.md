@@ -1,5 +1,14 @@
 # Legion Changelog
 
+## [1.9.72] - 2026-12-24
+
+### Fixed
+- Complete role and exclusion filtering before publishing discovered extensions. Prevent mode previews or stale lookups during a settings reload from replacing the selected packages.
+- Support cold mode commands and preview explicit extension lists without replacing live state.
+- Reconnect a missing Synapse wrapper on an existing GAIA review route without moving an unchanged activation cutoff. Check the task route and tenant before enrollment.
+- Preserve the startup decision to skip Data across reloads. Report Data as ready only after setup succeeds and allow a disconnected store to recover on a later reload.
+- Check whether the entire requested draft reached the client in the GAIA smoke tests. Verify that omission, a title alone and a later request after withdrawal yield no delivery credit.
+
 ## [1.9.71] - 2026-12-24
 
 ### Fixed

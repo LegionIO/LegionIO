@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/logging'
+require 'legion/readiness'
 require 'legion/service/settings'
 require 'legion/dispatch'
 require 'legion/extensions/core'
@@ -177,7 +178,8 @@ module Legion
       end
 
       def require_identity_extensions
-        find_extensions.select { |entry| entry[:category] == :identity }.each do |entry|
+        # A preview can run while Settings is replacing the previous profile.
+        find_extensions(refresh: true).select { |entry| entry[:category] == :identity }.each do |entry|
           gem_name = entry[:gem_name]
           ext_settings = extension_settings_for_entry(entry)
 
@@ -1087,17 +1089,16 @@ module Legion
         end
       end
 
-      def apply_role_filter
-        role = Legion::Settings[:role]
+      def apply_role_filter(entries: @extensions, role: Legion::Settings[:role], **)
         return if role.nil? || role[:profile].nil?
 
         profile = role[:profile].to_sym
-        allowed = allowed_gem_names_for_profile(profile, role)
+        allowed = allowed_gem_names_for_profile(profile, role, entries: entries)
         return if allowed.nil?
 
-        before = @extensions.count
-        @extensions.select! { |entry| allowed.include?(entry[:gem_name]) }
-        Legion::Logging.info "Role profile :#{profile} filtered #{before} -> #{@extensions.count} extensions"
+        before = entries.count
+        entries.select! { |entry| allowed.include?(entry[:gem_name]) }
+        log.info "Role profile :#{profile} filtered #{before} -> #{entries.count} extensions"
       end
 
       def core_extension_names
@@ -1143,12 +1144,12 @@ module Legion
            reflection salience temporal tick volition].freeze
       end
 
-      def agentic_extension_names
+      def agentic_extension_names(entries: @extensions, **)
         known_gem_names = (
           core_extension_names + service_extension_names + other_extension_names +
             ai_extension_names + legacy_ai_extension_names
         ).map { |n| "lex-#{n}" }
-        Array(@extensions).reject { |entry| known_gem_names.include?(entry[:gem_name]) }.map { |entry| entry[:gem_name] }
+        Array(entries).reject { |entry| known_gem_names.include?(entry[:gem_name]) }.map { |entry| entry[:gem_name] }
       end
 
       def categorize_and_order(gem_names)
@@ -1217,19 +1218,27 @@ module Legion
         end
       end
 
-      def find_extensions
-        return @extensions if @extensions
+      def find_extensions(refresh: false, preview_role: nil, **)
+        # The loader has defaults before it reads the installation's role and exclusions.
+        loader = Legion::Settings.get
+        return [] if Legion::Readiness.status[:settings] == false
+        return @extensions if @extensions && !refresh && !preview_role
 
         lex_names = gem_names_for_discovery.filter_map { |spec| spec[:name] if spec[:name].start_with?('lex-') }
         entries = categorize_and_order(lex_names)
 
         # Filtering changes which gems may run, never which namespaces they own.
         by_name = entries.to_h { |entry| [entry[:gem_name], entry] }
-        @packaged_extension_paths = lex_names.to_set do |name|
+        paths = lex_names.to_set do |name|
           by_name.fetch(name) { build_extension_entry(name, :default, {}, nesting: false) }[:const_path]
         end.freeze
-        @extensions = entries
-        apply_role_filter
+        apply_role_filter(entries: entries, role: preview_role || Legion::Settings[:role])
+        return [] unless loader.equal?(Legion::Settings.get)
+        return entries if preview_role
+
+        # Finish filtering before publication. Only boot can replace a completed selection.
+        @packaged_extension_paths = paths if refresh || !@extensions
+        @extensions = entries if refresh || !@extensions
         @extensions
       end
 
@@ -1477,10 +1486,10 @@ module Legion
         names.map { |n| n.start_with?('lex-') ? n : "lex-#{n}" }
       end
 
-      def allowed_gem_names_for_profile(profile, role)
+      def allowed_gem_names_for_profile(profile, role, entries: @extensions, **)
         case profile
         when :core      then lex_prefix(core_extension_names)
-        when :cognitive then lex_prefix(core_extension_names + agentic_extension_names)
+        when :cognitive then lex_prefix(core_extension_names + agentic_extension_names(entries: entries))
         when :service   then lex_prefix(core_extension_names + service_extension_names + other_extension_names)
         when :dev       then lex_prefix(core_extension_names + ai_extension_names + dev_agentic_names)
         when :custom    then lex_prefix(Array(role[:extensions]).map(&:to_s))

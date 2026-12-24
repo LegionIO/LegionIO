@@ -40,6 +40,13 @@ RSpec.describe Legion::CLI::MindGrowth do
 
     before { allow(client).to receive(:growth_status).and_return(result) }
 
+    it 'holds a status read while the host replaces the proposal settings' do
+      allow(Legion::Readiness).to receive(:status).and_return({ settings: false })
+      report = Legion::JSON.load(capture_stdout { described_class.start(%w[status --json]) })
+      expect(report).to include(success: false, error: 'settings_reloading')
+      expect(client).not_to have_received(:growth_status)
+    end
+
     it 'renders the status header' do
       output = capture_stdout { described_class.start(%w[status --no-color]) }
       expect(output).to include('Mind-Growth Status')

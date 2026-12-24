@@ -2,6 +2,8 @@
 
 require 'spec_helper'
 require 'net/http'
+require 'open3'
+require 'rbconfig'
 require 'tmpdir'
 require 'legion/cli/mode_command'
 
@@ -19,6 +21,38 @@ RSpec.describe Legion::CLI::Mode do
 
   after { FileUtils.rm_rf(tmpdir) }
 
+  it 'reads the role and counts a custom selection in fresh CLI processes without starting the host' do
+    env = { 'HOME' => tmpdir, 'TMPDIR' => tmpdir, 'LEGION_SETTINGS_DIRS' => tmpdir, 'LEGION_DNS_BOOTSTRAP' => 'false', 'LEGION_MODE' => 'lite' }
+    File.write(File.join(tmpdir, 'fixture.json'), Legion::JSON.dump({ role: { profile: 'core' }, extensions: { blocked: ['lex-transformer'] } }))
+    executable = File.expand_path('../../../exe/legionio', __dir__)
+    out, err, status = Open3.capture3(env, RbConfig.ruby, executable, 'mode', 'show', '--json', chdir: tmpdir)
+    expect(status).to be_success, err
+    expect(Legion::JSON.load(out)[:extension_profile]).to eq('core')
+
+    args = %w[mode set custom --dry-run --no-color --extensions node,transformer]
+    out, err, status = Open3.capture3(env, RbConfig.ruby, executable, *args, chdir: tmpdir)
+    expect(status).to be_success, err
+    expect(out).to include('Extensions that would load: 1')
+    expect(File.exist?(File.join(tmpdir, '.legionio/settings/role.json'))).to be(false)
+  end
+
+  it 'keeps the string-keyed role and its selected extensions together' do
+    mode = described_class.new
+    config = { 'role' => { 'profile' => 'custom', 'extensions' => ['conditioner'] } }
+    expect(mode).to receive(:count_extensions_for_profile).with(:custom, extensions: ['conditioner']).and_return(1)
+    expect { mode.show_dry_run(mode.formatter, {}, config) }.to output(/Extensions that would load: 1/).to_stdout
+  end
+
+  it 'logs discovery I/O errors once and propagates programming errors' do
+    mode = described_class.new
+    failure = IOError.new('enumeration failed')
+    allow(Legion::Extensions).to receive(:find_extensions).and_raise(failure)
+    expect(mode).to receive(:handle_exception).once.with(failure, level: :warn, operation: :preview_extension_profile, profile: :core)
+    expect(mode.count_extensions_for_profile(:core)).to eq('?')
+    allow(Legion::Extensions).to receive(:find_extensions).and_raise(NoMethodError)
+    expect { mode.count_extensions_for_profile(:core) }.to raise_error(NoMethodError)
+  end
+
   describe 'VALID_PROFILES' do
     it 'includes the five documented profiles' do
       expect(described_class::VALID_PROFILES).to contain_exactly(:core, :cognitive, :service, :dev, :custom)
@@ -26,6 +60,13 @@ RSpec.describe Legion::CLI::Mode do
   end
 
   describe '#show' do
+    it 'does not report the default role or count during a settings reload' do
+      allow(Legion::Readiness).to receive(:status).and_return({ settings: false })
+      mode = described_class.new
+      expect { mode.show }.to raise_error(Legion::CLI::Error, /reloading/)
+      expect(mode.count_extensions_for_profile(:core)).to eq('?')
+    end
+
     it 'displays current process role and profile' do
       mode = described_class.new([], { json: true })
       expect { mode.show }.to output(/process_role/).to_stdout
@@ -82,6 +123,20 @@ RSpec.describe Legion::CLI::Mode do
       mode = described_class.new([], { json: false, no_color: true, dry_run: true })
       mode.set('dev')
       expect(File.exist?(role_file)).to be false
+    end
+
+    it 'counts requested custom extensions without publishing a preview as the active role' do
+      mode = described_class.new([], { dry_run: true, no_color: true, extensions: 'conditioner,transformer' })
+      allow(Legion::CLI::Connection).to receive(:ensure_settings)
+      allow(Legion::Extensions).to receive(:gem_names_for_discovery).and_return([{ name: 'lex-conditioner' }, { name: 'lex-transformer' }])
+      original = Legion::Extensions.instance_variable_get(:@extensions)
+      Legion::Extensions.instance_variable_set(:@extensions, nil)
+      Legion::Settings.with_overlay(extensions: { blocked: ['lex-transformer'] }, role: { profile: :custom, extensions: [] }) do
+        expect { mode.set('custom') }.to output(/Extensions that would load: 1/).to_stdout
+      end
+      expect(Legion::Extensions.instance_variable_get(:@extensions)).to be_nil
+    ensure
+      Legion::Extensions.instance_variable_set(:@extensions, original)
     end
 
     it 'preserves existing config keys on update' do

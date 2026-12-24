@@ -175,6 +175,16 @@ RSpec.describe Legion::Service do
     it 'starts an enabled local store if shared setup failed before local migrations' do
       service.setup_data
       expect(Legion::Data::Local).to have_received(:setup).once
+      expect(Legion::Readiness).to have_received(:mark_not_ready).with(:data)
+      expect(Legion::Readiness).not_to have_received(:mark_ready).with(:data)
+    end
+
+    it 'marks shared storage ready when setup succeeds on a later attempt' do
+      service.setup_data
+      allow(Legion::Data).to receive(:setup).and_return(true)
+      service.setup_data
+      expect(Legion::Readiness).to have_received(:mark_ready).with(:data).once
+      expect(Legion::Data::Local).to have_received(:setup).once
     end
 
     it 'does not convert a programming error into a local storage fallback' do

@@ -81,12 +81,14 @@ module GaiaRehearsal
 
     private
 
-    def turn(key:, **)
+    def turn(key:, trial: key, visibility: :complete, **)
       entry = @model.turns.fetch(key)
       text = entry.fetch(:human)
       before = @model.calls.size
-      response = request(text: text, id: "input-#{key}", thread: "thread-#{key}")
-      @response_id = Legion::JSON.load(response.body).fetch(:id)
+      @model.work_visibility = visibility
+      response = request(text: text, id: "input-#{trial}", thread: "thread-#{trial}")
+      @body = Legion::JSON.load(response.body)
+      @response_id = @body.fetch(:id)
       calls = @model.calls.drop(before)
       expected = entry[:checks] ? 2 : 1
       matched = calls.all? { |stage, data| stage == 'interpret' && data[:human] == text }
@@ -150,16 +152,22 @@ module GaiaRehearsal
 
       # The original question asks for advice. A separate synthetic request
       # explicitly asks to see this person's complete prepared work.
-      requested = turn(key: :checklist)
-      raise 'The explicit request changed the standing prefix' unless @system.b == standing
+      baseline = nil
+      checklist = %i[omitted partial complete].map do |visibility|
+        requested = turn(key: :checklist, trial: "checklist-#{visibility}", visibility: visibility)
+        baseline ||= requested
+        raise 'The provider received different requests' unless @system.b == standing && requested == baseline
 
-      checklist = ::GaiaConversationSmoke.verified_artifact(goal: goal, turn: requested, system: @system,
-                                                            response_id: @response_id, receipts: receipts)
+        ::GaiaConversationSmoke.verified_artifact(goal: goal, turn: requested, system: @system, body: @body,
+                                                  receipts: receipts, visibility: visibility)
+      end.last
+      raise 'A delivery became a rating' unless profile.dig(:pursuits, 0, :status) == 'ready'
+
       title, *lines = checklist.lines.map(&:strip)
       excerpt = lines.find { |line| line.include?('oboe') }&.sub(/\s+_+\z/, '')
       raise 'Missing checklist question' unless excerpt
 
-      $stdout.write("PASS Explicit request — proposed checklist supplied once · #{title} · #{excerpt}\n")
+      $stdout.write("PASS Same request — no credit for omission or title alone, one delivery for the complete checklist · #{title} · #{excerpt}\n")
       dinner = turn(key: :dinner)
       raise 'The standing prefix changed between unrelated questions' unless @system.b == standing
       raise 'Dinner inherited the checklist' if checklist.lines(chomp: true).reject(&:empty?).any? { |line| @system.include?(line) }
@@ -194,10 +202,13 @@ module GaiaRehearsal
       expected = key == :withdraw ? 'Paused. Confirm deletion in owner controls. A chat reply cannot erase this record.' : ''
       raise 'Unexpected withdrawal context' unless ::GaiaConversationSmoke.prior_context(turn: current) == expected
 
-      if [@system, current.fetch(:guidance)].any? { |part| part.include?(@model.work.fetch(:title)) || part.match?(/oboe|cañas/i) }
+      output = ::GaiaConversationSmoke.visible_answer(body: @body)
+      if [@system, current.fetch(:guidance), output].any? { |part| part.include?(@model.work.fetch(:title)) || part.match?(/oboe|cañas/i) }
         raise 'Withdrawn fact or checklist reached the provider'
       end
 
+      ::GaiaConversationSmoke.unrequested_artifact(goal: { artifact: @model.work }, turn: current, system: @system,
+                                                   response_id: @response_id, receipts: receipts)
       assert_held
     end
 
@@ -213,7 +224,10 @@ module GaiaRehearsal
       check_withdrawal(key: :return)
       raise 'Paused history reached interpretation after restart' unless @prior.empty?
 
-      $stdout.write("PASS Withdrawal survived restart — both records paused for owner confirmation, no checklist on the next rehearsal.\n")
+      check_withdrawal(key: :checklist)
+      raise 'Explicit request revived held evidence' unless @prior.empty?
+
+      $stdout.write("PASS Withdrawal survived restart — both records paused and the checklist withheld even on explicit request.\n")
     end
   end
 end

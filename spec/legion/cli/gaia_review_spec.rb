@@ -200,6 +200,24 @@ RSpec.describe Legion::CLI::Workflow, 'gaia-review' do
     expect(Legion::Data::Model::Relationship.count).to eq(1)
   end
 
+  it 'enrolls a missing Synapse route once when the active relationship already has the current cutoff' do
+    prior = Legion::Data::Model::Task.insert(function_id: @source, status: 'task.completed')
+    ready = Legion::JSON.dump({ all: [{ fact: 'results.status', operator: 'equal', value: 'ready' }] })
+    relationship = Legion::Data::Model::Relationship.create(
+      name: 'gaia.workflow.review', relationship_type: 'synapse_review', trigger_id: @source,
+      action_id: @target, allow_new_chains: true, active: true, conditions: ready, options: Legion::JSON.dump({ after_task_id: prior })
+    )
+    expected = { relationship_id: relationship.id, after_task_id: prior }
+    expect(command('--enable', '--dry-run')).to include(**expected, status: 'unenrolled', action: 'enroll', changed: false)
+    expect(Legion::Data::Model::Synapse::Synapse).to be_empty
+
+    installed = command('--enable')
+    expect(installed).to include(**expected, status: 'enabled', action: 'enroll', changed: true)
+    expect(command('--enable')).to include(**expected, synapse_id: installed[:synapse_id], action: 'unchanged', changed: false)
+    expect(Legion::Data::Model::Relationship.naked.all).to eq([relationship.values])
+    expect(Legion::Data::Model::Synapse::Synapse.select_map(:relationship_id)).to eq([relationship.id])
+  end
+
   it 'rejects conflicting operations, changed permissions and unrelated relationships without enabling work' do
     expect(command('--enable', '--status', exit_code: 1)).to include(error: true)
     Legion::Data::Model::Function.where(id: @source).update(remote_invocable: true)
@@ -212,6 +230,43 @@ RSpec.describe Legion::CLI::Workflow, 'gaia-review' do
     expect(command('--enable', exit_code: 1)).to include(error: true, message: /different or duplicate/)
     expect(Legion::Data::Model::Relationship.naked.all).to contain_exactly(hash_including(name: 'operator', active: false))
     expect(Legion::Data::Model::Synapse::Synapse).to be_empty
+  end
+
+  it 'accepts both Synapse bindings and the Tasker queue fallback but rejects a stale prefix without rewriting it' do
+    ids = command('--enable').slice(:relationship_id, :synapse_id)
+    runner = Legion::Data::Model::Function[@target].runner
+    runner.update(queue: 'gaia_report', routing_key: nil)
+    expect(command('--enable')).to include(**ids, changed: false)
+
+    runner.update(routing_key: 'lex.synapse.runners.gaia_report')
+    expect(command('--status', exit_code: 1)).to include(error: true, message: /Unexpected Synapse review route/)
+    runner.extension.update(exchange: 'lex.synapse')
+    expect(command('--enable')).to include(**ids, changed: false)
+
+    runner.update(routing_key: 'lex.synapse.runners.report')
+    before = @db.fetch('PRAGMA data_version').single_value
+    expect(command('--enable', '--dry-run', exit_code: 1)).to include(error: true, message: /Unexpected Synapse review route/)
+    expect(command('--enable', exit_code: 1)).to include(error: true, message: /Unexpected Synapse review route/)
+    expect(@db.fetch('PRAGMA data_version').single_value).to eq(before)
+  end
+
+  it 'accepts shared and matching registrations and preserves a relationship when a tenant differs' do
+    target = Legion::Data::Model::Function[@target]
+    target.update(tenant_id: 'first')
+    expect(command('--enable', exit_code: 1)).to include(error: true, message: /Different tenant/)
+    expect(Legion::Data::Model::Relationship).to be_empty
+
+    File.write(File.join(@config, 'tenant.json'), Legion::JSON.dump({ data: { tenant_id: 'first' } }))
+    expect(command('--enable')).to include(status: 'enabled', changed: true)
+    target.runner.update(tenant_id: 'second')
+    before = @db.fetch('PRAGMA data_version').single_value
+    expect(command('--disable', exit_code: 1)).to include(error: true, message: /Different tenant/)
+    expect(@db.fetch('PRAGMA data_version').single_value).to eq(before)
+    target.runner.update(tenant_id: nil)
+    Legion::Data::Model::Function[@source].runner.extension.update(tenant_id: 'second')
+    expect(command('--enable', exit_code: 1)).to include(error: true, message: /Different tenant/)
+    expect(Legion::Data::Model::Relationship.select_map(:active)).to eq([true])
+    expect(Legion::Data::Model::Synapse::Synapse.count).to eq(1)
   end
 
   it 'rolls back the new edge when Synapse cannot persist its enrollment' do

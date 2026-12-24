@@ -16,8 +16,8 @@ module GaiaInitiativeSmoke
   FIRST = 'Necesito comparar muestras de esmalte en el taller de cerámica.'
   SECOND = 'Necesito comparar muestras de papel antes de empezar mi próximo grabado.'
   QUESTIONS = {
-    'cerámica' => 'Muéstrame el material completo que preparaste para mi taller de cerámica.',
-    'grabado'  => 'Muéstrame el material completo que preparaste para mi grabado.'
+    'cerámica' => 'Muéstrame el material que preparaste para comparar los esmaltes en mi taller de cerámica.',
+    'grabado'  => 'Muéstrame el material que preparaste para comparar muestras de papel en mi taller de grabado.'
   }.freeze
 
   # This model has no access to a vote, person or instance. Its work depends
@@ -43,21 +43,6 @@ module GaiaInitiativeSmoke
     }.freeze
 
     private
-
-    def answer(messages:, model:, **)
-      response = super
-      return response if structured?(**)
-
-      # Echo only an excerpt the host supplied for this specific question.
-      turn = ::GaiaPartnerSmoke.current_turn(message: messages.last)
-      payload = ::GaiaConversationSmoke.prepared_work(turn: turn)
-      excerpts = EXAMPLES.values.flat_map(&:values).map { |row| row[1] }.select { |line| payload.include?(line) }
-      return response if excerpts.empty?
-
-      raise 'Ambiguous contextual evidence' unless excerpts.one? && payload.scan(excerpts.first).one?
-
-      response.with(text: "#{response.text} #{excerpts.first}")
-    end
 
     def reply(stage:, input:, **)
       raise 'A rating or identity reached the model' if Legion::JSON.dump(input).match?(/"(?:helpful|unhelpful|owner-rating|north|south|fixture-[12])"|human:/)
@@ -167,9 +152,8 @@ module GaiaInitiativeSmoke
 
       response = ask(text: QUESTIONS.fetch(topic), id: "recall-#{topic}")
       body = Legion::JSON.load(response.body)
-      ::GaiaConversationSmoke.verified_artifact(goal: ready, turn: @turn, system: @system, response_id: body.fetch(:id), receipts: receipts)
-      messages = body.fetch(:output).select { |item| item[:role] == 'assistant' }
-      output = messages.flat_map { |message| Array(message[:content]) }.filter_map { |part| part[:text] if part[:type] == 'output_text' }.join
+      ::GaiaConversationSmoke.verified_artifact(goal: ready, turn: @turn, system: @system, body: body, receipts: receipts)
+      output = ::GaiaConversationSmoke.visible_answer(body: body)
       raise 'Verified excerpt missing from the signed response' unless output.scan(line).one? && !@system.include?(line)
 
       alternatives = ::GaiaInitiativeSmoke::Model::EXAMPLES.values.flat_map(&:values).map { |row| row[1] } - [line]

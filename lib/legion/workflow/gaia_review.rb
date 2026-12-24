@@ -19,6 +19,7 @@ module Legion
       TARGET = 'Legion::Extensions::Synapse::Runners::GaiaReport'
       TASKER = 'Legion::Extensions::Tasker::Runners::CheckSubtask'
       READY = { all: [{ fact: 'results.status', operator: 'equal', value: 'ready' }.freeze].freeze }.freeze
+      REVIEW_ROUTES = { 'synapse' => 'synapse.gaia_report', 'lex.synapse' => 'lex.synapse.runners.gaia_report' }.freeze
 
       def initialize(mode:, dry_run: false, **)
         raise ArgumentError, 'Invalid workflow operation' unless %i[status history enable disable].include?(mode)
@@ -30,6 +31,7 @@ module Legion
 
       def call(**)
         client = synapse_client
+        tenant = configured_tenant
         db = Legion::Data::Model::Relationship.db
         raise Conflict, 'The Synapse route and Tasker relationship must share one database' if client && !Legion::Data::Model::Synapse::Synapse.db.equal?(db)
 
@@ -38,14 +40,12 @@ module Legion
         db.transaction(**options) do
           # Serialize installers on the same registered source, even when no
           # relationship exists yet. The relationship name has no unique index.
-          source = function_id(extension: 'agentic_executive', namespace: SOURCE, name: 'advance', remote: false)
-          target = function_id(extension: 'synapse', namespace: TARGET, name: 'review_workflow', remote: true)
-          function_id(extension: 'tasker', namespace: TASKER, name: 'check_subtasks') unless @mode == :disable
+          source = function_id(extension: 'agentic_executive', namespace: SOURCE, name: 'advance', remote: false, tenant: tenant)
+          target = function_id(extension: 'synapse', namespace: TARGET, name: 'review_workflow', remote: true, tenant: tenant)
+          function_id(extension: 'tasker', namespace: TASKER, name: 'check_subtasks', tenant: tenant) unless @mode == :disable
           row = existing_relationship(source: source, target: target)
           result = reconcile(source: source, target: target, row: row, client: client)
-          tenant = nil
           if %i[status history].include?(@mode) && result[:status] == :enabled
-            tenant = configured_tenant
             result[:eligible_workflow_count] = eligible_workflow_count(tenant: tenant, review_action: target)
           end
           @mode == :history ? history(result: result, client: client, tenant: tenant) : result
@@ -67,7 +67,8 @@ module Legion
         raise Conflict, 'Install Tasker 0.4.2 and Synapse 0.4.43 or later before enabling GAIA review', cause: nil
       end
 
-      def function_id(extension:, namespace:, name:, remote: nil)
+      def function_id(extension:, namespace:, name:, tenant:, **options)
+        remote = options[:remote]
         functions = Sequel[:functions]
         runners = Sequel[:runners]
         extensions = Sequel[:extensions]
@@ -76,6 +77,7 @@ module Legion
                 .join(:extensions, id: runners[:extension_id])
                 .where(runners[:namespace] => namespace, functions[:name] => name)
                 .select(functions[:id], functions[:active], functions[:remote_invocable], runners[:active].as(:runner_active),
+                        functions[:tenant_id], runners[:tenant_id].as(:runner_tenant_id), extensions[:tenant_id].as(:extension_tenant_id),
                         runners[:queue], runners[:routing_key], extensions[:exchange], extensions[:name].as(:extension),
                         extensions[:active].as(:extension_active), extensions[:namespace].as(:extension_namespace))
         matches = locked(query).naked.limit(2).all
@@ -86,17 +88,30 @@ module Legion
         unless function[:extension] == extension && function[:extension_namespace] == namespace.partition('::Runners::').first
           raise Conflict, "Unexpected extension for #{label}"
         end
+
+        scopes = function.values_at(:tenant_id, :runner_tenant_id, :extension_tenant_id).compact
+        raise Conflict, "Different tenant for #{label}" unless scopes.all? { |scope| scope == tenant }
+
         return function[:id] if @mode == :disable
 
         raise Conflict, "Inactive registration for #{label}" unless function.values_at(:active, :runner_active, :extension_active).all?
         if !remote.nil? && function[:remote_invocable] != remote
           raise Conflict, "Expected #{label} to be #{remote ? 'remotely callable' : 'local only'}"
         end
-        if remote && (function[:exchange].to_s.strip.empty? || function.values_at(:queue, :routing_key).all? { |part| part.to_s.strip.empty? })
-          raise Conflict, "Missing transport route for #{label}"
-        end
+
+        verify_review_route(function: function, label: label) if remote
 
         function[:id]
+      end
+
+      def verify_review_route(function:, label:, **)
+        exchange = function[:exchange]
+        prefix = function[:routing_key]
+        raise Conflict, "Missing transport route for #{label}" if exchange.to_s.strip.empty? || (prefix.to_s.strip.empty? && function[:queue].to_s.strip.empty?)
+
+        # Tasker falls back to exchange.queue only when the registered prefix is blank.
+        prefix = "#{exchange}.#{function[:queue]}" if prefix.to_s.strip.empty?
+        raise Conflict, "Unexpected Synapse review route for #{label}" unless REVIEW_ROUTES[exchange] == prefix
       end
 
       def locked(query)
@@ -145,7 +160,11 @@ module Legion
         latest = Legion::Data::Model::Task.where(function_id: source).max(:id)
         options = Legion::JSON.dump({ after_task_id: [latest, previous, 0].compact.max })
         attrs = { active: true, status: 'active', options: options }
-        return row.update(attrs) if row
+        if row
+          # Sequel returns nil when the activation boundary is already current.
+          row.update(attrs)
+          return row
+        end
 
         Legion::Data::Model::Relationship.create(
           **relationship_attributes(source: source, target: target), conditions: Legion::JSON.dump(READY), **attrs

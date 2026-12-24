@@ -36,6 +36,20 @@ RSpec.describe Legion::Extensions do
       expect(result).not_to be_empty
     end
 
+    it 'keeps temporary defaults out of discovery while settings are being replaced' do
+      allow(Legion::Readiness).to receive(:status).and_return({ settings: false })
+      expect(described_class).not_to receive(:gem_names_for_discovery)
+      expect(described_class.find_extensions).to be_empty
+      expect(described_class.instance_variable_get(:@extensions)).to be_nil
+    end
+
+    it 'discards a discovery that crossed a settings replacement before publishing it' do
+      allow(Legion::Settings).to receive(:get).and_return(Object.new, Object.new)
+      expect(described_class.find_extensions).to be_empty
+      expect(described_class.instance_variable_get(:@extensions)).to be_nil
+      expect(described_class.find_extensions).not_to be_empty
+    end
+
     it 'each entry has required keys' do
       result = described_class.find_extensions
       entry = result.first
@@ -133,6 +147,49 @@ RSpec.describe Legion::Extensions do
         described_class.send(:autobuild_submodules, parent, false)
         entries.map { |entry| entry[:gem_name] }
       end
+    end
+
+    it 'publishes only filtered entries and keeps a late reader from replacing the next role' do
+      role.merge!(profile: :custom, extensions: ['example'])
+      paused = Queue.new
+      resume = Queue.new
+      reader = Thread.current
+      allow(described_class).to receive(:apply_role_filter).and_wrap_original do |method, **options|
+        unless Thread.current == reader
+          paused << true
+          resume.pop(timeout: 5)
+        end
+        method.call(**options)
+      end
+      settings = { extensions: config, role: role.dup }
+      worker = Thread.new { Legion::Settings.with_overlay(settings) { described_class.find_extensions } }
+      expect(paused.pop(timeout: 2)).to be(true)
+      expect(scan_parent).to eq(['lex-example'])
+      role[:extensions] = %w[example example-provider]
+      Legion::Settings.with_overlay(extensions: config, role: role) { described_class.require_identity_extensions }
+      resume << true
+      expect(worker.join(2)).not_to be_nil
+      expect(worker.value).to equal(described_class.find_extensions)
+      expect(scan_parent).to contain_exactly('lex-example', 'lex-example-provider')
+    ensure
+      resume << true
+      worker&.join(3)
+    end
+
+    it 'refreshes a preview after settings load without losing ownership of filtered packages' do
+      child = stub_const("#{parent.name}::Ledger", Module.new { extend Legion::Extensions::Core })
+      allow(child).to receive(:autobuild)
+      expect(scan_parent).to match_array(gems)
+      role.merge!(profile: :custom, extensions: %w[example example-ledger])
+      config[:blocked] = ['lex-example-ledger']
+      Legion::Settings.with_overlay(extensions: config, role: role) { described_class.require_identity_extensions }
+      expect(scan_parent).to eq(['lex-example'])
+
+      config[:blocked] = ['lex-example-provider']
+      role.replace(profile: :cognitive)
+      Legion::Settings.with_overlay(extensions: config, role: role) { described_class.require_identity_extensions }
+      expect(scan_parent).to contain_exactly('lex-example', 'lex-example-ledger', 'lex-example-azure')
+      expect(child).not_to have_received(:autobuild)
     end
 
     it 'leaves version-only namespaces for their own phase, even when the gem contains runner files' do
@@ -388,6 +445,7 @@ RSpec.describe Legion::Extensions do
 
     before do
       described_class.instance_variable_set(:@extensions, sample_entries.dup)
+      allow(Legion::Settings).to receive(:[]).and_call_original
     end
 
     def ext_gem_names

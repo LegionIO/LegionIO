@@ -54,6 +54,7 @@ module Legion
       api = role_opts[:api] if api.nil?
       llm = role_opts[:llm] if llm.nil?
       gaia = role_opts[:gaia] if gaia.nil?
+      @data_requested = data
       @gaia_requested = gaia
       @llm_requested = llm
 
@@ -89,14 +90,14 @@ module Legion
 
       setup_cache if cache
 
-      if data
+      if @data_requested
         setup_data
-        Legion::Readiness.mark_ready(:data)
         setup_rbac
       else
+        Legion::Readiness.mark_skipped(:data)
         Legion::Readiness.mark_skipped(:rbac)
       end
-      setup_cluster if data
+      setup_cluster if @data_requested
 
       require 'legion/api/default_settings'
       @api_enabled = api && Legion::Settings[:api][:enabled]
@@ -217,10 +218,12 @@ module Legion
       require 'legion/data'
       Legion::Settings.merge_settings(:data, Legion::Data::Settings.default)
       Legion::Data.setup
+      Legion::Readiness.mark_ready(:data)
       log.info 'Legion::Data connected'
     rescue ArgumentError, IndexError, NameError, TypeError, FrozenError, RangeError, ZeroDivisionError
       raise
     rescue StandardError => e
+      Legion::Readiness.mark_not_ready(:data)
       Legion::Exception::PrivateError.isolate(error: e, message: 'Shared data unavailable') do |failure|
         handle_exception(failure, level: :warn, operation: 'service.setup_data', error_class: failure.error_class)
       end
@@ -1043,7 +1046,7 @@ module Legion
 
       Legion::Readiness.mark_not_ready(:extensions)
 
-      shutdown_component(name: 'Data') { Legion::Data.shutdown }
+      shutdown_component(name: 'Data') { Legion::Data.shutdown } if @data_requested
       Legion::Readiness.mark_not_ready(:data)
 
       shutdown_component(name: 'Cache') { Legion::Cache.shutdown }
@@ -1078,11 +1081,11 @@ module Legion
 
       setup_cache
 
-      setup_data
-      Legion::Readiness.mark_ready(:data)
+      # A disconnected store can recover. A transport-only role never requested one.
+      @data_requested ? setup_data : Legion::Readiness.mark_skipped(:data)
 
       # RBAC may not have been installed on this node.
-      if defined?(Legion::Rbac)
+      if @data_requested && defined?(Legion::Rbac)
         setup_rbac
       else
         Legion::Readiness.mark_skipped(:rbac)
@@ -1129,6 +1132,7 @@ module Legion
     end
 
     def reload_settings(**)
+      Legion::Readiness.mark_not_ready(:settings)
       Legion::Settings.load(force: true, config_dirs: Legion::Settings::Loader.default_directories.select { |d| Dir.exist?(d) })
       @shutdown_complete = false
       Legion::Settings[:client][:shutting_down] = false

@@ -23,9 +23,9 @@ RSpec.describe Legion::Service, 'runner registration' do
     allow(Legion::Extensions).to receive(:flush_pending_registrations!)
   end
 
-  def boot(transport: true, extensions: true)
+  def boot(transport: true, extensions: true, role: :router, **)
     catch(:registered) do
-      service.send(:initialize, role: :router, cache: false, crypt: false, transport: transport, extensions: extensions)
+      service.send(:initialize, role: role, cache: false, crypt: false, transport: transport, extensions: extensions, **)
     end
   end
 
@@ -63,10 +63,20 @@ RSpec.describe Legion::Service, 'runner registration' do
     expect(Legion::Extensions).not_to have_received(:flush_pending_registrations!)
   end
 
+  it 'withholds readiness until the replacement settings have loaded' do
+    allow(Legion::Identity::Resolver).to receive(:sync_mesh_client!)
+    expect(Legion::Readiness).to receive(:mark_not_ready).with(:settings).ordered
+    expect(Legion::Settings).to receive(:load).with(force: true, config_dirs: an_instance_of(Array)).ordered
+    expect(Legion::Readiness).to receive(:mark_ready).with(:settings).ordered
+    service.send(:reload_settings)
+  end
+
   context 'on reload' do
     before do
       %i[prepare_memory_checkpoint shutdown_network_watchdog shutdown_api shutdown_apm shutdown_component teardown_logging_transport
-         reload_settings fetch_phase5_bootstrap_creds setup_cache setup_data setup_rbac setup_supervision].each { |name| allow(service).to receive(name) }
+         reload_settings fetch_phase5_bootstrap_creds setup_cache setup_data setup_rbac setup_cluster setup_supervision].each do |name|
+        allow(service).to receive(name)
+      end
       allow(service).to receive_messages(drain_gaia: true, drain_extensions: true)
       allow(Legion::Readiness).to receive(:wait_until_not_ready)
       allow(Legion::TaskOutcomeObserver).to receive(:shutdown)
@@ -76,6 +86,34 @@ RSpec.describe Legion::Service, 'runner registration' do
       stub_const('Legion::Crypt', Module.new { def self.start; end })
       stub_const('Legion::Identity::Process', Module.new { def self.refresh_credentials; end })
       allow(Legion::Transport::Connection).to receive(:session_open?).and_return(true)
+    end
+
+    [{ role: :router }, { role: :worker, data: false, llm: false }].each do |options|
+      it "keeps Data disabled on the #{options[:role]} across repeated reloads while registration continues" do
+        stub_const('Legion::Rbac', Module.new)
+        boot(**options)
+        2.times { catch(:registered) { service.reload } }
+
+        expect(service).not_to have_received(:shutdown_component).with(name: 'Data')
+        expect(service).not_to have_received(:setup_data)
+        expect(service).not_to have_received(:setup_rbac)
+        expect(Legion::Readiness).not_to have_received(:mark_ready).with(:data)
+        expect(Legion::Readiness).to have_received(:mark_skipped).with(:data).exactly(3).times
+        expect(Legion::Extensions).to have_received(:flush_pending_registrations!).with(transport: true).exactly(3).times
+      end
+    end
+
+    [{ role: :worker, llm: false }, { role: :router, data: true }].each do |options|
+      it "retries requested Data on the #{options[:role]} even when the previous connection was unavailable" do
+        stub_const('Legion::Rbac', Module.new)
+        boot(**options)
+        2.times { catch(:registered) { service.reload } }
+
+        expect(service).to have_received(:shutdown_component).with(name: 'Data').twice
+        expect(service).to have_received(:setup_data).exactly(3).times
+        expect(service).to have_received(:setup_rbac).exactly(3).times
+        expect(Legion::Extensions).to have_received(:flush_pending_registrations!).with(transport: true).exactly(3).times
+      end
     end
 
     it 'flushes once after refreshed credentials and extension loading' do
