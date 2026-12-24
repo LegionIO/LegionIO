@@ -138,9 +138,11 @@ module Legion
         # The Mesh queue is named by the active host. A preference response
         # must use that same name, including after an identity upgrade.
         def sync_mesh_client!(**)
-          name = Legion::Settings[:client][:name]
+          # A request overlay must never become the process configuration.
+          loader = Legion::Settings.get
+          name = loader[:client][:name]
           name = nil unless name.is_a?(String) && !name.strip.empty?
-          extensions = Legion::Settings[:extensions]
+          extensions = loader[:extensions]
           mesh = extensions[:mesh]
           unless mesh.nil? || mesh.is_a?(Hash)
             log.warn 'Cannot attach a peer identity to a malformed Mesh configuration'
@@ -407,7 +409,8 @@ module Legion
 
         def bind_process!(provider:, identity:)
           Legion::Identity::Process.bind!(provider, identity)
-          Legion::Settings.set_prop(:client, Legion::Settings[:client].merge(name: Legion::Identity::Process.queue_prefix))
+          client = Legion::Settings.get[:client]
+          Legion::Settings.set_prop(:client, client.merge(name: Legion::Identity::Process.queue_prefix))
           sync_mesh_client!
         end
 

@@ -679,6 +679,7 @@ RSpec.describe Legion::Service do
         rbac:       { connected: false },
         extensions: { shutdown_timeout: 5 }
       }
+      settings_mod.define_singleton_method(:get) { |*| settings_hash }
       allow(Legion::Settings).to receive(:[]) { |k| settings_hash[k] }
       allow(Legion::Settings).to receive(:[]=) { |k, v| settings_hash[k] = v }
       allow(Legion::Settings).to receive(:dig) { |*k| settings_hash.dig(*k) }

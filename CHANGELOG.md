@@ -1,5 +1,12 @@
 # Legion Changelog
 
+## [1.9.77] - 2026-12-24
+
+### Fixed
+- Print the empty result notice as text in the CLI. Keep the empty JSON list unchanged.
+- Keep request-specific settings local when synchronizing the process and Mesh queue. A host reload or identity change no longer saves temporary client or extension settings as process defaults.
+- Require GAIA 0.13.23 for consistent queue depth and idle work reporting, current-turn task selection and reviewed changes to numeric limits.
+
 ## [1.9.76] - 2026-12-24
 
 ### Added

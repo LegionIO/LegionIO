@@ -10,6 +10,29 @@ RSpec.describe Legion::Identity::Resolver do
   before { described_class.reset_all! }
   after  { described_class.reset_all! }
 
+  it 'keeps request settings local when synchronizing the process and Mesh queue' do
+    stub_const('Legion::Settings', Legion::Settings.clone)
+    loader = Legion::Settings::Loader.new
+    Legion::Settings.loader = loader
+    loader[:client] = { name: 'host', ready: true }
+    loader[:extensions] = { mesh: { enabled: true }, knowledge: { scan_extensions: ['.txt'] } }
+    allow(Legion::Identity::Process).to receive(:bind!)
+    allow(Legion::Identity::Process).to receive(:queue_prefix).and_return('new-host')
+
+    request = { mesh: { enabled: false }, knowledge: { scan_extensions: ['.md'] } }
+    Legion::Settings.with_overlay(client: { name: 'request', ready: false }, extensions: request) do
+      described_class.sync_mesh_client!
+      expect(loader[:extensions][:mesh]).to eq(client_name: 'host', enabled: true)
+      described_class.send(:bind_process!, provider: Object.new, identity: {})
+      expect(Legion::Settings[:client][:name]).to eq('request')
+      expect(Legion::Settings[:extensions][:knowledge][:scan_extensions]).to eq(%w[.txt .md])
+    end
+
+    expect(loader[:client]).to eq(name: 'new-host', ready: true)
+    expect(loader[:extensions][:mesh]).to eq(client_name: 'new-host', enabled: true)
+    expect(loader[:extensions][:knowledge][:scan_extensions]).to eq(['.txt'])
+  end
+
   let(:kerberos_provider) do
     Module.new do
       extend self

@@ -64,7 +64,7 @@ Gem::Specification.new do |spec|
   spec.add_dependency 'legion-transport', '>= 1.4.33'
 
   spec.add_dependency 'legion-apollo', '>= 0.5.15'
-  spec.add_dependency 'legion-gaia', '>= 0.13.22'
+  spec.add_dependency 'legion-gaia', '>= 0.13.23'
   spec.add_dependency 'legion-llm', '>= 0.16.90'
   spec.add_dependency 'legion-tty', '>= 0.5.4'
   spec.add_dependency 'lex-node'

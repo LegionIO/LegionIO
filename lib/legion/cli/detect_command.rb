@@ -117,7 +117,7 @@ module Legion
           display_pack_recommendations(out)
 
           if results.empty?
-            out.detail('No software detected that maps to Legion extensions.')
+            out.header('No software detected that maps to Legion extensions.')
             return
           end
 

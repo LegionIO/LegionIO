@@ -427,7 +427,7 @@ cannot be presented as verified. Other goals can proceed without Knowledge.
 
 The optional Tasker relationship starts a technical review when Executive
 completes a goal with a verified `ready` result. Use Tasker 0.4.9 or later,
-Synapse 0.4.54 or later and Executive 0.2.18 or later on the participating
+Synapse 0.4.54 or later and Executive 0.2.20 or later on the participating
 nodes. Start the host so all three can register against the same catalog.
 Use these commands on a host connected to that catalog.
 
@@ -501,7 +501,7 @@ evidence independently of a person's preferences. Each configured repository
 gets a Scheduler entry. Tasker delivers accepted changes to Eval. Synapse
 links the source task, evaluation and any review to the same tenant.
 
-Start the daemon with GitHub 0.3.13, Scheduler 0.4.4, Tasker 0.4.9,
+Start the daemon with GitHub 0.3.13, Scheduler 0.4.5, Tasker 0.4.9,
 Eval 0.3.26 and Synapse 0.4.54 or compatible later versions on the workers.
 Enable `extensions.github.technical_events.enabled` and
 `extensions.eval.canary.enabled`. Set
@@ -700,7 +700,9 @@ before relying on it. Choose one feedback outcome per event.
 
 Use a `GOAL_ID` from `goals` for a standing goal. For feedback on a
 reviewed result, pick a `PURSUIT_ID` from `pursuits` with status `ready`
-and stage `feedback`. Review it before marking it helpful or unhelpful.
+and stage `feedback`. Confirm that `verified` is true and open the work.
+Only rate a result you can review. If its evidence has expired, the CLI
+withholds the draft and shows whether a retry is available.
 
 ```sh
 bundle exec legion gaia goal "$GOAL_ID" --identity-token-file "$TOKEN_FILE"

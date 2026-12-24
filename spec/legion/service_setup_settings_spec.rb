@@ -74,7 +74,7 @@ RSpec.describe Legion::Service do
 
     it 'skips reload when settings are already loaded' do
       allow(Dir).to receive(:exist?).and_return(true)
-      active = instance_double(Legion::Settings::Loader)
+      active = Legion::Settings::Loader.new
       Legion::Settings.loader = active
       allow(Legion::Settings).to receive(:get).and_call_original
       allow(active).to receive(:load_module_settings)

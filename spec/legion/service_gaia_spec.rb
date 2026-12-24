@@ -29,7 +29,7 @@ RSpec.describe Legion::Service do
     let(:loader) { Legion::Settings::Loader.new }
 
     before do
-      allow(Legion::Settings).to receive(:[]) { |key| loader[key] }
+      allow(Legion::Settings).to receive(:get).and_return(loader)
       allow(Legion::Settings).to receive(:set_prop) { |key, value| loader[key] = value }
     end
 
