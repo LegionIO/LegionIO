@@ -1,5 +1,12 @@
 # Legion Changelog
 
+## [1.9.74] - 2026-12-24
+
+### Fixed
+- Restore declared queues and dead-letter bindings on the receiving connection after a broker replacement. Keep role and tenant routing separate. Repeated activation no longer duplicates a registered consumer. Requires Transport 1.4.33.
+- Render text, lists and scalar results in `legionio do` without sending a string to the field formatter. Show the routing message and a single help hint in text mode. Use Legion JSON for task requests and responses. Keep settings startup messages off standard output in JSON mode.
+- Use the correct service executable in the examples and instructions for starting a daemon or listing extensions.
+
 ## [1.9.73] - 2026-12-24
 
 ### Fixed

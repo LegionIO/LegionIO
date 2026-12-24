@@ -4,6 +4,7 @@ require 'legion/extensions/actors/base'
 require 'legion/extensions/actors/callbacks'
 require 'legion/extensions/actors/dsl'
 require 'legion/extensions/actors/retry_policy'
+require 'legion/extensions/transport'
 require 'legion/transport/publisher'
 require 'date'
 require 'securerandom'
@@ -43,9 +44,11 @@ module Legion
           return if local_registration
 
           @queue = queue.new
+          # Keep the original build when a closed channel forces re-preparation.
+          @subscription_bindings = declared_queue_bindings
           # A generated queue class survives a transport restart. Its binding
           # belongs to the new session. Extensions own their declared queues.
-          @queue.bind(default_exchange.new, routing_key: "#{amqp_prefix}.runners.#{runner_name}.#") if @queue.is_a?(RunnerQueue)
+          bind_runner_queue if @queue.is_a?(RunnerQueue)
           @queue.channel.prefetch(prefetch)
         end
 
@@ -100,9 +103,12 @@ module Legion
         private :subscription_channel, :finish_cancellation
 
         def prepare(**)
+          return if @callbacks_closed || (@consumer && @dedicated_channel&.open?)
+
           @dedicated_channel = create_dedicated_channel
           @queue = queue.new
           reassign_queue_channel(@queue, @dedicated_channel)
+          @subscription_bindings &&= transport_class.subscription_bindings(queue: @queue, expected: @subscription_bindings)
           @dedicated_channel.prefetch(prefetch)
           # Lite creates the consumer when subscribe registers the callback.
           # Registration belongs to the activation phase on both transports.
@@ -120,10 +126,13 @@ module Legion
         end
 
         def activate(**)
+          return if @callbacks_closed
+
           if transport_lite_mode?
             return if @consumer || !@dedicated_channel
 
             prepare unless @dedicated_channel.open?
+            bind_declared_queue
             return subscribe
           end
 
@@ -132,18 +141,20 @@ module Legion
             return
           end
 
-          if @queue.channel.open?
-            @queue.subscribe_with(@consumer)
-          else
+          unless @queue.channel.open?
             log.warn "[Subscription] channel closed before activate for #{lex_name}/#{runner_name}, re-preparing"
             prepare
-            if @consumer && @queue.channel.open?
-              @queue.subscribe_with(@consumer)
-            else
+            unless @consumer && @queue.channel.open?
               log.error "[Subscription] re-prepare failed for #{lex_name}/#{runner_name}, skipping activate"
               return
             end
           end
+
+          # Automatic recovery can wrap the callback while preserving the tag.
+          return if @dedicated_channel&.consumers&.key?(@consumer.consumer_tag)
+
+          bind_declared_queue
+          @queue.subscribe_with(@consumer)
 
           log.info "[Subscription] activated: #{lex_name}/#{runner_name} (consumer registered)"
         end
@@ -209,6 +220,41 @@ module Legion
         end
 
         private
+
+        def bind_runner_queue
+          @queue.with_binding_queue(session: Legion::Transport::Connection.session) do |target|
+            verify_subscription_owner!
+            exchange = if target.equal?(@queue)
+                         default_exchange.new
+                       else
+                         default_exchange.new(channel: target.channel, tenant_id: target.tenant_id)
+                       end
+            key = "#{amqp_prefix}.runners.#{runner_name}.#"
+            raise IOError, 'runner queue binding not confirmed' unless target.bind(exchange, routing_key: key)
+          end
+        end
+
+        def declared_queue_bindings
+          return unless @queue.is_a?(Legion::Transport::Queue) && !@queue.is_a?(RunnerQueue)
+          return if @dedicated_channel && @queue.channel.equal?(@dedicated_channel)
+          return unless lex_class.const_defined?(:Transport, false) && transport_class.is_a?(Legion::Extensions::Transport)
+
+          transport_class.subscription_bindings(queue: @queue)
+        end
+
+        def bind_declared_queue
+          verify_subscription_owner!
+          return unless @subscription_bindings
+
+          transport_class.bind_subscription(queue: @queue, bindings: @subscription_bindings) { verify_subscription_owner! }
+          # Binding can wait on the broker across a reload or shutdown.
+          verify_subscription_owner!
+          transport_class.subscription_bindings(queue: @queue, expected: @subscription_bindings)
+        end
+
+        def verify_subscription_owner!
+          raise IOError, 'subscription owner is not accepting work' if @callbacks_closed || !extension_dispatch_allowed?
+        end
 
         def receive_delivery(delivery_info:, metadata:, payload:, **)
           executed = settled = false

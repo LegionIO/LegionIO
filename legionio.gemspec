@@ -61,7 +61,7 @@ Gem::Specification.new do |spec|
   spec.add_dependency 'legion-json', '>= 1.2.1'
   spec.add_dependency 'legion-logging', '>= 1.5.0'
   spec.add_dependency 'legion-settings', '>= 1.4.5'
-  spec.add_dependency 'legion-transport', '>= 1.4.32'
+  spec.add_dependency 'legion-transport', '>= 1.4.33'
 
   spec.add_dependency 'legion-apollo', '>= 0.5.15'
   spec.add_dependency 'legion-gaia', '>= 0.13.8'

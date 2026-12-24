@@ -1,22 +1,24 @@
 # frozen_string_literal: true
 
+require 'legion/json'
+
 module Legion
   module CLI
     module DoCommand
       class << self
         def run(intent, formatter, options)
           if intent.strip.empty?
-            formatter.error('Usage: legion do "describe what you want"')
+            formatter.error('Usage: legionio do "describe what you want"')
             raise SystemExit, 1
           end
 
-          formatter.detail("Routing intent: #{intent}")
+          formatter.detail({ 'Routing intent' => intent }) unless options[:json]
 
           result = try_daemon(intent, options) || try_in_process(intent) || try_llm_classify(intent)
 
           if result.nil?
             formatter.error('No matching tool found')
-            formatter.detail('Try: legion lex list  (to see available extensions)')
+            formatter.detail({ 'Try' => 'legionio lex list  (to see available extensions)' }) unless options[:json]
             raise SystemExit, 1
           end
 
@@ -27,18 +29,17 @@ module Legion
 
         def try_daemon(intent, options)
           require 'net/http'
-          require 'json'
 
           port = daemon_port(options)
           uri = URI("http://localhost:#{port}/api/tasks")
-          body = ::JSON.generate({
-                                   runner_class:  resolve_runner_class(intent) || return,
-                                   function:      resolve_function(intent) || return,
-                                   payload:       { intent: intent },
-                                   source:        'cli:do',
-                                   check_subtask: false,
-                                   generate_task: true
-                                 })
+          body = Legion::JSON.dump({
+                                     runner_class:  resolve_runner_class(intent) || return,
+                                     function:      resolve_function(intent) || return,
+                                     payload:       { intent: intent },
+                                     source:        'cli:do',
+                                     check_subtask: false,
+                                     generate_task: true
+                                   })
 
           http = Net::HTTP.new(uri.host, uri.port)
           http.open_timeout = 3
@@ -47,7 +48,7 @@ module Legion
           request.body = body
 
           response = http.request(request)
-          ::JSON.parse(response.body, symbolize_names: true)
+          Legion::JSON.load(response.body)
         rescue Errno::ECONNREFUSED, Net::OpenTimeout
           nil
         end
@@ -66,7 +67,7 @@ module Legion
             normalize_in_process_result(result, matched.tool_name)
           rescue ArgumentError
             { matched: matched.tool_name, status: 'requires_daemon',
-              note: 'Tool requires arguments; start the daemon and retry: legion start' }
+              note: 'Tool requires arguments. Run legionio start and retry.' }
           end
         end
 
@@ -133,7 +134,7 @@ module Legion
           return nil unless tool
 
           { matched: tool.tool_name, status: 'resolved', source: 'llm',
-            note: 'Daemon not running; cannot execute. Start with: legion start' }
+            note: 'The daemon is not running. Run legionio start and retry.' }
         rescue StandardError => e
           Legion::Logging.debug("DoCommand#try_llm_classify failed: #{e.message}")
           nil
@@ -181,17 +182,26 @@ module Legion
           if options[:json]
             formatter.json(result)
           elsif result.is_a?(Hash) && result[:error]
-            formatter.error(result.dig(:error, :message) || result[:error].to_s)
+            formatter.error(error_message(result: result))
           elsif result.is_a?(Hash) && result[:data]
             formatter.success('Task dispatched')
-            formatter.detail(result[:data])
+            formatter.detail(result[:data].is_a?(Hash) ? result[:data] : result.slice(:data))
           elsif result.is_a?(Hash) && result[:matched]
             formatter.success("Matched: #{result[:matched]}")
             formatter.detail(result.except(:matched))
           else
             formatter.success('Done')
-            formatter.detail(result)
+            formatter.detail(result.is_a?(Hash) ? result : { result: result })
           end
+        end
+
+        def error_message(result:, **)
+          error = result[:error]
+          return error[:message] || error.to_s if error.is_a?(Hash)
+          return error.to_s unless error == true
+
+          message = extract_tool_text(result)
+          message.empty? ? 'Tool execution failed' : message
         end
       end
     end

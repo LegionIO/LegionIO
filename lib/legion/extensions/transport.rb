@@ -16,16 +16,27 @@ module Legion
         @messages = []
         @consumers = []
         @runner_bindings = {}
+        bindings = @subscription_bindings = {}
+        record = lambda do |queue, exchange, key|
+          next unless exchange.is_a?(Legion::Transport::Exchange)
+          next if passive_binding?(resource: queue) || passive_binding?(resource: exchange)
+
+          routes = (bindings[[queue.class, queue.tenant_id, queue.name]] ||= [])
+          route = [exchange.class, exchange.exchange_name.dup.freeze, key.dup.freeze].freeze
+          routes << route unless routes.include?(route)
+        end
         @default_exchange_name = nil
         generate_base_modules
         require_transport_items
 
         build_e_to_e
-        build_e_to_q(e_to_q)
-        build_e_to_q(additional_e_to_q)
+        build_e_to_q(e_to_q, &record)
+        build_e_to_q(additional_e_to_q, &record)
         auto_create_dlx_exchange
         auto_create_dlx_queue
         auto_generate_messages
+        bindings.each_value(&:freeze)
+        bindings.freeze
         log.info "[Transport] built exchanges=#{@exchanges.count} queues=#{@queues.count} for #{lex_name}"
       rescue StandardError => e
         log.error "[Transport] build failed for #{lex_name}"
@@ -90,16 +101,19 @@ module Legion
                 end)
               end
 
-        dlx.new
+        Legion::Transport::Connection.with_binding_channel { |channel| dlx.new(channel: channel) }
       end
 
       def auto_create_dlx_queue
         return unless remote_invocable_extension?
         return if transport_class::Queues.const_defined?('Dlx', false)
 
-        @default_exchange_name = default_exchange.new.exchange_name
-        dlx_queue = Legion::Transport::Queue.new "#{default_exchange_name}.dlx", auto_delete: false
-        dlx_queue.bind("#{default_exchange_name}.dlx", { routing_key: '#' })
+        Legion::Transport::Connection.with_binding_channel do |channel|
+          @default_exchange_name = default_exchange.new(channel: channel).exchange_name
+          name = "#{default_exchange_name}.dlx"
+          dlx_queue = Legion::Transport::Queue.new(name, auto_delete: false, channel: channel)
+          raise IOError, 'extension dead-letter binding not confirmed' unless dlx_queue.bind(name, routing_key: '#')
+        end
       end
 
       def auto_generate_messages
@@ -137,12 +151,14 @@ module Legion
         messages_mod.const_set(class_name, msg_class)
       end
 
-      def build_e_to_q(array)
+      def build_e_to_q(array, &)
         array.each do |binding|
           binding[:routing_key] = nil unless binding.key? :routing_key
           binding[:to] = nil unless binding.key?(:to)
           binding[:from] = default_exchange if !binding.key?(:from) || binding[:from].nil?
-          bind_e_to_q(**binding)
+          Legion::Transport::Connection.with_binding_channel(building: true) do |channel|
+            bind_e_to_q(**binding, channel: channel, &)
+          end
         rescue StandardError => e
           log.warn '[transport] failed to build exchange-to-queue binding ' \
                    "from=#{binding[:from].inspect} to=#{binding[:to].inspect} " \
@@ -152,7 +168,7 @@ module Legion
         end
       end
 
-      def bind_e_to_q(to:, from: default_exchange, routing_key: nil, **)
+      def bind_e_to_q(to:, from: default_exchange, routing_key: nil, channel: nil, **, &)
         log.debug "[transport] building auto binding exchange: #{from}, routing_key: #{routing_key}, to: #{to}"
         if from.is_a? String
           from = "#{transport_class}::Exchanges::#{from.tr('.', '_').split('_').collect(&:capitalize).join}" unless from.include?('::')
@@ -165,7 +181,7 @@ module Legion
         end
 
         routing_key = to.to_s.split('::').last.downcase if routing_key.nil?
-        bind(from, to, routing_key: routing_key)
+        bind(from, to, routing_key: routing_key, channel: channel, &)
       rescue StandardError => e
         handle_exception(e, handled: false, level: :warn, from: from, to: to, routing_key: routing_key)
         raise e
@@ -190,11 +206,15 @@ module Legion
         end
       end
 
-      def bind(from, to, routing_key: nil, **_options)
-        from = from.is_a?(String) ? Kernel.const_get(from).new : from.new
-        to = to.is_a?(String) ? Kernel.const_get(to).new : to.new
+      def bind(from, to, routing_key: nil, channel: nil, **_options)
+        options = channel ? { channel: channel } : {}
+        from = (from.is_a?(String) ? Kernel.const_get(from) : from).new(**options)
+        to = (to.is_a?(String) ? Kernel.const_get(to) : to).new(**options)
         result = to.bind(from, routing_key: routing_key)
+        raise IOError, 'declared queue binding not confirmed' if block_given? && !result
+
         if result && to.is_a?(Legion::Transport::Queue)
+          yield(to, from, routing_key) if block_given?
           routes = (@runner_bindings[to.class] ||= [])
           if routing_key.to_s.start_with?("#{amqp_prefix}.runners.", "#{lex_name}.") && routing_key.to_s.end_with?('.#', '.*')
             routes << [from.exchange_name, routing_key]
@@ -202,8 +222,50 @@ module Legion
         end
         result
       rescue StandardError => e
+        raise if block_given?
+
         handle_exception(e, level: :fatal, from: from, to: to, routing_key: routing_key)
       end
+
+      # The temporary build session closes before subscription activation. Keep
+      # only confirmed bindings from a complete build for the receiving session.
+      def subscription_bindings(queue:, expected: nil, **)
+        snapshot = @subscription_bindings
+        return if !snapshot || passive_binding?(resource: queue)
+        raise IOError, 'subscription topology build incomplete' unless snapshot.frozen?
+
+        current = snapshot[[queue.class, queue.tenant_id, queue.name]]
+        raise IOError, 'subscription topology changed during preparation' if expected && !current.equal?(expected)
+
+        current
+      end
+
+      def bind_subscription(queue:, bindings:, **)
+        return unless subscription_bindings(queue: queue, expected: bindings)
+
+        queue.with_binding_queue do |target|
+          # Another declaration can hold the channel across a reload.
+          yield if block_given?
+          next unless subscription_bindings(queue: queue, expected: bindings)
+          next if passive_binding?(resource: target)
+
+          bindings.each do |source, name, key|
+            # Keep topology declarations out of the caller's publisher cache.
+            exchange = source.instance_cache.bind({}) { source.new(name, channel: target.channel, tenant_id: target.tenant_id) }
+            next if passive_binding?(resource: exchange)
+
+            raise IOError, 'subscription binding not confirmed' unless target.bind(exchange, routing_key: key)
+          end
+        end
+      end
+
+      def passive_binding?(resource:)
+        queue = resource.is_a?(Legion::Transport::Queue)
+        policies = [resource.default_options, queue ? resource.queue_options : resource.exchange_options]
+        policies << resource.options if queue && !transport_lite_mode?
+        policies.any? { |values| values.values_at(:passive, :no_declare, :exclusive).any? }
+      end
+      private :passive_binding?
 
       # A declared queue can serve a separate protocol. Use its actual bindings,
       # without re-evaluating extension hooks or retaining tenant-scoped names.

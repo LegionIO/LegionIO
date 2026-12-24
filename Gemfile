@@ -12,6 +12,7 @@ gem 'mysql2'
 # can instead supply the same gems alongside LegionIO.
 companions = File.expand_path('.ci-dependencies', __dir__)
 {
+  '.ci-dependencies'      => %w[legion-transport lex-node],
   '..'                    => %w[legion-data legion-apollo legion-gaia legion-mcp],
   '../extensions'         => %w[lex-apollo lex-detect lex-knowledge lex-mesh lex-privatecore],
   '../extensions-agentic' => %w[

@@ -364,11 +364,15 @@ module Legion
         matching extension and runner automatically.
 
         Examples:
-          legion do "check consul health"
-          legion do "list running tasks"
-          legion do "review the latest PR"
+          legionio do "check consul health"
+          legionio do "list running tasks"
+          legionio do "review the latest PR"
       DESC
       def do_action(*text)
+        if options[:json] && Legion::Logging.current_settings.empty?
+          Legion::CLI::Connection.ensure_logging
+          Legion::Logging.log.reopen($stderr)
+        end
         Legion::CLI::DoCommand.run(text.join(' '), formatter, options)
       end
       map 'do' => :do_action
