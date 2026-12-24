@@ -65,7 +65,44 @@ RSpec.describe 'Knowledge API' do
   %i[query retrieve].each do |operation|
     describe "POST /api/knowledge/#{operation}" do
       let(:query) { stub_const('Legion::Extensions::Knowledge::Runners::Query', Module.new) }
+      let(:receipts) { stub_const('Legion::Extensions::Knowledge::Helpers::CorpusReceipts', Class.new) }
       let(:input) { { question: 'Seasonal schedule?', request_identity: { principal_id: 'other' } } }
+
+      it 'passes exact validated filenames, ranking and the authenticated owner to Knowledge' do
+        labels = ['Garden Notes.md', 'West, spring.md']
+        expected = { question: input[:question], request_identity: equal(owner), top_k: 2, source_labels: labels }
+        expected[:synthesize] = false if operation == :query
+        expect(receipts).to receive(:labels?).with(values: labels).and_return(true)
+        expect(query).to receive(operation).with(**expected).and_return(success: true, sources: [])
+
+        body = input.merge(top_k: 2, synthesize: false, source_labels: labels, principal_id: 7)
+        post "/api/knowledge/#{operation}", Legion::JSON.dump(body), owner_env
+        expect(last_response.status).to eq(200)
+        expect(Legion::JSON.load(last_response.body)[:data]).to eq(success: true, sources: [])
+      end
+
+      it 'refuses invalid filters without dropping null, empty or rejected values' do
+        expect(query).not_to receive(operation)
+        [nil, [], ['../notes.md'], %w[one.md two.md]].each do |labels|
+          expect(receipts).to receive(:labels?).with(values: labels).and_return(false)
+          post "/api/knowledge/#{operation}", Legion::JSON.dump(input.merge(source_labels: labels)), owner_env
+          expect(last_response.status).to eq(400)
+          expect(Legion::JSON.load(last_response.body).dig(:error, :code)).to eq('invalid_source_labels')
+        end
+      end
+
+      it 'rejects a scoped request on older Knowledge but preserves the unfiltered call' do
+        receipts
+        expected = { question: input[:question], request_identity: equal(owner), top_k: nil }
+        expected[:synthesize] = true if operation == :query
+        expect(query).to receive(operation).with(**expected).once.and_return(success: true)
+
+        post "/api/knowledge/#{operation}", Legion::JSON.dump(input.merge(source_labels: ['notes.md'])), owner_env
+        expect(last_response.status).to eq(503)
+        expect(Legion::JSON.load(last_response.body).dig(:error, :code)).to eq('source_labels_unavailable')
+        post "/api/knowledge/#{operation}", Legion::JSON.dump(input), owner_env
+        expect(last_response.status).to eq(200)
+      end
 
       it 'passes the identical server-resolved request object and ignores body identity' do
         person = Legion::Identity::Request.new(principal_id: 'system:reader', canonical_name: 'reader', kind: :human)

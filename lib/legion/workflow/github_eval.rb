@@ -50,21 +50,30 @@ module Legion
 
       private
 
+      def activate_dependency(name:, requirement:, **)
+        gem name, requirement
+      rescue Gem::LoadError => e
+        # RubyGems can omit the requirement when an older version is already active.
+        # A failure in a transitive dependency belongs to that gem.
+        e.requirement ||= Gem::Requirement.new(requirement) if e.name == name
+        raise
+      end
+
       def dependencies
-        gem 'lex-scheduler', '>= 0.4.2'
+        activate_dependency(name: 'lex-scheduler', requirement: '>= 0.4.2')
         require 'legion/extensions/scheduler/data/models/schedule'
         require 'legion/extensions/scheduler/data/models/schedule_occurrence'
         @schedules = Legion::Extensions::Scheduler::Data::Model::Schedule
         return if @mode == :disable
 
-        gem 'lex-synapse', '>= 0.4.44'
+        activate_dependency(name: 'lex-synapse', requirement: '>= 0.4.44')
         require 'legion/extensions/synapse/client'
         @client = Legion::Extensions::Synapse::Client.new
         return unless @mode == :enable
 
-        gem 'lex-tasker', '>= 0.4.3'
-        gem 'lex-eval', '>= 0.3.16'
-        gem 'lex-github', '>= 0.3.10'
+        activate_dependency(name: 'lex-tasker', requirement: '>= 0.4.3')
+        activate_dependency(name: 'lex-eval', requirement: '>= 0.3.16')
+        activate_dependency(name: 'lex-github', requirement: '>= 0.3.10')
         require 'legion/extensions/github/settings'
         require 'legion/extensions/github/data/models/github_technical_feed'
         verify_migrations
@@ -122,8 +131,8 @@ module Legion
         return selected if selected == 'forbid'
         raise Conflict, 'extensions.github.technical_events.overlap_policy must be forbid or allow_one_stale' unless selected == 'allow_one_stale'
 
-        gem 'lex-github', '>= 0.3.11'
-        gem 'lex-scheduler', '>= 0.4.3'
+        activate_dependency(name: 'lex-github', requirement: '>= 0.3.11')
+        activate_dependency(name: 'lex-scheduler', requirement: '>= 0.4.3')
         selected
       rescue Gem::LoadError => e
         raise Conflict, "Install #{e.name} #{e.requirement} for allow_one_stale"

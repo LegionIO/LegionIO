@@ -223,6 +223,32 @@ For `POST /api/knowledge/status`, an explicit `path` takes priority over
 `knowledge.default_corpus_path` and `LEGION_CORPUS_PATH` settings.
 The host still requires the process owner for access to local files.
 
+### Search specific documents
+
+Use `--source-labels` with one or more exact, case-sensitive filenames.
+Quote each filename that contains spaces. `retrieve` returns passages.
+`query` can also synthesize an answer from matching passages.
+
+```shell
+legionio knowledge retrieve "When should I water?" --source-labels garden.md --top-k 2
+legionio knowledge query "When should I water?" --source-labels garden.md "West bed.md"
+```
+
+For `POST /api/knowledge/query` and `POST /api/knowledge/retrieve`, send
+the filenames as an array in the request body.
+
+```json
+{ "question": "When should I water?", "source_labels": ["garden.md", "West bed.md"], "top_k": 2 }
+```
+
+Filtering requires LegionIO 1.9.70 or later and lex-knowledge 0.6.29 or
+later. The CLI checks the daemon version before sending a scoped question.
+The API rejects unsupported filtering with HTTP 503 and invalid lists
+with HTTP 400. Omit `source_labels` to search all accessible sources.
+The default limit is eight names. `extensions.knowledge.query.source_label_limit`
+can lower it. Use filenames without directory paths. A missing match
+returns no passages and skips synthesis.
+
 ### Test a GAIA partnership
 
 Run `bundle exec ruby spec/support/gaia_client_restart.rb` from this checkout
@@ -393,6 +419,15 @@ For local project validation, Mind Growth uses the installed Exec runner
 and its approved project settings. The host development bundle recognizes
 a compatible sibling `lex-exec` checkout. Automatic generation and execution
 of generated specs require their own explicit settings.
+
+### Review a Mind Growth proposal
+
+Run `bundle exec exe/legionio ai mind-growth status --json` from the same
+installation. The command reads the configured local assessment without
+starting a model call or a build. An optional `--config-dir` selects the
+local configuration. A successful read can report a failed or unassessed
+candidate. Look at the candidate ID, assessment, remaining checks, effect
+and any held attempt. A static pass alone does not activate code.
 
 ### Scheduled GitHub reviews
 

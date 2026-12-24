@@ -1,11 +1,16 @@
 # frozen_string_literal: true
 
-require 'json'
+require 'legion/cli/connection'
+require 'legion/cli/output'
+require 'legion/json'
+require 'legion/settings'
 require 'thor'
 
 module Legion
   module CLI
     class MindGrowth < Thor
+      include Legion::Logging::Helper
+
       def self.exit_on_failure?
         true
       end
@@ -14,18 +19,27 @@ module Legion
       class_option :no_color, type: :boolean, default: false, desc: 'Disable color output'
       class_option :verbose,  type: :boolean, default: false, aliases: ['-V'], desc: 'Verbose logging'
 
-      desc 'status', 'Show mind-growth cycle status'
-      def status
-        require_mind_growth!
+      desc 'status', 'Inspect growth and the last local canary assessment without starting work'
+      option :config_dir, type: :string, desc: 'Config directory path'
+      def status(**)
+        prepare_status
         result = mind_growth_client.growth_status
         out = formatter
-        if options[:json]
-          out.json(result)
-        else
-          out.header('Mind-Growth Status')
-          out.spacer
-          out.detail(result)
-        end
+        return out.json(result) if out.json_mode
+
+        out.header('Mind-Growth Status')
+        out.spacer
+        canary = result[:canary]
+        out.detail(canary ? result.except(:success, :canary) : result)
+        return unless canary
+
+        # The client's success flag describes the read. Only Eval can assign a verdict.
+        out.spacer
+        out.header('Local canary')
+        out.detail(canary.slice(:candidate_id, :revision_candidate_id, :status, :reason, :attempt_reason, :assessment_status, :assessment_reason,
+                                :failed_checks, :effect, :resolved_checks, :regressed_checks, :revision_status,
+                                :diagnostic_status, :correction_status, :region, :artifact, :verified, :activated))
+        out.info(canary[:technical_question][:question]) if canary[:technical_question]
       end
 
       desc 'propose', 'Propose a new cognitive concept'
@@ -225,15 +239,50 @@ module Legion
       no_commands do
         def formatter
           @formatter ||= Output::Formatter.new(
-            json:  options[:json],
-            color: !options[:no_color]
+            json:  options[:json] || parent_options&.[](:json),
+            color: !(options[:no_color] || parent_options&.[](:no_color))
           )
         end
 
-        def require_mind_growth!
-          return if defined?(Legion::Extensions::MindGrowth::Client)
+        def prepare_status(**)
+          if Legion::Logging.current_settings.empty?
+            Legion::CLI::Connection.ensure_logging
+            Legion::Logging.log.reopen($stderr)
+          end
+          directory = options[:config_dir] || parent_options&.[](:config_dir)
+          if directory && (directory.strip.empty? || !Dir.exist?(File.expand_path(directory)))
+            raise Legion::CLI::Error, 'The selected config directory does not exist'
+          end
 
-          raise CLI::Error, 'lex-mind-growth extension is not loaded. Install and enable it first.'
+          if directory && (Legion::CLI::Connection.settings? || Legion::Settings.loaded?)
+            active = Legion::CLI::Connection.config_dir
+            unless active && File.identical?(File.expand_path(active), File.expand_path(directory))
+              raise Legion::CLI::Error, 'Settings are already loaded. Read the selected directory in a fresh CLI process.'
+            end
+          elsif directory
+            Legion::CLI::Connection.config_dir = File.expand_path(directory)
+          end
+          Legion::CLI::Connection.ensure_settings(resolve_secrets: false)
+          require_mind_growth!
+          load_canary_editor unless Legion::Settings.dig(:extensions, :mind_growth, :canary).nil?
+        end
+
+        def load_canary_editor(**)
+          # A stored candidate needs the optional text editor to replay its edits.
+          require 'legion/extensions/codegen' unless defined?(Legion::Extensions::Codegen::Client)
+        rescue LoadError => e
+          raise unless e.path == 'legion/extensions/codegen'
+
+          # The status reader reports codegen_unavailable and withholds a verdict.
+          handle_exception(e, level: :warn, operation: :mind_growth_status)
+        end
+
+        def require_mind_growth!(**)
+          require 'legion/extensions/mind_growth' unless defined?(Legion::Extensions::MindGrowth::Client)
+        rescue LoadError => e
+          raise unless e.path == 'legion/extensions/mind_growth'
+
+          raise Legion::CLI::Error, 'lex-mind-growth extension is not loaded. Install and enable it first.'
         end
 
         def mind_growth_client

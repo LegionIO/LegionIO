@@ -9,7 +9,8 @@ require 'legion/events'
 require 'legion/mode'
 require 'legion/ingress'
 require 'legion/process'
-require 'legion/service'
+# legion-logging also ships legion/service.rb. Load the host's Service class.
+require File.join(__dir__, 'legion/service')
 require 'legion/extensions'
 require 'legion/tools'
 

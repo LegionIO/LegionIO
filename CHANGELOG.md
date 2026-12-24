@@ -1,5 +1,17 @@
 # Legion Changelog
 
+## [1.9.70] - 2026-12-24
+
+### Added
+- Accept exact document filenames in Knowledge query and retrieval. Forward `source_labels` from the API and `--source-labels` from the CLI. Reject unavailable or invalid filters before performing a wider search.
+
+### Fixed
+- Load Mind Growth when reading local status from a fresh CLI process. Show the saved proposal, independent assessment and correction state without starting an inference or a build.
+- Distinguish ambiguous filenames, failed retrievals and empty searches in the Knowledge CLI. Display a returned distance as a distance and omit absent scores.
+- Keep a prior Mind Growth evaluation out of a different configuration directory and retain the minimum required version in workflow installation errors.
+- Keep settings diagnostics on stderr so piped Knowledge query and retrieval output can be parsed as JSON.
+- Resolve the host service from the installed LegionIO gem when Settings loads Logging first. Preserve the launcher’s original load sequence.
+
 ## [1.9.69] - 2026-12-24
 
 ### Fixed

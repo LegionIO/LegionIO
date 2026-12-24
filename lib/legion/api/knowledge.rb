@@ -15,27 +15,43 @@ module Legion
         end
 
         def self.register_query_routes(app)
+          app.helpers Legion::API::Routes::Knowledge::QueryHelpers
+
           app.post '/api/knowledge/query' do
             require_knowledge_query!
             body = parse_request_body
             result = Legion::Extensions::Knowledge::Runners::Query.query(
-              question:         body[:question],
-              top_k:            body[:top_k],
-              synthesize:       body.fetch(:synthesize, true),
-              request_identity: Legion::Identity::Request.from_env(request.env)
+              synthesize: body.fetch(:synthesize, true),
+              **knowledge_query_arguments(body: body)
             )
             json_response(result)
           end
 
           app.post '/api/knowledge/retrieve' do
             require_knowledge_query!
-            body = parse_request_body
-            result = Legion::Extensions::Knowledge::Runners::Query.retrieve(
-              question:         body[:question],
-              top_k:            body[:top_k],
-              request_identity: Legion::Identity::Request.from_env(request.env)
-            )
+            result = Legion::Extensions::Knowledge::Runners::Query.retrieve(**knowledge_query_arguments(body: parse_request_body))
             json_response(result)
+          end
+        end
+
+        module QueryHelpers
+          include Legion::Logging::Helper
+
+          def knowledge_query_arguments(body:, **)
+            arguments = { question: body[:question], top_k: body[:top_k], request_identity: Legion::Identity::Request.from_env(request.env) }
+            return arguments unless body.key?(:source_labels)
+
+            # Optional lex-knowledge versions before 0.6.29 silently discard unknown keywords.
+            unless defined?(Legion::Extensions::Knowledge::Helpers::CorpusReceipts.labels?)
+              halt 503, json_error('source_labels_unavailable', 'Source filtering requires lex-knowledge 0.6.29 or later', status_code: 503)
+            end
+
+            labels = body[:source_labels]
+            unless Legion::Extensions::Knowledge::Helpers::CorpusReceipts.labels?(values: labels)
+              halt 400, json_error('invalid_source_labels', 'source_labels must be a nonempty array of document filenames within the configured limit')
+            end
+
+            arguments.merge(source_labels: labels)
           end
         end
 
