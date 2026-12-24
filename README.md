@@ -425,6 +425,12 @@ the cited passages for verification. The worker discards them if the owner
 changes during the lookup. If a required source is missing, the proposal
 cannot be presented as verified. Other goals can proceed without Knowledge.
 
+Before enabling passage-by-passage checklists, upgrade all readers to
+Memory 0.2.18, Language 0.1.48 and Executive 0.2.21. GAIA 0.13.24
+writes the new display field only after review. Retain the readers
+during a writer rollback because older Memory versions cannot read
+that field.
+
 The optional Tasker relationship starts a technical review when Executive
 completes a goal with a verified `ready` result. Use Tasker 0.4.9 or later,
 Synapse 0.4.54 or later and Executive 0.2.20 or later on the participating
@@ -480,6 +486,15 @@ starting a model call or a build. An optional `--config-dir` selects the
 local configuration. A successful read can report a failed or unassessed
 candidate. Look at the candidate ID, assessment, remaining checks, effect
 and any held attempt. A static pass alone does not activate code.
+
+The status command can read a saved judgment without loading a model.
+The text view identifies a missing capability inventory. With Mind Growth
+0.3.25 or later, look for `measurement_effect` on a measured revision.
+An interface can still fail the same check twice while losing individual
+counts that used to pass. In that case `effect` is `unchanged` and
+`measurement_effect` is `regressed`. Activation requires a separate
+decision. The fitness table reports the visible invocation count alongside
+the score. Health can start at a default value.
 
 Use `legionio ai mind-growth proposals --json` to list visible proposals.
 `history`, `report`, `approve` and `reject` use the same configured store.

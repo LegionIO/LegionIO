@@ -32,7 +32,7 @@ module Legion
                  elsif unavailable
                    { success: false, canary: { success: false, status: :held, reason: unavailable, generated: false, verified: false, activated: false } }
                  else
-                   with_proposal_cache { mind_growth_client.growth_status }
+                   read_growth_status
                  end
         out = formatter
         return out.json(result) if out.json_mode
@@ -40,14 +40,20 @@ module Legion
         out.header('Mind-Growth Status')
         out.spacer
         canary = result[:canary]
-        out.detail(canary ? result.except(:success, :canary) : result)
+        summary = canary ? result.except(:success, :canary) : result
+        if summary[:model_coverage] == []
+          out.info('Capability inventory unavailable in this process.')
+          summary = summary.except(:coverage, :model_coverage)
+        end
+        out.detail(summary)
         return unless canary
 
         # The client's success flag describes the read. Only Eval can assign a verdict.
         out.spacer
         out.header('Local canary')
         out.detail(canary.slice(:case_id, :candidate_id, :original_candidate_id, :revision_candidate_id, :decision_id, :status, :reason, :attempt_reason,
-                                :assessment_status, :assessment_reason, :failed_checks, :effect, :resolved_checks, :unresolved_checks, :regressed_checks,
+                                :assessment_status, :assessment_reason, :failed_checks, :effect, :measurement_effect, :resolved_checks,
+                                :unresolved_checks, :regressed_checks,
                                 :revision_status, :diagnostic_status, :correction_status, :region, :artifact, :generated, :verified, :activated))
         decision = canary[:decision]
         if decision
@@ -168,12 +174,13 @@ module Legion
         return out.warn('No active extensions in the registry available to this process') if result[:reason] == :empty_registry
         return out.warn('No usable activity measurements in the registry available to this process') if result[:ranked].empty?
 
-        out.info('Based on registry activity visible to this process. Missing metrics use the configured fitness defaults.')
+        out.info('Invocations show activity visible to this process. Fitness can include initial health values and configured defaults.')
         rows = result[:ranked].map do |entry|
           score = entry[:fitness]
-          [entry[:name], score.is_a?(Numeric) && score.real? && score.finite? ? format('%.3f', score) : 'unmeasured']
+          fitness = score.is_a?(Numeric) && score.real? && score.finite? ? format('%.3f', score) : 'unmeasured'
+          [entry[:name], entry[:invocation_count] || 'unreported', fitness]
         end
-        out.table(%w[extension fitness], rows)
+        out.table(%w[extension invocations fitness], rows)
       end
 
       desc 'report', 'Generate retrospective report'
@@ -231,29 +238,41 @@ module Legion
 
       private
 
+      # A missing optional catalog must not hide saved proposals or assessments.
+      def read_growth_status(**)
+        unavailable = load_growth_catalog(component: 'helpers/constants')
+        report = with_proposal_cache { mind_growth_client.growth_status }
+        return report unless unavailable && report[:model_coverage]&.any?
+
+        # An already loaded Self must still honor a later opt-out. Match Growth's empty inventory.
+        report.merge(coverage: 0.0, model_coverage: [])
+      end
+
       def with_growth_catalog(component:, **)
-        restriction = prepare_growth_settings
+        restriction = prepare_growth_settings || load_growth_catalog(component: component)
         return { success: false, error: restriction } if restriction
 
+        require_mind_growth!
+        yield
+      end
+
+      def load_growth_catalog(component:, **)
         extensions = Legion::Settings[:extensions]
-        return { success: false, error: :agentic_self_blocked } if Array(extensions[:blocked]).include?('lex-agentic-self')
+        return :agentic_self_blocked if Array(extensions[:blocked]).include?('lex-agentic-self')
 
         agentic = extensions[:agentic]
         owner = agentic[:self] if agentic.is_a?(Hash)
         catalog = owner[:metacognition] if owner.is_a?(Hash)
-        if [agentic, owner, catalog].any? { |item| item == false || (item.is_a?(Hash) && item[:enabled] == false) }
-          return { success: false, error: :agentic_self_disabled }
-        end
+        return :agentic_self_disabled if [agentic, owner, catalog].any? { |item| item == false || (item.is_a?(Hash) && item[:enabled] == false) }
 
-        require_mind_growth!
         path = "legion/extensions/agentic/self/metacognition/#{component}"
         require path
-        yield
+        nil
       rescue LoadError => e
         raise unless path && e.path == path
 
         handle_exception(e, level: :warn, operation: :mind_growth_catalog)
-        { success: false, error: :catalog_unavailable }
+        :catalog_unavailable
       end
 
       # Self can read an existing Data connection or its own process-local registry.

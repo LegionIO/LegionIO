@@ -1,5 +1,15 @@
 # Legion Changelog
 
+## [1.9.78] - 2026-12-24
+
+### Fixed
+- Respect an explicit actor, runner or extension switch at startup and reload. Only a JSON Boolean true enables a configured switch. Omitted switches keep their existing defaults.
+- Load the optional Self capability catalog on a fresh Mind Growth status read. An unavailable catalog no longer appears in the text report as a measured zero. The saved assessment remains readable.
+- Show the invocation count beside registry fitness and distinguish a change in measured counts from the overall check result when a Growth revision supplies both.
+
+### Changed
+- Require GAIA 0.13.24 and its compatible readers for requested checklist passages, remembered reference decisions and feedback after restart. Test the same companion revisions in both workflow jobs.
+
 ## [1.9.77] - 2026-12-24
 
 ### Fixed

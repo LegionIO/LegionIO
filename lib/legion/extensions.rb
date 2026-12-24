@@ -699,7 +699,7 @@ module Legion
           break unless config.is_a?(Hash)
 
           config = config[segment.to_sym]
-          return false if config == false || (config.is_a?(Hash) && config[:enabled] == false)
+          return false if config == false || (config.is_a?(Hash) && config.key?(:enabled) && config[:enabled] != true)
         end
         true
       end
@@ -833,13 +833,13 @@ module Legion
         return false if owner.is_a?(Legion::Extensions::Core) && !required_services_ready?(extension: owner, ext_name: actor[:extension_name])
 
         config = extension_settings_for_actor(actor[:extension_name], actor[:settings_path])
-        return false if config == false || (config.is_a?(Hash) && config[:enabled] == false)
+        return false if config == false || (config.is_a?(Hash) && config.key?(:enabled) && config[:enabled] != true)
         return true unless config.is_a?(Hash) && actor[:actor_name]
 
         %i[actors runners].none? do |section|
           entries = config[section]
           entry = entries[actor[:actor_name].to_sym] if entries.is_a?(Hash)
-          entry == false || (entry.is_a?(Hash) && entry[:enabled] == false)
+          entry == false || (entry.is_a?(Hash) && entry.key?(:enabled) && entry[:enabled] != true)
         end
       end
 

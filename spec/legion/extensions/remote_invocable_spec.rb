@@ -85,6 +85,21 @@ RSpec.describe Legion::Extensions do
       expect(record).to be_empty
     end
 
+    it 'keeps omitted switches optional and requires boolean true for an explicit switch' do
+      actor = subscriber(name: :fruit).merge(settings_path: [:garden])
+      expect(described_class.send(:actor_admitted?, actor: actor)).to be(true)
+
+      [true, false, 'false', 'true', 0, nil].each do |value|
+        flag = { enabled: value }
+        [flag, { actors: { fruit: flag } }, { runners: { fruit: flag } }].each do |entry|
+          Legion::Settings.with_overlay(extensions: { garden: entry }) do
+            expect(described_class.send(:actor_admitted?, actor: actor)).to be(value == true)
+          end
+        end
+      end
+      expect(record).to be_empty
+    end
+
     it 'cancels a disabled instance before prepare and a revoked subscriber before activate' do
       revoked = subscriber(name: :fruit) { revoked[:actor_class].enabled(false) }
       disabled = subscriber(name: :disabled, disabled: true)

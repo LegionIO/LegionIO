@@ -36,6 +36,7 @@ RSpec.describe Legion::CLI::MindGrowth do
   end
 
   describe '#status' do
+    let(:catalog_path) { 'legion/extensions/agentic/self/metacognition/helpers/constants' }
     let(:result) { { success: true, proposals: 3, coverage: 0.72 } }
 
     before { allow(client).to receive(:growth_status).and_return(result) }
@@ -60,6 +61,7 @@ RSpec.describe Legion::CLI::MindGrowth do
 
     it 'reads ordinary status without loading the editor or starting an inference service' do
       cli = described_class.new
+      allow(cli).to receive(:require).with(catalog_path).and_call_original
       expect(cli).not_to receive(:require).with('legion/extensions/codegen')
       expect(Legion::CLI::Connection).not_to receive(:ensure_llm)
       expect(client).not_to receive(:run_growth_cycle)
@@ -67,10 +69,66 @@ RSpec.describe Legion::CLI::MindGrowth do
       expect(Legion::CLI::Connection).to have_received(:ensure_settings).with(resolve_secrets: false)
     end
 
+    it 'loads the optional capability catalog before reading status' do
+      cli = described_class.new
+      expect(cli).to receive(:require).with(catalog_path).ordered.and_call_original
+      expect(client).to receive(:growth_status).ordered.and_return(result)
+      expect(client).not_to receive(:run_growth_cycle)
+      capture_stdout { cli.status }
+    end
+
+    it 'keeps a saved failing canary readable in the absence of Self' do
+      missing = LoadError.new
+      allow(missing).to receive(:path).and_return(catalog_path)
+      result.merge!(coverage: 0.0, model_coverage: [], canary: { status: :proposed, assessment_status: :failed, generated: false, activated: false })
+      [true, false].each do |json|
+        cli = described_class.new([], { json: json })
+        allow(cli).to receive(:require).with(catalog_path).and_raise(missing)
+        expect(cli).to receive(:handle_exception).with(missing, level: :warn, operation: :mind_growth_catalog)
+        output = capture_stdout { cli.status }
+        if json
+          expect(output).to eq("#{Legion::JSON.dump(result)}\n")
+        else
+          expect(output).to include('Capability inventory unavailable', 'Local canary', 'failed')
+          expect(output).not_to include('model_coverage')
+        end
+      end
+    end
+
+    it 'keeps a measured zero when the catalog has actual entries' do
+      result.merge!(coverage: 0.0, model_coverage: [{ model: :global_workspace, coverage: 0.0 }])
+      output = capture_stdout { described_class.start(%w[status --no-color]) }
+      expect(output).to include('0.0', 'global_workspace')
+      expect(output).not_to include('inventory unavailable')
+    end
+
+    it 'respects an opt-out even when Self has already been required' do
+      result.merge!(model_coverage: [{ model: :global_workspace, coverage: 0.72 }], canary: { assessment_status: :failed })
+      [{ agentic: { self: { enabled: false } } }, { blocked: ['lex-agentic-self'] }].each do |policy|
+        Legion::Settings.with_overlay(extensions: policy) do
+          cli = described_class.new([], { json: true })
+          expect(cli).not_to receive(:require).with(catalog_path)
+          report = Legion::JSON.load(capture_stdout { cli.status })
+          expect(report).to include(success: true, coverage: 0.0, model_coverage: [], canary: { assessment_status: 'failed' })
+        end
+      end
+      expect(result[:model_coverage]).not_to be_empty
+    end
+
+    it 'preserves transitive dependency failures from an installed catalog' do
+      missing = LoadError.new
+      allow(missing).to receive(:path).and_return('nested/library')
+      cli = described_class.new
+      allow(cli).to receive(:require).with(catalog_path).and_raise(missing)
+      expect { cli.status }.to raise_error(LoadError)
+      expect(client).not_to have_received(:growth_status)
+    end
+
     it 'keeps legacy canary assessments readable without Eval' do
       cli = described_class.new
       stub_const('Legion::Extensions::Codegen::Client', Class.new)
       allow(Legion::Settings).to receive(:dig).with(:extensions, :mind_growth, :canary).and_return({ source: 'operator' })
+      allow(cli).to receive(:require).with(catalog_path).and_call_original
       expect(cli).not_to receive(:require).with('legion/extensions/eval')
       capture_stdout { cli.status }
       expect(client).to have_received(:growth_status).once
@@ -112,6 +170,18 @@ RSpec.describe Legion::CLI::MindGrowth do
       expect(data.dig(:canary, :assessment_status)).to eq('failed')
     end
 
+    it 'distinguishes regressed measurements from an unchanged rubric without listing metric labels' do
+      result[:canary] = {
+        assessment_status: :failed, effect: :unchanged, measurement_effect: :regressed,
+        measurement_changes: { regressed: ['private_metric'] }
+      }
+      text = capture_stdout { described_class.start(%w[status --no-color]) }
+      expect(text).to include('measurement_effect', 'regressed', 'unchanged')
+      expect(text).not_to include('private_metric')
+      json = Legion::JSON.load(capture_stdout { described_class.start(%w[status --json]) })
+      expect(json[:canary]).to include(effect: 'unchanged', measurement_effect: 'regressed')
+    end
+
     context 'when a saved canary has an explicit comparison method' do
       let(:cli) { described_class.new([], { json: true }) }
       let(:extensions) { {} }
@@ -125,6 +195,7 @@ RSpec.describe Legion::CLI::MindGrowth do
       end
 
       it 'loads Eval for the stored contract without starting another assessment' do
+        allow(cli).to receive(:require).with(catalog_path).and_call_original
         expect(cli).to receive(:require).with('legion/extensions/eval').once
         expect(client).not_to receive(:compare_candidate)
         expect(client).not_to receive(:run_growth_cycle)
@@ -722,7 +793,14 @@ RSpec.describe Legion::CLI::MindGrowth do
     it 'shows extension names and fitness scores' do
       output = capture_stdout { described_class.start(%w[health --no-color]) }
       expect(output).to include('lex-attention')
-      expect(output).to include('0.870')
+      expect(output).to include('0.870', 'unreported')
+    end
+
+    it 'shows recorded activity separately from fitness and names the effect of defaults' do
+      result[:ranked] = [{ name: 'lex-memory', invocation_count: 2, fitness: 0.19 }]
+      text = capture_stdout { described_class.start(%w[health --no-color]) }
+      expect(text).to include('INVOCATIONS', 'initial health values', 'configured defaults')
+      expect(text).to match(/lex-memory\s+2\s+0\.190/)
     end
 
     it 'scores only observed entries and preserves the JSON result without opening services' do
