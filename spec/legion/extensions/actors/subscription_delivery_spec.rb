@@ -202,6 +202,42 @@ RSpec.describe Legion::Extensions::Actors::Subscription, '#subscribe' do
     session&.close
   end
 
+  it 'returns an unstarted manual delivery through the normal shutdown drain' do
+    session = Legion::Transport::InProcess::Session.new.start
+    owner = session.create_channel
+    replacement = session.create_channel
+    queue = Legion::Transport::InProcess::Queue.new(owner, "quiescing-#{SecureRandom.uuid}")
+    next_queue = Legion::Transport::InProcess::Queue.new(replacement, queue.name)
+    exchange = owner.exchange("source-#{SecureRandom.uuid}")
+    queue.bind(exchange, routing_key: 'test.report')
+    actor = described_class.allocate
+    actor.instance_variable_set(:@queue, queue)
+    allow(actor).to receive_messages(lex_name: 'demo', runner_name: 'report', runner_class: 'Demo', find_function: :report)
+    allow(actor).to receive(:extension_dispatch_allowed?).and_return(false)
+    expect(actor).not_to receive(:reject_or_retry)
+    expect(queue).not_to receive(:reject)
+    expect(queue).not_to receive(:acknowledge)
+    expect(Legion::Runner).not_to receive(:run)
+    actor.subscribe
+    received = []
+    next_queue.subscribe(manual_ack: true) do |info, metadata, body|
+      received << [info.redelivered, metadata.message_id, body]
+      next_queue.acknowledge(info.delivery_tag)
+    end
+
+    original = Legion::JSON.dump({ task_id: 711, function: 'report' })
+    Legion::Settings.with_overlay(client: { shutting_down: true }) do
+      exchange.publish(original, routing_key: 'test.report', content_type: 'application/json', message_id: 'original')
+    end
+    expect(received).to be_empty
+    expect(owner).to be_open
+    expect(actor.wait_for_callbacks(deadline: ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) + 1)).to be(true)
+    expect(owner).not_to be_open
+    expect(received).to eq([[true, 'original', original]])
+  ensure
+    session&.close
+  end
+
   it 'releases the channel and propagates a failed queue preparation' do
     dedicated = Legion::Transport::InProcess::Channel.new
     actor = described_class.allocate

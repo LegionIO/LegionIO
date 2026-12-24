@@ -553,6 +553,47 @@ RSpec.describe Legion::CLI::Gaia do
         allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: data.merge(changes) }))
       end
 
+      context 'with a summary of the earlier judgments' do
+        let(:selection) do
+          { basis: 'revised_after_feedback', reviewed_approach: 'checklist', verified_results: 6,
+            helpful: 0, unhelpful: 6, latest_outcome: 'unhelpful' }
+        end
+
+        it 'explains the change separately from the current result on a single owner read' do
+          review_reply(goal: goal.merge(approach: 'draft', selection: selection))
+          text = capture_stdout { described_class.start(%w[review goal-2 --no-color]) }
+          expect(text).to include('switched from checklist to draft', '0 helpful · 6 unhelpful')
+          expect(text).to match(/Previous verified results\s*:\s*6.*Last rating\s*:\s*unhelpful/m)
+          expect(text).not_to include('Outcome')
+          expect(mock_http).to(have_received(:request).once { |request| expect(request.method).to eq('GET') })
+        end
+
+        it 'shows a retained approach with the exact latest rating and preserves the original JSON' do
+          ratings = selection.merge(basis: 'human_benefit', helpful: 1, unhelpful: 5, latest_outcome: 'helpful')
+          item = goal.merge(selection: ratings)
+          review_reply(goal: item)
+          text = capture_stdout { described_class.start(%w[review goal-2 --no-color]) }
+          expect(text).to include('kept the checklist approach', '1 helpful · 5 unhelpful')
+          expect(text).to match(/Last rating\s*:\s*helpful/)
+          expected = "#{Legion::JSON.dump(data.merge(goal: item))}\n"
+          expect { described_class.start(%w[review goal-2 --json]) }.to output(expected).to_stdout
+        end
+
+        it 'omits inconsistent or withheld summaries and does not add a judgment to legacy replies' do
+          item = goal.merge(approach: 'draft', selection: selection)
+          changes = [{ goal: goal }, { goal: item.merge(scope: 'project') }, { goal: item.merge(source_status: 'withheld') },
+                     { goal: item.merge(review_status: 'withheld') }, { goal: item, research_withheld: true },
+                     { goal: item.merge(selection: selection.merge(reviewed_approach: 'private-label')) },
+                     { goal: item.merge(selection: selection.merge(helpful: 2)) },
+                     { goal: item.merge(selection: selection.merge(latest_outcome: 'helpful')) }]
+          changes.each do |change|
+            review_reply(**change)
+            text = capture_stdout { described_class.start(%w[review goal-2 --no-color]) }
+            expect(text).not_to match(/switched|Last rating|private-label/)
+          end
+        end
+      end
+
       it 'retrieves the review once through the owner client and identifies the sources and their use' do
         output = capture_stdout { described_class.start(['review', 'goal-2', *options]) }
         expect(output).to match(/Check the release policy.*standing.*ready.*feedback.*checklist.*Work.*1 turn\b/m)
@@ -670,10 +711,133 @@ RSpec.describe Legion::CLI::Gaia do
       end
     end
 
+    context 'with unsupported details' do
+      let(:checklist) do
+        { id: 'goal-2', status: 'ready', stage: 'feedback', verified: false, deliverable: 'checklist',
+          review_status: 'withheld', reason: 'unsupported_details', next_action: 'retry' }
+      end
+      let(:hint) { 'legion gaia feedback goal-2 retry' }
+
+      it 'explains an unsupported limit without inferring the requested format from the chosen approach' do
+        item = checklist.except(:deliverable).merge(approach: 'checklist')
+        report = { pursuits: [item] }
+        review = { goal: item.merge(scope: 'project'), research_status: 'withheld', research_withheld: true, steps: [] }
+        allow(response).to receive(:body).and_return(
+          Legion::JSON.dump({ data: report }), Legion::JSON.dump({ data: { goal: item } }), Legion::JSON.dump({ data: review })
+        )
+        [%w[mind], %w[goal goal-2], %w[review goal-2]].each do |args|
+          text = capture_stdout { described_class.start([*args, '--no-color']) }
+          expect(text).to include('Work withheld', 'numeric limit', hint)
+          expect(text).not_to match(/Checklist withheld|cited sources|work ready/)
+        end
+        expect { described_class.start(%w[review goal-2 --json]) }.to output("#{Legion::JSON.dump(review)}\n").to_stdout
+        expect(mock_http).to(have_received(:request).exactly(4).times { |request| expect(request.method).to eq('GET') })
+      end
+
+      it 'keeps numeric warnings separate from retry permission for closed, held and unrecognized work' do
+        item = checklist.except(:deliverable)
+        %w[draft comparison diagnostic_questions].each do |format|
+          closed = item.merge(deliverable: format, status: 'completed', stage: 'closed')
+          allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: { goal: closed } }))
+          text = capture_stdout { described_class.start(%w[goal goal-2 --no-color]) }
+          expect(text).to include('numeric limit')
+          expect(text).not_to include('retry')
+        end
+        [{ source_status: 'stale' }, { source_status: 'withheld' }, { paused: true }, { forget_pending: true },
+         { deliverable: 'unknown' }, { deliverable: nil }, { verified: true }, { reason: 'unknown' }, { next_action: nil }].each do |change|
+          allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: { goal: item.merge(change) } }))
+          expect(capture_stdout { described_class.start(%w[goal goal-2 --no-color]) }).not_to include(hint)
+        end
+      end
+
+      it 'explains a withheld project review before returning and preserves the scoped JSON' do
+        review = { goal: checklist.merge(scope: 'project'), research_status: 'withheld', research_withheld: true, steps: [] }
+        allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: review }))
+        output = capture_stdout { described_class.start(%w[review goal-2 --no-color]) }
+        expect(output).to include('Checklist withheld', 'cited sources', hint, 'Research details are unavailable')
+        expect { described_class.start(%w[review goal-2 --json]) }.to output("#{Legion::JSON.dump(review)}\n").to_stdout
+        expect(mock_http).to have_received(:request).twice do |request|
+          expect([request.method, request.path]).to eq(['GET', '/api/gaia/goals/goal-2/review'])
+        end
+      end
+
+      it 'offers an explicit retry on the standing goal without exposing or submitting the work' do
+        item = checklist.merge(artifact: { title: 'Hidden', body: 'Draft body' })
+        allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: { goal: item } }))
+        output = capture_stdout { described_class.start(%w[goal goal-2 --no-color]) }
+        expect(output).to include('Checklist withheld', hint)
+        expect(output).not_to include('Draft body', 'Hidden', 'Inspect research turns')
+        expect { described_class.start(%w[goal goal-2 --json]) }.to output("#{Legion::JSON.dump(checklist)}\n").to_stdout
+        expect(mock_http).to(have_received(:request).twice { |request| expect(request.method).to eq('GET') })
+      end
+
+      it 'explains completed work without inviting a retry and leaves earlier responses unchanged' do
+        closed = checklist.merge(status: 'completed', stage: 'closed').except(:next_action)
+        legacy = checklist.except(:reason, :next_action, :deliverable, :review_status)
+        report = { pursuits: [closed, legacy.merge(id: 'goal-3')] }
+        allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: report }))
+        output = capture_stdout { described_class.start(%w[mind --no-color]) }
+        expect(output.scan('Checklist withheld').size).to eq(1)
+        expect(output).not_to include('retry', 'work ready for review')
+      end
+
+      it 'withholds retry advice for holds, unavailable sources, unknown reasons and mismatched states' do
+        changes = [{ paused: true }, { forget_pending: true }, { source_status: 'withheld' }, { reason: 'unknown' },
+                   { deliverable: 'memo' }, { review_status: 'pending' }, { verified: true }, { next_action: nil },
+                   { status: 'blocked', origin: 'self' }, { status: 'completed', stage: 'closed' }]
+        changes.each do |change|
+          allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: { goal: checklist.merge(change) } }))
+          expect(capture_stdout { described_class.start(%w[goal goal-2 --no-color]) }).not_to include('retry')
+        end
+      end
+
+      it 'prints an agenda command only for a valid ID' do
+        report = { pursuits: [checklist, checklist.merge(id: 'unsafe;command')] }
+        allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: report }))
+        output = capture_stdout { described_class.start(%w[mind --no-color]) }
+        expect(output).to include(hint)
+        expect(output.scan('legion gaia feedback').size).to eq(1)
+      end
+    end
+
     context 'with a personal pursuit' do
       let(:pursuit) do
         { id: 'goal-2', objective: 'Preparar una lista', status: 'ready', stage: 'feedback', evidence_count: 4, verified: true,
           artifact: { title: 'Lista', body: "Primer punto\nSegundo punto" } }
+      end
+
+      it 'shows stored outcomes on the agenda without inviting another review of closed work' do
+        accepted = pursuit.merge(status: 'completed', stage: 'closed', outcome: 'helpful')
+        declined = pursuit.merge(id: 'goal-3', status: 'abandoned', stage: 'closed', outcome: 'unhelpful', verified: false).except(:artifact)
+        report = { goals: [goal.merge(status: 'completed', outcome: 'resolved')], pursuits: [accepted, declined] }
+        allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: report }))
+        output = capture_stdout { described_class.start(%w[mind --no-color]) }
+        expect(output).to match(/goal-1.*outcome resolved.*goal-2.*outcome helpful.*goal-3.*outcome unhelpful/m)
+        expect(output).not_to match(/work ready|Primer punto|retry/)
+        expect { described_class.start(%w[mind --json]) }.to output("#{Legion::JSON.dump(report)}\n").to_stdout
+        expect(mock_http).to(have_received(:request).twice { |request| expect(request.method).to eq('GET') })
+      end
+
+      it 'keeps a verified result readable beside its recorded outcome without changing the detail JSON' do
+        closed = pursuit.merge(status: 'completed', stage: 'closed', outcome: 'helpful')
+        allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: { goal: closed } }))
+        output = capture_stdout { described_class.start(%w[goal goal-2 --no-color]) }
+        expect(output).to match(/Outcome\s*:\s*helpful.*Primer punto/m)
+        expect { described_class.start(%w[goal goal-2 --json]) }.to output("#{Legion::JSON.dump(closed)}\n").to_stdout
+        expect(mock_http).to(have_received(:request).twice { |request| expect(request.method).to eq('GET') })
+      end
+
+      it 'never guesses a rating from a completed goal or discloses an outcome while on hold' do
+        closed = pursuit.merge(status: 'completed', stage: 'closed')
+        [closed, closed.merge(paused: true, outcome: 'helpful'), closed.merge(forget_pending: true, outcome: 'unhelpful')].each do |item|
+          allow(response).to receive(:body).and_return(
+            Legion::JSON.dump({ data: { pursuits: [item] } }),
+            Legion::JSON.dump({ data: { goal: item } })
+          )
+          agenda = capture_stdout { described_class.start(%w[mind --no-color]) }
+          detail = capture_stdout { described_class.start(%w[goal goal-2 --no-color]) }
+          expect(agenda + detail).not_to match(/work ready|outcome|helpful/i)
+        end
       end
 
       it 'prints work only on an explicit verified detail request' do

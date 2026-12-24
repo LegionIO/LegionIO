@@ -20,6 +20,7 @@ module Legion
 
       OUTCOMES = %w[helpful unhelpful cancelled resolved abandoned disconfirmed kept forgotten retry].freeze
       REVIEW_STAGES = %w[plan work verify].freeze
+      REVIEW_APPROACHES = %w[checklist comparison diagnostic_questions draft].freeze
       REFERENCE = /\A[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}\z/
       CONCEPT_ID = /\A[0-9a-f]{64}\z/
       REPLACEMENT_BYTES = 320
@@ -600,7 +601,7 @@ module Legion
           Array(data[:goals]).each do |goal|
             next show_hold(item: goal, kind: :goal) if held_ids.include?(goal[:id])
 
-            formatter.info(terminal_text(value: "#{goal[:id]} [#{goal[:status]}] #{goal[:content]}"))
+            formatter.info(terminal_text(value: "#{goal[:id]} [#{goal[:status]}] #{goal[:content]}#{agenda_note(item: goal)}"))
           end
           Array(data[:preparations]).each do |item|
             next if held_ids.include?(item[:goal_id])
@@ -611,9 +612,23 @@ module Legion
             next show_hold(item: item, kind: :goal) if held_ids.include?(item[:id])
 
             label = item[:objective] || item[:topic]
-            availability = verified_work?(item: item) ? ' · work ready for review' : ''
-            formatter.info(terminal_text(value: "#{item[:id]} [#{item[:status]} · #{item[:stage]}] #{label}#{availability}"))
+            formatter.info(terminal_text(value: "#{item[:id]} [#{item[:status]} · #{item[:stage]}] #{label}#{agenda_note(item: item)}"))
+            show_withheld_work(item: item)
           end
+        end
+
+        def agenda_note(item:, **)
+          outcome = recorded_outcome(item: item)
+          return " · outcome #{outcome}" unless outcome.empty?
+          return '' unless item.values_at(:status, :stage) == %w[ready feedback] && verified_work?(item: item)
+
+          ' · work ready for review'
+        end
+
+        def recorded_outcome(item:, **)
+          return '' if paused?(item: item)
+
+          activity_text(item: item, fields: %i[outcome])
         end
 
         def show_understanding(summary:, **)
@@ -682,12 +697,35 @@ module Legion
             %w[feedback closed].include?(item[:stage]) && item[:artifact].is_a?(Hash)
         end
 
+        # Completed work can explain why it is hidden. Only a current
+        # owner response can offer another attempt, including in a project.
+        def show_withheld_work(item:, **)
+          return if paused?(item: item) || (item[:source_status] && item[:source_status] != 'current')
+          return if item.key?(:deliverable) && !Legion::CLI::Gaia::REVIEW_APPROACHES.include?(item[:deliverable])
+          return unless item[:verified] == false
+          return unless item[:reason] == 'unsupported_details' && item[:review_status] == 'withheld'
+
+          ready = item.values_at(:status, :stage) == %w[ready feedback]
+          return unless ready || item.values_at(:status, :stage) == %w[completed closed]
+
+          if item[:deliverable] == 'checklist'
+            formatter.warn('Checklist withheld because the cited sources do not support all its details.')
+          else
+            formatter.warn('Work withheld because GAIA could not verify a numeric limit.')
+          end
+          return unless ready && item[:next_action] == 'retry'
+          return unless item[:id].is_a?(String) && Legion::CLI::Gaia::REFERENCE.match?(item[:id])
+
+          formatter.info("To try again, run legion gaia feedback #{item[:id]} retry")
+        end
+
         def show_goal(item:, **)
           formatter.header('GAIA goal')
           fields = {
             'ID'          => terminal_text(value: item[:id]),
             'Status'      => terminal_text(value: item[:status]),
             'Stage'       => terminal_text(value: item[:stage]),
+            'Outcome'     => recorded_outcome(item: item),
             'Objective'   => terminal_text(value: item[:objective] || item[:content]),
             'Why'         => terminal_text(value: item[:why]),
             'Benefit'     => terminal_text(value: item[:benefit]),
@@ -698,9 +736,13 @@ module Legion
           }
           formatter.detail(fields.reject { |_, value| value == '' })
           show_hold(item: item, kind: :goal) if paused?(item: item)
-          formatter.info("Inspect research turns with legion gaia review #{terminal_text(value: item[:id])}") if item[:stage] && !paused?(item: item)
-          if item[:status] == 'blocked' && item[:origin] == 'self' && !paused?(item: item)
-            formatter.info('Work stopped before it passed review. To try again, use legion gaia feedback GOAL_ID retry.')
+          if item[:reason] == 'unsupported_details'
+            show_withheld_work(item: item)
+          elsif !paused?(item: item)
+            formatter.info("Inspect research turns with legion gaia review #{terminal_text(value: item[:id])}") if item[:stage]
+            if item[:status] == 'blocked' && item[:origin] == 'self'
+              formatter.info('Work stopped before it passed review. To try again, use legion gaia feedback GOAL_ID retry.')
+            end
           end
           if verified_work?(item: item) && item[:review_basis] == 'model_and_text_checks'
             formatter.info('Reviewed against the plan and quoted text. Check factual claims before relying on them.')
@@ -735,6 +777,8 @@ module Legion
             'Outcome'   => activity_text(item: goal, fields: %i[outcome])
           }
           formatter.detail(fields.reject { |_, value| value.nil? || value == '' })
+          show_withheld_work(item: goal)
+          show_selection(goal: goal, data: data) if goal[:selection]
           case data[:research_status]
           when 'disabled' then return formatter.info('Research is disabled.')
           when 'withheld' then return formatter.info('Research details are unavailable in this context.')
@@ -756,6 +800,43 @@ module Legion
               show_review_sources(sources: reference[:sources])
             end
           end
+        end
+
+        def show_selection(goal:, data:, **)
+          return if options[:stage] || goal[:scope] != 'standing' || data[:research_withheld]
+          return if data[:research_status] == 'withheld' || goal.values_at(:review_status, :source_status).include?('withheld')
+
+          summary = goal[:selection]
+          return unless summary.is_a?(Hash) && selection_ratings?(summary: summary)
+
+          before = summary[:reviewed_approach]
+          after = goal[:approach]
+          return unless [before, after].all? { |name| Legion::CLI::Gaia::REVIEW_APPROACHES.include?(name) }
+
+          previous, current = [before, after].map { |name| name.tr('_', ' ') }
+          if summary[:basis] == 'revised_after_feedback'
+            return if before == after || summary[:helpful].positive?
+
+            formatter.info("After your feedback, GAIA switched from #{previous} to #{current}.")
+          elsif summary[:basis] == 'human_benefit'
+            formatter.info(before == after ? "GAIA kept the #{current} approach." : "Earlier work used #{previous}. This goal uses #{current}.")
+          else
+            return
+          end
+          formatter.detail({
+                             'Previous verified results' => summary[:verified_results],
+                             'Your ratings'              => "#{summary[:helpful]} helpful · #{summary[:unhelpful]} unhelpful",
+                             'Last rating'               => summary[:latest_outcome]
+                           })
+        end
+
+        def selection_ratings?(summary:, **)
+          count, helpful, unhelpful = summary.values_at(:verified_results, :helpful, :unhelpful)
+          return false unless count.is_a?(Integer) && count.positive?
+          return false unless [helpful, unhelpful].all? { |n| n.is_a?(Integer) && n.between?(0, count) }
+          return false unless helpful + unhelpful == count
+
+          (summary[:latest_outcome] == 'helpful' && helpful.positive?) || (summary[:latest_outcome] == 'unhelpful' && unhelpful.positive?)
         end
 
         def show_research_turn(turn:, **)

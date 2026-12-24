@@ -225,13 +225,16 @@ module Legion
 
           record_cross_region_metric(message) if affinity == :remote
           if use_runner?
-            dispatch_runner(message, runner_class, fn, check_subtask?, generate_task?) do |error:, task_id:|
+            dispatch = dispatch_runner(message, runner_class, fn, check_subtask?, generate_task?) do |error:, task_id:|
               executed = error.nil?
               next if executed || !manual_ack || !delivery_info || terminal_delivery_error?(error: error)
 
               settled = true
               reject_or_retry(delivery_info, metadata, payload, task_id: task_id)
             end
+            # A callback may enter before shutdown closes admission. Leave an
+            # unstarted delivery on its channel for the existing drain to return.
+            return cancel if dispatch == :draining
           else
             runner_class.send(fn, **message)
           end
@@ -281,6 +284,8 @@ module Legion
         def dispatch_runner(message, runner_cls, function, check_subtask, generate_task, &)
           unless extension_dispatch_allowed?
             log.warn "[Subscription] rejecting #{lex_name}/#{function}: extension is not accepting new work"
+            return :draining if manual_ack && Legion::Settings[:client][:shutting_down]
+
             return { success: false, status: 'task.blocked', error: { code: 'extension_quiescing' } }
           end
 

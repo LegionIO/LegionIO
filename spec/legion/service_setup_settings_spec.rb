@@ -2,6 +2,7 @@
 
 require 'spec_helper'
 require 'legion/service'
+require 'legion/llm'
 
 RSpec.describe Legion::Service do
   describe '#setup_settings' do
@@ -83,6 +84,44 @@ RSpec.describe Legion::Service do
       expect(active).not_to receive(:load_directory)
       service.setup_settings
       expect(Legion::Settings.loader).to equal(active)
+    end
+  end
+
+  describe 'routing settings on service reload' do
+    let(:service) { described_class.allocate }
+    let(:routing) { Legion::LLM::Routing::SettingsState }
+
+    before do
+      stub_const('Legion::LLM::Routing::SettingsState', Legion::LLM::Routing::SettingsState.clone)
+      routing.reset!
+      allow(Legion::Settings).to receive(:on_reload)
+      allow(Legion::Readiness).to receive(:mark_ready)
+      allow(service).to receive(:preload_llm_providers)
+      allow(Legion::LLM).to receive(:start)
+      service.instance_variable_set(:@reloading, true)
+    end
+
+    it 'updates new requests while leaving the previous generation unchanged' do
+      original = routing.current
+      before = original.input_framing_overhead_tokens
+      Legion::Settings.with_overlay(llm: { router: { input_framing_overhead_tokens: before + 10 } }) do
+        service.setup_llm
+        expect(routing.current.input_framing_overhead_tokens).to eq(before + 10)
+        expect(routing.current.generation).to eq(original.generation + 1)
+        expect(original.input_framing_overhead_tokens).to eq(before)
+      end
+    end
+
+    it 'keeps the ordinary reload callback when the first request arrives after a restart' do
+      2.times { service.setup_llm }
+      expect(Legion::Settings).to have_received(:on_reload).once
+    end
+
+    it 'does not start the replacement on a rejected snapshot' do
+      allow(routing).to receive(:reload!).and_return(false)
+      expect { service.setup_llm }.to raise_error(ArgumentError, /routing settings/)
+      expect(Legion::LLM).not_to have_received(:start)
+      expect(Legion::Readiness).not_to have_received(:mark_ready).with(:llm)
     end
   end
 

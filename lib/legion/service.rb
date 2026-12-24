@@ -500,6 +500,13 @@ module Legion
       require 'legion/llm'
       Legion::Settings.register_library(:llm, Legion::LLM::Settings.default)
       preload_llm_providers
+      if @reloading
+        # A forced settings load does not fire the ordinary reload callback.
+        routing = Legion::LLM::Routing::SettingsState
+        routing.current # Install the callback if no request has run yet.
+        updated = routing.reload!(llm_settings: Legion::Settings[:llm], extension_settings: Legion::Settings[:extensions])
+        raise ArgumentError, 'Invalid routing settings on reload' unless updated
+      end
       Legion::LLM.start
       Legion::Readiness.mark_ready(:llm)
       log.info 'Legion::LLM started'

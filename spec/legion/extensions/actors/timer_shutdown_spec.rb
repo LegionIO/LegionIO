@@ -154,15 +154,38 @@ RSpec.describe Legion::Extensions, 'timer shutdown' do
     expect(instances).to be_empty
   end
 
+  it 'retires a duplicated owner only once when a later shutdown is retried' do
+    first = Legion::Extensions::Actors::Every.allocate
+    last = Legion::Extensions::Actors::Every.allocate
+    calls = []
+    first.define_singleton_method(:shutdown) { calls << :first }
+    last.define_singleton_method(:shutdown) do
+      calls << :last
+      raise IOError, 'temporary close failure' if calls.count(:last) == 1
+    end
+    instances.push(first, first, last)
+
+    expect { described_class.shutdown }.to raise_error(IOError, 'temporary close failure')
+    expect(instances).to eq([last])
+    described_class.shutdown
+    expect(instances).to be_empty
+    expect(calls).to eq(%i[first last last])
+  end
+
   it 'retains an overdue timer for a second drain attempt' do
     actor = busy_actor(base: Legion::Extensions::Actors::Every)
+    retired = []
+    actor.define_singleton_method(:shutdown) { retired << timer_drained? }
     result = Legion::Settings.with_overlay(extensions: { shutdown_timeout: 0.05 }) { described_class.shutdown }
     expect(result).to eq(:quiescing)
+    expect(retired).to be_empty
     expect(instances).to include(actor)
     release << true
     expect(done.pop(timeout: 1)).to be(true)
     described_class.shutdown
     expect(instances).to be_empty
+    described_class.shutdown
+    expect(retired).to eq([true])
   end
 
   it 'does not start delayed timers or admit queued ticks after cancellation' do

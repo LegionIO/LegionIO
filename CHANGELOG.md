@@ -1,5 +1,12 @@
 # Legion Changelog
 
+## [1.9.73] - 2026-12-24
+
+### Fixed
+- Retire provider timers after their callbacks and jobs drain. Refresh routing settings when the service reloads. Preserve an in-flight lease until release and retry a failed shutdown without retiring earlier owners twice.
+- Leave a manual delivery unacknowledged for the existing channel drain when service shutdown refuses dispatch before the runner starts. Completed work, deliberate skips and retryable errors keep their normal handling.
+- Show saved GAIA outcomes, supported retry instructions and available method-selection evidence in the owner CLI. Explain withheld numeric limits separately from checklist details. Closed work no longer prompts for a second review. Keep JSON output unchanged.
+
 ## [1.9.72] - 2026-12-24
 
 ### Fixed

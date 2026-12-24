@@ -70,6 +70,7 @@ module Legion
         deadline ||= shutdown_start + Legion::Settings[:extensions][:shutdown_timeout]
 
         transition_loaded_extensions(:stopping)
+        @running_instances&.uniq!(&:object_id)
 
         @running_instances&.each do |instance|
           instance.cancel if instance.respond_to?(:cancel)
@@ -110,7 +111,13 @@ module Legion
           return :quiescing
         end
 
-        @running_instances&.clear
+        # Retire each owner only after callbacks and local work drain.
+        # If a later hook fails, retry from that owner without closing earlier ones twice.
+        until @running_instances.nil? || @running_instances.empty?
+          actor = @running_instances.first
+          actor.shutdown if actor.is_a?(Legion::Extensions::Actors::Timed) && actor.respond_to?(:shutdown) && actor.method(:shutdown) != actor.method(:cancel)
+          @running_instances.shift
+        end
 
         transition_loaded_extensions(:stopped) { |name| unregister_capabilities(name) }
         @extensions = nil
