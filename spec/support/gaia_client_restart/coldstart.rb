@@ -207,11 +207,11 @@ class ColdstartReview < ClientRestart
     raise 'A document fabricated human experience' unless PEOPLE.all? { |person| profile(person: person)[:observations].to_i.zero? }
 
     first = visit(person: PEOPLE.first, id: 'first', text: REQUEST, kind: 'clarification')
+    question = @turn.fetch(:guidance)
     File.write('previous-response', first)
     visit(person: PEOPLE[1], id: 'first', text: REQUEST, kind: 'onboarding')
     @server.provider.omit_prompt = true
-    visit(person: PEOPLE.last, id: 'first', text: REQUEST, kind: nil)
-    raise 'Silent control was never offered a question' unless @turn[:guidance].include?(Legion::Gaia::VisibleGrowth::REFERENCE_QUESTION)
+    visit(person: PEOPLE.last, id: 'first', text: REQUEST, kind: nil, omitted: question)
 
     assert_isolation
     { first: topic(person: PEOPLE.first), control: topic(person: PEOPLE[1]) }
@@ -222,9 +222,10 @@ class ColdstartReview < ClientRestart
     File.write('operator.json', Legion::JSON.dump({ extensions: { knowledge: { approved_sources: sources } } }))
   end
 
-  def visit(person:, id:, text:, kind:, **)
+  def visit(person:, id:, text:, kind:, **options)
+    omitted = options.delete(:omitted)
     answer = nil
-    response_id = submit(person: person, id: id, text: text, **) do |response|
+    response_id = submit(person: person, id: id, text: text, **options) do |response|
       answer = Legion::JSON.load(response.body).fetch(:choices).first.fetch(:message).fetch(:content)
     end
     raise 'Unrecorded contact' unless Legion::Gaia.heartbeat.dig(:individuality, :recorded)
@@ -232,7 +233,19 @@ class ColdstartReview < ClientRestart
     expected = kind && Legion::Gaia::VisibleGrowth::PROMPTS.fetch(kind).first
     raise "Unexpected visible outcome for #{id}" unless answer == [ReviewProvider::REPLY, expected].compact.join("\n")
 
-    records = GaiaPartnerSmoke.receipts.select { |row| row[:identity] == @owners.fetch(person) && row[:response_id] == response_id }
+    records = GaiaPartnerSmoke.receipts.select { |row| row[:identity] == @owners.fetch(person) }
+    if omitted
+      # The same first-turn question reached the provider, but only the
+      # ordinary reply reached this reader. No standing advice was applied.
+      same_question = @turn[:guidance] == omitted && omitted.include?(Legion::Gaia::VisibleGrowth::REFERENCE_QUESTION)
+      raise 'Silent control did not receive the same question' unless same_question
+      raise 'Silent control unexpectedly received standing advice' unless @system.empty?
+      raise 'Omitted question received delivery credit' unless records.empty? && dialogue(person: person)[:question].nil?
+
+      return response_id
+    end
+
+    records = records.select { |row| row[:response_id] == response_id }
     raise "Expected one delivery for #{id}" unless records.one? && records.first.values_at(:exchange_id, :delivery_status) == [id, 'sent']
 
     kinds = records.flat_map { |row| row.dig(:selected, :adjustments) }.filter_map { |item| item[:kind] }

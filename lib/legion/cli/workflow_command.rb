@@ -18,7 +18,7 @@ module Legion
       class_option :no_color, type: :boolean, default: false, desc: 'Disable color output'
       class_option :config_dir, type: :string, desc: 'Config directory path'
 
-      check_unknown_options! only: :gaia_review
+      check_unknown_options! only: %i[gaia_review github_eval]
 
       desc 'gaia-review', 'Inspect or enable the ready-goal review through Tasker and Synapse'
       option :status, type: :boolean, desc: 'Inspect the existing workflow without changing it (default)'
@@ -29,28 +29,34 @@ module Legion
       def gaia_review(**)
         require 'legion/workflow/gaia_review'
 
-        out = Legion::CLI::Output::Formatter.new(json:  options[:json] || parent_options&.[](:json),
-                                                 color: !(options[:no_color] || parent_options&.[](:no_color)))
-        if Legion::Logging.current_settings.empty?
-          Legion::CLI::Connection.ensure_logging
-          Legion::Logging.log.reopen($stderr)
+        managed_workflow(installer: Legion::Workflow::GaiaReview, operation: :gaia_review) do |out, mode, result|
+          next show_review_history(out: out, result: result) if mode == :history
+
+          out.detail(result.except(:eligible_workflow_count))
+          show_eligible_workflows(out: out, result: result)
         end
-        modes = %i[status history enable disable].select { |name| options[name] }
-        raise Legion::CLI::Error, 'Choose only one of --status, --history, --enable or --disable' if modes.size > 1
-        raise Legion::CLI::Error, 'Use --dry-run only with --enable or --disable' if options[:dry_run] && (options[:status] || options[:history])
+      end
 
-        mode = modes.first || (options[:dry_run] ? :enable : :status)
-        plan = Legion::Workflow::GaiaReview.new(mode: mode, dry_run: options[:dry_run] == true)
-        result = with_review_data(read_only: %i[status history].include?(mode) || options[:dry_run]) { plan.call }
-        return out.json(result) if out.json_mode
-        return show_review_history(out: out, result: result) if mode == :history
+      desc 'github-eval', 'Schedule configured GitHub repositories for independent Eval checks through Tasker and Synapse'
+      option :status, type: :boolean, desc: 'Inspect the relationship and schedules (default)'
+      option :history, type: :boolean, desc: 'Show the latest poll, evaluation and verified issue reference status'
+      option :limit, type: :numeric, desc: 'Maximum issue reviews to return with --history (defaults to Synapse settings)'
+      option :enable, type: :boolean, desc: 'Enroll the workflow and reconcile the configured repository schedules'
+      option :disable, type: :boolean, desc: 'Stop new polls and deliveries while retaining history'
+      option :dry_run, type: :boolean, desc: 'Preview the change without writing (defaults to enable)'
+      def github_eval(**)
+        require 'legion/workflow/github_eval'
 
-        out.detail(result.except(:eligible_workflow_count))
-        show_eligible_workflows(out: out, result: result)
-      rescue Legion::CLI::Error, Legion::Workflow::GaiaReview::Conflict => e
-        handle_exception(e, level: :warn, operation: :gaia_review)
-        out.error(e.message)
-        raise SystemExit, 1, cause: nil
+        managed_workflow(installer: Legion::Workflow::GithubEval, operation: :github_eval, limit: options[:limit]) do |out, mode, result|
+          out.detail(result.except(:schedules, :issue_reviews))
+          fields = if mode == :history
+                     %i[repository poll_task_id poll_status queued_poll_ids source_task_id evaluation_task_id evaluation_status signal_id outcome]
+                   else
+                     %i[repository schedule_id active interval_seconds planned_interval_seconds overlap_policy planned_overlap_policy action]
+                   end
+          out.table(fields.map(&:to_s), result[:schedules].map { |row| row.values_at(*fields) }) if result[:schedules].any?
+          show_issue_reviews(out: out, report: result.fetch(:issue_reviews)) if mode == :history
+        end
       end
 
       desc 'install FILE', 'Install a workflow from a YAML manifest'
@@ -159,6 +165,29 @@ module Legion
       end
 
       no_commands do
+        def managed_workflow(installer:, operation:, **inputs)
+          out = Legion::CLI::Output::Formatter.new(json:  options[:json] || parent_options&.[](:json),
+                                                   color: !(options[:no_color] || parent_options&.[](:no_color)))
+          if Legion::Logging.current_settings.empty?
+            Legion::CLI::Connection.ensure_logging
+            Legion::Logging.log.reopen($stderr)
+          end
+          modes = %i[status history enable disable].select { |name| options[name] }
+          raise Legion::CLI::Error, 'Choose only one of --status, --history, --enable or --disable' if modes.size > 1
+          raise Legion::CLI::Error, 'Use --dry-run only with --enable or --disable' if options[:dry_run] && (options[:status] || options[:history])
+
+          mode = modes.first || (options[:dry_run] ? :enable : :status)
+          plan = installer.new(mode: mode, dry_run: options[:dry_run] == true, **inputs)
+          result = with_review_data(read_only: %i[status history].include?(mode) || options[:dry_run]) { plan.call }
+          return out.json(result) if out.json_mode
+
+          yield out, mode, result
+        rescue Legion::CLI::Error, installer::Conflict => e
+          handle_exception(e, level: :warn, operation: operation)
+          out.error(e.message)
+          raise SystemExit, 1, cause: nil
+        end
+
         # Enrollment operates on an existing shared catalog. The broader
         # ensure_data path also migrates and opens the private local store.
         def with_review_data(read_only:)
@@ -186,8 +215,19 @@ module Legion
             Legion::Data::Connection.shutdown if opened
           end
         rescue Sequel::Error => e
-          handle_exception(e, level: :error, operation: :gaia_workflow_setup)
+          handle_exception(e, level: :error, operation: :workflow_setup)
           raise Legion::CLI::Error, 'Could not read or update the registered workflow. Check the shared database and extension migrations.', cause: nil
+        end
+      end
+
+      no_commands do
+        def show_issue_reviews(out:, report:)
+          return out.info("Issue reviews unavailable (#{report[:reason]}).") unless report[:available]
+          return out.info('No issue reviews in the current window.') if report[:reviews].empty?
+
+          out.header('Issue references')
+          fields = %i[repository issue_number change_number status eligible_reference source_task_id task_id challenge_id challenge_outcome]
+          out.table(fields.map(&:to_s), report[:reviews].map { |row| row.values_at(*fields) })
         end
 
         def show_eligible_workflows(out:, result:)

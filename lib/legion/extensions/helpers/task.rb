@@ -31,7 +31,8 @@ module Legion
         def task_update(task_id, status, use_database: true, **opts)
           return if task_id.nil? || status.nil?
 
-          fields = opts.slice(:results, :payload, :function_args)
+          fields = opts.slice(:results, :payload, :function_args, :tenant_id, :attempt_id)
+          fields[:token] = opts[:execution_token] if opts[:execution_token]
           fields.delete(:results) if [opts, fields[:results]].grep(Hash).any? { |entry| Legion::TaskOutcomeObserver.private_outcome?(payload: entry) }
           unless use_database && Legion::Settings[:data][:connected]
             return Legion::Transport::Messages::TaskUpdate.new(task_id: task_id, status: status, **fields).publish

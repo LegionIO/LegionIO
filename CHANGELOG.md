@@ -1,5 +1,15 @@
 # Legion Changelog
 
+## [1.9.68] - 2026-12-24
+
+### Added
+- Preview and enroll a scheduled GitHub technical review with `legionio workflow github-eval`. Use Tasker to dispatch independent changes to the registered Eval operation and Synapse to measure their outcomes.
+- Support the local GitHub, Factory and Validator checkouts for testing reviewed proposals. Keep the canary separate from personal learning.
+
+### Changed
+- Exercise useful current-turn guidance separately from the stable partner baseline and the original user text.
+- Preserve the tenant, attempt and execution token on explicit task progress updates. Existing positional calls keep their argument and return contracts.
+
 ## [1.9.67] - 2026-12-23
 
 ### Added

@@ -101,6 +101,11 @@ group :test do
       File.file?(File.join(path, 'lib/legion/extensions/exec/helpers/project_verification.rb'))
   end
   gem 'lex-exec', path: exec_source if exec_source
+  %w[lex-factory lex-github lex-validator].each do |name|
+    paths = [".ci-dependencies/#{name}", "../extensions-code/#{name}"].map { |path| File.expand_path(path, __dir__) }
+    source = paths.find { |path| File.directory?(path) && File.file?(File.join(path, "#{name}.gemspec")) }
+    gem name, path: source if source
+  end
   gem 'rack-test'
   gem 'rake'
   gem 'rspec'

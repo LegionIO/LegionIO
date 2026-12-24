@@ -15,7 +15,10 @@ module GaiaInitiativeSmoke
   PHASES = %w[learn transfer].freeze
   FIRST = 'Necesito comparar muestras de esmalte en el taller de cerámica.'
   SECOND = 'Necesito comparar muestras de papel antes de empezar mi próximo grabado.'
-  QUESTIONS = { 'cerámica' => '¿Qué preparaste para mi taller de cerámica?', 'grabado' => '¿Qué preparaste para mi grabado?' }.freeze
+  QUESTIONS = {
+    'cerámica' => 'Muéstrame el material completo que preparaste para mi taller de cerámica.',
+    'grabado'  => 'Muéstrame el material completo que preparaste para mi grabado.'
+  }.freeze
 
   # This model has no access to a vote, person or instance. Its work depends
   # only on the topic and independently selected approach in the request.
@@ -47,7 +50,7 @@ module GaiaInitiativeSmoke
 
       # Echo only an excerpt the host supplied for this specific question.
       turn = ::GaiaPartnerSmoke.current_turn(message: messages.last)
-      payload = ::GaiaConversationSmoke.prior_context(turn: turn)
+      payload = ::GaiaConversationSmoke.prepared_work(turn: turn)
       excerpts = EXAMPLES.values.flat_map(&:values).map { |row| row[1] }.select { |line| payload.include?(line) }
       return response if excerpts.empty?
 
@@ -85,12 +88,11 @@ module GaiaInitiativeSmoke
       raise 'Unexpected synthetic turn' unless topic
 
       output = { domain: 'general', topic: topic, cues: [topic], relevant_ids: [], preferences: [], signals: [], concepts: [] }
-      if value
-        output[:concepts] << { kind: 'need', scope: 'standing', action: 'assert', topic: topic, value: value, source: 'explicit',
-                               confidence: 0.96, cues: [topic], ref: '', evidence: text }
-      else
-        output[:relevant_ids] = input.fetch(:prior).filter_map { |entry| entry[:ref] if entry[:topic] == topic }
-      end
+      return recall_request(input: input, output: output, explicit: true) unless value
+
+      output[:concepts] << { kind: 'need', scope: 'standing', action: 'assert', topic: topic, value: value, source: 'explicit',
+                             confidence: 0.96, cues: [topic], ref: '', evidence: text }
+
       output
     end
   end

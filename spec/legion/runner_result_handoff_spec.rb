@@ -37,6 +37,7 @@ RSpec.describe Legion::Runner, 'relationship result handoff' do
       String :function_args, text: true
       DateTime :cancelled_at
       String :tenant_id
+      String :execution_token
       Integer :attempt_id
       Integer :function_id
       Integer :parent_id
@@ -202,6 +203,27 @@ RSpec.describe Legion::Runner, 'relationship result handoff' do
       helper.task_update(task_id, 'task.queued', results: result)
       expect(row.refresh[:results]).to eq('previous')
     end
+  end
+
+  it 'records running only for the scheduled execution that owns the task' do
+    scope = { tenant_id: 'blue', attempt_id: 2, execution_token: 'current' }
+    row = Legion::Data::Model::Task[task_id]
+    row.update(scope.merge(status: 'task.queued'))
+
+    [{ attempt_id: 1 }, { tenant_id: 'red' }, { execution_token: 'old' }].each do |mismatch|
+      expect(helper.task_update(task_id, 'task.running', **scope, **mismatch)).to eq(changed: false, status: 'task.skipped')
+      expect(row.refresh[:status]).to eq('task.queued')
+    end
+    expect(helper.task_update(task_id, 'task.running', **scope)).to be(true)
+    expect(row.refresh.values).to include(scope.merge(status: 'task.running'))
+  end
+
+  it 'retains the runner execution scope when a worker forwards a progress update' do
+    expect(Legion::Transport::Messages::TaskUpdate).to receive(:new).with(
+      task_id: task_id, status: 'task.running', tenant_id: 'blue', attempt_id: 2, token: 'current'
+    ).and_return(double(publish: :accepted))
+    result = helper.task_update(task_id, 'task.running', use_database: false, tenant_id: 'blue', attempt_id: 2, execution_token: 'current')
+    expect(result).to eq(:accepted)
   end
 
   describe 'when delivery races another writer' do

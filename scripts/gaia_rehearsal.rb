@@ -141,23 +141,50 @@ module GaiaRehearsal
       current = turn(key: :leaving)
       report = profile
       fact = report.fetch(:concepts).first
-      standing = @system.lines.find { |line| line.include?('Inferred opportunity') && line.include?(fact.fetch(:value)) }
-      raise 'Missing corroborated standing fact' unless standing
+      standing = @system.b.freeze
+      check_opportunity(fact: fact, turn: current)
 
-      checklist = ::GaiaConversationSmoke.verified_artifact(goal: report.fetch(:pursuits).first, turn: current, system: @system,
+      goal = report.fetch(:pursuits).first
+      ::GaiaConversationSmoke.unrequested_artifact(goal: goal, turn: current, system: @system, response_id: @response_id, receipts: receipts)
+      $stdout.write("PASS New question — #{question}\nPASS The relevant opportunity reached this turn without an unsolicited checklist.\n")
+
+      # The original question asks for advice. A separate synthetic request
+      # explicitly asks to see this person's complete prepared work.
+      requested = turn(key: :checklist)
+      raise 'The explicit request changed the standing prefix' unless @system.b == standing
+
+      checklist = ::GaiaConversationSmoke.verified_artifact(goal: goal, turn: requested, system: @system,
                                                             response_id: @response_id, receipts: receipts)
       title, *lines = checklist.lines.map(&:strip)
       excerpt = lines.find { |line| line.include?('oboe') }&.sub(/\s+_+\z/, '')
       raise 'Missing checklist question' unless excerpt
 
-      $stdout.write("PASS New question — #{question}\nPASS Checklist sent as quoted data — #{title} · #{excerpt}\n")
+      $stdout.write("PASS Explicit request — proposed checklist supplied once · #{title} · #{excerpt}\n")
       dinner = turn(key: :dinner)
-      raise 'Standing fact changed' unless @system.scan(standing).one?
+      raise 'The standing prefix changed between unrelated questions' unless @system.b == standing
       raise 'Dinner inherited the checklist' if checklist.lines(chomp: true).reject(&:empty?).any? { |line| @system.include?(line) }
       raise 'Unrelated dinner request inherited task context' unless dinner.fetch(:guidance).empty? && @prior.empty?
 
-      $stdout.write("PASS Dinner — same standing fact, no prior turns, checklist or task instructions.\n")
+      $stdout.write("PASS Dinner — unchanged system bytes, no opportunity, prior turns, checklist or task instructions.\n")
       check_withdrawal(key: :withdraw)
+    end
+
+    def check_opportunity(fact:, turn:, **)
+      raise 'Missing corroborated opportunity' unless fact.values_at(:kind, :source, :evidence_count) == ['opportunity', 'inferred', 2]
+
+      text = "Inferred opportunity · #{fact.fetch(:topic)}\n#{fact.fetch(:value)}"
+      prior = ::GaiaConversationSmoke.prior_context(turn: turn)
+      raise 'Missing or duplicated opportunity on the rehearsal turn' unless prior.scan(text).one? && turn[:guidance].scan(fact[:value]).one?
+      raise 'Opportunity reached standing instructions' if @system.include?(fact[:value]) || @system.match?(/Inferred opportunity|oboe|cañas/i)
+
+      delivered = receipts.select { |row| row[:response_id] == @response_id && row[:delivery_status] == 'sent' }
+      raise 'Missing or duplicate opportunity delivery' unless delivered.one?
+
+      receipt = delivered.first
+      matched = receipt.fetch(:selected).fetch(:adjustments).select do |item|
+        item[:kind] == 'fact' && item[:fact_id] == fact[:id] && receipt.fetch(:adjustment_ids).include?(item[:adjustment_id])
+      end
+      raise 'Wrong opportunity attribution' unless matched.one? && matched.first[:lifetime] == 'turn'
     end
 
     def check_withdrawal(key:, **)

@@ -388,6 +388,47 @@ and its approved project settings. The host development bundle recognizes
 a compatible sibling `lex-exec` checkout. Automatic generation and execution
 of generated specs require their own explicit settings.
 
+### Scheduled GitHub reviews
+
+Use the registered `github.technical.eval` relationship to follow engineering
+evidence independently of a person's preferences. Each configured repository
+gets a Scheduler entry. Tasker delivers accepted changes to Eval. Synapse
+links the source task, evaluation and any review to the same tenant.
+
+Start the daemon with GitHub 0.3.11, Scheduler 0.4.3, Tasker 0.4.3,
+Eval 0.3.18 and Synapse 0.4.45 or compatible later versions on the workers.
+Enable `extensions.github.technical_events.enabled` and
+`extensions.eval.canary.enabled`. Set
+`extensions.github.technical_events.only` to `true` for a collector-only
+installation. List independent projects under
+`extensions.github.technical_events.repositories`. Use
+`excluded_changes` for additional entries such as `LegionIO/LegionIO#265`.
+The collector needs normal GitHub read access to the chosen repositories.
+
+Run these commands from a host connected to the registered task catalog.
+
+```sh
+bundle exec exe/legionio workflow github-eval --enable --dry-run --json
+bundle exec exe/legionio workflow github-eval --enable --json
+bundle exec exe/legionio workflow github-eval --status --json
+bundle exec exe/legionio workflow github-eval --history --limit 50 --json
+```
+
+Review the preview before enabling. Repeating the command reconciles the
+managed schedules without resetting the evidence. Set
+`extensions.github.technical_events.overlap_policy` to `forbid` to wait for
+prior work or `allow_one_stale` to allow one later slot after a stale queued
+delivery. `extensions.scheduler.stale_queue_after_seconds` controls the
+minimum age. Preview changes before applying them. To stop future collection,
+preview with `--disable --dry-run`, then run with `--disable`.
+
+A completed poll proves collection only. Look for an evaluation task, its
+status and a signal ID. Open issues and missing required checks cannot count
+as success. Earlier failures on a recovered change remain historical evidence.
+To review predictions about resolution, also enable the GAIA review described
+above. In `issue_reviews`, distinguish a pending forecast from a graded one
+and verify the specific closing change before using it as a reference.
+
 ### Local GAIA and authenticated deployments
 
 Run the host from this checkout with Bundler. When adjacent GAIA, Mesh, Apollo
