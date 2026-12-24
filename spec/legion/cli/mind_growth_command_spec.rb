@@ -6,6 +6,7 @@ require 'fileutils'
 require 'open3'
 require 'rbconfig'
 require 'tmpdir'
+require 'legion/cache'
 require 'legion/cli/error'
 require 'legion/cli/output'
 require 'legion/cli/mind_growth_command'
@@ -24,9 +25,6 @@ RSpec.describe Legion::CLI::MindGrowth do
 
   before do
     stub_const('Legion::Extensions::MindGrowth::Client', Class.new)
-    stub_const('Legion::Extensions::MindGrowth::Runners::Proposer', Module.new do
-      def self.get_proposal_object(_id); end
-    end)
     stub_const('Legion::Extensions::MindGrowth::Runners::Orchestrator', Module.new do
       def self.post_build_pipeline(**_kwargs); end
     end)
@@ -62,6 +60,15 @@ RSpec.describe Legion::CLI::MindGrowth do
       expect(Legion::CLI::Connection).to have_received(:ensure_settings).with(resolve_secrets: false)
     end
 
+    it 'keeps legacy canary assessments readable without Eval' do
+      cli = described_class.new
+      stub_const('Legion::Extensions::Codegen::Client', Class.new)
+      allow(Legion::Settings).to receive(:dig).with(:extensions, :mind_growth, :canary).and_return({ source: 'operator' })
+      expect(cli).not_to receive(:require).with('legion/extensions/eval')
+      capture_stdout { cli.status }
+      expect(client).to have_received(:growth_status).once
+    end
+
     it 'rejects a missing settings directory instead of inspecting another installation' do
       cli = described_class.new([], { config_dir: ' ' })
       expect { cli.status }.to raise_error(Legion::CLI::Error, /config directory/)
@@ -81,6 +88,184 @@ RSpec.describe Legion::CLI::MindGrowth do
       output = capture_stdout { described_class.start(%w[status --no-color]) }
       expect(output).to include('Local canary', 'already_attempted', 'ambiguous_edit', 'correction_status', 'ready')
       expect(output).not_to include('passed', 'success')
+    end
+
+    it 'shows the parent, decision, evidence counts and unresolved checks without printing raw evidence' do
+      practice = { attempts: 2, cases: 1, focus: 'public_interface', history_id: 'history-id' }
+      result[:canary] = {
+        status: :proposed, candidate_id: 'revision-id', original_candidate_id: 'parent-id', decision_id: 'decision-id',
+        assessment_status: :failed, effect: :unchanged, unresolved_checks: [:public_interface],
+        decision: { strategy: 'statement', comparison: 'static_public_interface', practice: practice, recurring_checks: { checks: ['untrusted label'] } }
+      }
+      text = capture_stdout { described_class.start(%w[status --no-color]) }
+      expect(text).to include('parent-id', 'revision-id', 'decision-id', 'statement', 'attempts', 'cases', 'history-id', 'unresolved_checks', 'failed')
+      expect(text).not_to include('untrusted label')
+      data = Legion::JSON.load(capture_stdout { described_class.start(%w[status --json]) })
+      expect(data.dig(:canary, :decision, :practice)).to eq(practice)
+      expect(data.dig(:canary, :assessment_status)).to eq('failed')
+    end
+
+    context 'when a saved canary has an explicit comparison method' do
+      let(:cli) { described_class.new([], { json: true }) }
+      let(:extensions) { {} }
+
+      before do
+        hide_const('Legion::Extensions::Eval') if defined?(Legion::Extensions::Eval)
+        stub_const('Legion::Extensions::Codegen::Client', Class.new)
+        allow(Legion::Settings).to receive(:[]).and_call_original
+        allow(Legion::Settings).to receive(:[]).with(:extensions).and_return(extensions)
+        allow(Legion::Settings).to receive(:dig).with(:extensions, :mind_growth, :canary).and_return({ comparison: 'static_public_interface' })
+      end
+
+      it 'loads Eval for the stored contract without starting another assessment' do
+        expect(cli).to receive(:require).with('legion/extensions/eval').once
+        expect(client).not_to receive(:compare_candidate)
+        expect(client).not_to receive(:run_growth_cycle)
+        capture_stdout { cli.status }
+        expect(client).to have_received(:growth_status).once
+      end
+
+      it 'withholds the verdict when the optional reviewer is unavailable' do
+        error = LoadError.new
+        allow(error).to receive(:path).and_return('legion/extensions/eval')
+        allow(cli).to receive(:require).with('legion/extensions/eval').and_raise(error)
+        allow(cli).to receive(:handle_exception)
+        report = Legion::JSON.load(capture_stdout { cli.status })
+        expect(report[:canary]).to include(status: 'held', reason: 'eval_unavailable', verified: false)
+        expect(client).not_to have_received(:growth_status)
+      end
+
+      it 'respects the disabled or blocked reviewer' do
+        expect(cli).not_to receive(:require).with('legion/extensions/eval')
+        extensions[:eval] = { enabled: false }
+        expect(Legion::JSON.load(capture_stdout { cli.status }).dig(:canary, :reason)).to eq('eval_disabled')
+        extensions.replace(blocked: ['lex-eval'])
+        expect(Legion::JSON.load(capture_stdout { cli.status }).dig(:canary, :reason)).to eq('eval_blocked')
+        expect(client).not_to have_received(:growth_status)
+      end
+    end
+  end
+
+  describe 'Mind Growth settings' do
+    [
+      [{ mind_growth: false }, 'mind_growth_disabled'],
+      [{ mind_growth: { enabled: false } }, 'mind_growth_disabled'],
+      [{ blocked: ['lex-mind-growth'] }, 'mind_growth_blocked']
+    ].each do |config, reason|
+      it "holds reads, builds and wiring before dispatch for #{config}" do
+        expect(Legion::CLI::Connection).not_to receive(:ensure_cache)
+        expect(Legion::Extensions::MindGrowth::Client).not_to receive(:new)
+        expect(Legion::Extensions::MindGrowth::Runners::Orchestrator).not_to receive(:post_build_pipeline)
+        Legion::Settings.with_overlay(extensions: config) do
+          [%w[status], %w[history], %w[build fixture], %w[wire fixture]].each do |command|
+            output = capture_stdout { described_class.start([*command, '--json']) }
+            expect(Legion::JSON.load(output)).to eq(success: false, error: reason)
+          end
+        end
+      end
+    end
+
+    it 'reports blocked history without requiring the extension or claiming an empty list' do
+      hide_const('Legion::Extensions::MindGrowth')
+      cli = described_class.new
+      expect(cli).not_to receive(:require).with('legion/extensions/mind_growth')
+      Legion::Settings.with_overlay(extensions: { blocked: ['lex-mind-growth'] }) do
+        output = capture_stdout { cli.history }
+        expect(output).to include('Mind growth blocked')
+        expect(output).not_to include('No proposals found')
+      end
+    end
+  end
+
+  describe 'proposal cache lifecycle' do
+    let(:cache) { { enabled: true, driver: 'dalli', server: nil, servers: ['cache.example:11211'], cluster: nil, failback_to_local: true } }
+    let(:local) { { enabled: true, driver: 'dalli', server: nil, servers: [], cluster: nil } }
+
+    before do
+      allow(ENV).to receive(:[]).and_call_original
+      allow(ENV).to receive(:[]).with('LEGION_MODE').and_return('full')
+      allow(Legion::CLI::Connection).to receive(:ensure_cache)
+      allow(Legion::Cache).to receive(:connected?).and_return(false, true)
+      allow(Legion::Cache).to receive(:setup).and_return(true)
+      allow(Legion::Cache).to receive(:shutdown)
+      allow(client).to receive(:list_proposals).and_return(success: true, proposals: [], count: 0)
+    end
+
+    def read_proposals(args)
+      Legion::Settings.with_overlay(cache: cache, cache_local: local) do
+        Legion::JSON.load(capture_stdout { described_class.start([*args, '--json']) })
+      end
+    end
+
+    it 'connects before the first proposal read and closes only its own connection' do
+      expect(Legion::CLI::Connection).to receive(:ensure_cache).ordered
+      expect(Legion::Cache).to receive(:setup).ordered do
+        expect(Legion::Settings[:cache_local][:enabled]).to be(false)
+        expect(Legion::Settings[:cache][:servers]).to eq(cache[:servers])
+        true
+      end
+      expect(client).to receive(:growth_status).ordered.and_return(success: true, proposals: { total: 1 })
+      expect(Legion::Cache).to receive(:shutdown).ordered
+      expect(read_proposals(%w[status]).dig(:proposals, :total)).to eq(1)
+    end
+
+    it 'respects Lite selected by settings when the environment did not select a mode' do
+      allow(ENV).to receive(:[]).with('LEGION_MODE').and_return(nil)
+      Legion::Settings.with_overlay(mode: 'lite') do
+        expect(read_proposals(%w[history])[:success]).to be(true)
+      end
+      expect(Legion::CLI::Connection).not_to have_received(:ensure_cache)
+      expect(Legion::Cache).not_to have_received(:setup)
+    end
+
+    it 'uses an explicitly configured local tier without starting a default shared backend' do
+      cache[:servers] = []
+      local[:server] = 'cache.example'
+      expect(Legion::Cache).to receive(:setup) do
+        expect(Legion::Settings[:cache][:enabled]).to be(false)
+        expect(Legion::Settings[:cache_local][:enabled]).to be(true)
+        true
+      end
+      expect(read_proposals(%w[history])[:success]).to be(true)
+    end
+
+    it 'does not reconfigure or close a connection supplied by its caller' do
+      allow(Legion::Cache).to receive(:connected?).and_return(true)
+      expect(read_proposals(%w[proposals])[:success]).to be(true)
+      expect(Legion::Cache).not_to have_received(:setup)
+      expect(Legion::Cache).not_to have_received(:shutdown)
+    end
+
+    it 'does not guess localhost for empty, disabled, malformed or lite configurations' do
+      cache[:enabled] = false
+      read_proposals(%w[history])
+      cache[:enabled] = true
+      [[], [' '], [':11211'], ['redis:///0']].each do |servers|
+        cache[:servers] = servers
+        read_proposals(%w[history])
+      end
+      cache[:servers] = ['cache.example']
+      allow(ENV).to receive(:[]).with('LEGION_MODE').and_return('lite')
+      read_proposals(%w[history])
+      expect(Legion::CLI::Connection).not_to have_received(:ensure_cache)
+      expect(Legion::Cache).not_to have_received(:setup)
+    end
+
+    it 'withholds a decision when a configured backend cannot be opened' do
+      allow(Legion::Cache).to receive(:setup).and_return(false)
+      expect(client).not_to receive(:approve_proposal)
+      expect(read_proposals(%w[approve fixture])).to eq(success: false, error: 'cache_unavailable')
+      expect(Legion::Cache).to have_received(:shutdown).once
+    end
+
+    it 'records a rejection under the selected profile and reports its cache acknowledgement' do
+      allow(Legion::CLI::Connection).to receive(:settings?).and_return(false)
+      allow(Legion::Settings).to receive(:loaded?).and_return(false)
+      expect(Legion::CLI::Connection).to receive(:config_dir=).with(__dir__).ordered
+      expect(Legion::Cache).to receive(:setup).ordered.and_return(true)
+      expect(client).to receive(:reject_proposal).with(proposal_id: 'fixture', reason: nil).ordered
+                                                 .and_return(success: true, status: :rejected, manual_decision: :rejected, cache_saved: true)
+      expect(read_proposals(['reject', 'fixture', '--config-dir', __dir__])).to include(manual_decision: 'rejected', cache_status: 'acknowledged')
     end
   end
 
@@ -181,87 +366,101 @@ RSpec.describe Legion::CLI::MindGrowth do
     end
   end
 
-  describe '#approve' do
+  describe 'owner review' do
     let(:proposal_id) { 'deadbeef-0000-0000-0000-000000000000' }
-
-    context 'when approved' do
-      let(:result) { { success: true, approved: true, auto_approved: false } }
-
-      before { allow(client).to receive(:evaluate_proposal).with(proposal_id: proposal_id).and_return(result) }
-
-      it 'shows approval status' do
-        output = capture_stdout { described_class.start(['approve', proposal_id, '--no-color']) }
-        expect(output).to include('approved')
-      end
-
-      it 'truncates id to 8 chars in output' do
-        output = capture_stdout { described_class.start(['approve', proposal_id, '--no-color']) }
-        expect(output).to include('deadbeef')
-      end
-
-      it 'outputs JSON when --json is passed' do
-        output = capture_stdout { described_class.start(['approve', proposal_id, '--json']) }
-        parsed = JSON.parse(output, symbolize_names: true)
-        expect(parsed[:success]).to eq(true)
-      end
-    end
-  end
-
-  describe '#reject_proposal' do
-    let(:proposal_id) { 'feedcafe-0000-0000-0000-000000000000' }
-
-    context 'when proposal exists' do
-      let(:fake_proposal) do
-        obj = Object.new
-        def obj.transition!(status); end
-        obj
-      end
-
-      before do
-        allow(Legion::Extensions::MindGrowth::Runners::Proposer)
-          .to receive(:get_proposal_object).with(proposal_id).and_return(fake_proposal)
-      end
-
-      it 'transitions proposal to rejected' do
-        expect(fake_proposal).to receive(:transition!).with(:rejected)
-        capture_stdout { described_class.start(['reject', proposal_id, '--no-color']) }
-      end
-
-      it 'shows success message' do
-        allow(fake_proposal).to receive(:transition!)
-        output = capture_stdout { described_class.start(['reject', proposal_id, '--no-color']) }
-        expect(output).to include('rejected')
-      end
-
-      it 'outputs JSON when --json is passed' do
-        allow(fake_proposal).to receive(:transition!)
-        output = capture_stdout { described_class.start(['reject', proposal_id, '--json']) }
-        parsed = JSON.parse(output, symbolize_names: true)
-        expect(parsed[:success]).to eq(true)
-        expect(parsed[:status]).to eq('rejected')
-      end
+    let(:approval) do
+      { success: true, proposal_id: proposal_id, status: :approved, manual_decision: :approved,
+        score_source: :supplied, passing_evaluation: true, cache_saved: true }
     end
 
-    context 'when proposal is not found' do
-      before do
-        allow(Legion::Extensions::MindGrowth::Runners::Proposer)
-          .to receive(:get_proposal_object).with(proposal_id).and_return(nil)
-      end
+    before do
+      allow(client).to receive(:approve_proposal).with(proposal_id: proposal_id).and_return(approval)
+      expect(client).not_to receive(:evaluate_proposal)
+      expect(client).not_to receive(:build_extension)
+    end
 
-      it 'shows a not-found warning' do
-        output = capture_stdout { described_class.start(['reject', proposal_id, '--no-color']) }
-        expect(output).to include('not found')
-      end
+    it 'records an explicit owner decision and shows only the existing evaluation' do
+      output = capture_stdout { described_class.start(['approve', proposal_id, '--no-color']) }
+      expect(client).to have_received(:approve_proposal).once
+      expect(output).to include(proposal_id, 'manual_decision', 'approved', 'supplied', 'passed', 'acknowledged')
+    end
+
+    it 'distinguishes fallback scores and unconfirmed cache writes' do
+      approval.merge!(score_source: :fallback, passing_evaluation: false, cache_saved: false)
+      output = capture_stdout { described_class.start(['approve', proposal_id, '--json']) }
+      expect(output.lines.size).to eq(1)
+      expect(Legion::JSON.load(output)).to include(manual_decision: 'approved', evaluation_status: 'unmeasured',
+                                                   cache_status: 'unconfirmed', passing_evaluation: false, cache_saved: false)
+      text = capture_stdout { described_class.start(['approve', proposal_id, '--no-color']) }
+      expect(text).to include('unmeasured', 'unconfirmed')
+      expect(text).not_to include('passed', 'acknowledged')
+    end
+
+    it 'does not infer measurement or cache persistence from a legacy response' do
+      approval.replace(success: true, proposal_id: proposal_id, status: :approved)
+      output = capture_stdout { described_class.start(['approve', proposal_id, '--json']) }
+      expect(Legion::JSON.load(output)).to include(evaluation_status: 'unmeasured', cache_status: 'unconfirmed')
+    end
+
+    it 'submits rejection and its reason through governance independently of the evaluation' do
+      result = approval.merge(status: :rejected, manual_decision: :rejected, score_source: :model, passing_evaluation: false, reason: 'Out of scope')
+      expect(client).to receive(:reject_proposal).with(proposal_id: proposal_id, reason: 'Out of scope').once.and_return(result)
+      output = capture_stdout { described_class.start(['reject', proposal_id, '--reason', 'Out of scope', '--json']) }
+      expect(Legion::JSON.load(output)).to include(proposal_id: proposal_id, manual_decision: 'rejected', reason: 'Out of scope',
+                                                   evaluation_status: 'failed', cache_status: 'acknowledged')
+    end
+
+    it 'leaves a passing score visible after an owner rejection' do
+      result = approval.merge(status: :rejected, manual_decision: :rejected)
+      allow(client).to receive(:reject_proposal).with(proposal_id: proposal_id, reason: nil).and_return(result)
+      output = capture_stdout { described_class.start(['reject', proposal_id, '--no-color']) }
+      expect(output).to include('rejected', 'passed', 'acknowledged')
+    end
+
+    it 'reports an unknown proposal as an error without fabricating a decision' do
+      allow(client).to receive(:reject_proposal).and_return(success: false, error: :not_found)
+      output = capture_stdout { described_class.start(['reject', proposal_id, '--json']) }
+      expect(Legion::JSON.load(output)).to eq(success: false, error: 'not_found')
+      expect(capture_stdout { described_class.start(['reject', proposal_id, '--no-color']) }).to include('not found')
     end
   end
 
   describe '#build' do
     let(:proposal_id) { 'b00b1e00-0000-0000-0000-000000000000' }
 
+    before do
+      stub_const('Legion::Extensions::Exec::Runners::Bundler', Module.new)
+      stub_const('Legion::Extensions::Codegen::Client', Class.new)
+    end
+
+    it 'holds an approved build on older clients instead of invoking an unchecked builder' do
+      expect(client).not_to receive(:build_extension)
+      output = capture_stdout { described_class.start(['build', proposal_id, '--json']) }
+      expect(Legion::JSON.load(output)).to eq(success: false, error: 'verified_build_unavailable')
+    end
+
+    it 'respects the disabled verifier and blocked editor even when the modules are loaded' do
+      allow(client).to receive(:build_approved_extension)
+      [{ exec: { enabled: false } }, { blocked: ['lex-codegen'] }].zip(%w[exec_disabled codegen_blocked]).each do |config, reason|
+        Legion::Settings.with_overlay(extensions: config) do
+          output = capture_stdout { described_class.start(['build', proposal_id, '--json']) }
+          expect(Legion::JSON.load(output)).to include(success: false, error: reason)
+        end
+      end
+      expect(client).not_to have_received(:build_approved_extension)
+    end
+
+    it 'reports a finished verification without claiming activation' do
+      allow(client).to receive(:build_approved_extension).and_return(success: true, proposal: { status: :passing })
+      output = capture_stdout { described_class.start(['build', proposal_id, '--no-color']) }
+      expect(output).to include('Build pipeline passed')
+      expect(output).not_to include('activated')
+    end
+
     context 'when build succeeds' do
       let(:result) { { success: true, pipeline: { stage: 'scaffold', status: :running } } }
 
-      before { allow(client).to receive(:build_extension).with(proposal_id: proposal_id).and_return(result) }
+      before { allow(client).to receive(:build_approved_extension).with(proposal_id: proposal_id).and_return(result) }
 
       it 'shows build started message' do
         output = capture_stdout { described_class.start(['build', proposal_id, '--no-color']) }
@@ -278,11 +477,24 @@ RSpec.describe Legion::CLI::MindGrowth do
     context 'when build fails' do
       let(:result) { { success: false, error: 'proposal not approved' } }
 
-      before { allow(client).to receive(:build_extension).with(proposal_id: proposal_id).and_return(result) }
+      before { allow(client).to receive(:build_approved_extension).with(proposal_id: proposal_id).and_return(result) }
 
       it 'shows failure warning' do
         output = capture_stdout { described_class.start(['build', proposal_id, '--no-color']) }
         expect(output).to include('Build failed')
+      end
+
+      it 'shows the failed stage when the last error has no reason and keeps raw details out of text' do
+        result.replace(success: false, pipeline: { stage: :failed, errors: [{ stage: :test, error: 'build timeout exceeded' }] })
+        output = capture_stdout { described_class.start(['build', proposal_id, '--no-color']) }
+        expect(output).to include('Build failed: test')
+        expect(output).not_to include('build timeout exceeded')
+      end
+
+      it 'preserves an unknown proposal response without adding a build status' do
+        result.replace(success: false, error: :not_found)
+        output = capture_stdout { described_class.start(['build', proposal_id, '--json']) }
+        expect(Legion::JSON.load(output)).to eq(success: false, error: 'not_found')
       end
     end
   end
@@ -290,6 +502,23 @@ RSpec.describe Legion::CLI::MindGrowth do
   describe '#wire' do
     let(:proposal_id) { 'c0ffee00-0000-0000-0000-000000000000' }
     let(:orchestrator) { Legion::Extensions::MindGrowth::Runners::Orchestrator }
+
+    it 'requires an explicit phase to be checked against the approved registration' do
+      stub_const('Legion::Extensions::MindGrowth::Runners::Orchestrator', Module.new do
+        def self.post_build_pipeline(proposal_id:, expected_phase: nil, **)
+          { proposal_id: proposal_id, phase: expected_phase, activated: false, reason: :phase_not_registered }
+        end
+      end)
+
+      output = capture_stdout { described_class.start(['wire', proposal_id, '--phase', 'verify', '--json']) }
+      expect(Legion::JSON.load(output)).to include(proposal_id: proposal_id, phase: 'verify', activated: false, reason: 'phase_not_registered')
+    end
+
+    it 'holds the request when an older companion cannot check the explicit phase' do
+      expect(orchestrator).not_to receive(:post_build_pipeline)
+      output = capture_stdout { described_class.start(['wire', proposal_id, '--phase', 'verify', '--json']) }
+      expect(Legion::JSON.load(output)).to include(activated: false, skipped: true, reason: 'phase_check_unavailable')
+    end
 
     context 'when wire and activate succeed' do
       let(:result) { { wire: { success: true }, integration_test: { success: true }, activated: true } }
@@ -356,7 +585,7 @@ RSpec.describe Legion::CLI::MindGrowth do
         success:   true,
         proposals: [
           { id: 'aabbccdd-1111-0000-0000-000000000000', name: 'attention_gate',
-            category: :cognition, status: :approved, created_at: '2026-03-24' },
+            category: :cognition, status: :approved, manual_decision: :approved, score_source: :fallback, created_at: '2026-03-24' },
           { id: 'eeff0011-2222-0000-0000-000000000000', name: 'belief_updater',
             category: :inference, status: :proposed, created_at: '2026-03-23' }
         ],
@@ -372,10 +601,9 @@ RSpec.describe Legion::CLI::MindGrowth do
       expect(output).to include('belief_updater')
     end
 
-    it 'truncates ids to 8 chars in table' do
+    it 'shows the complete actionable ID and separates manual review from score provenance' do
       output = capture_stdout { described_class.start(%w[proposals --no-color]) }
-      expect(output).to include('aabbccdd')
-      expect(output).not_to include('aabbccdd-1111')
+      expect(output).to include('aabbccdd-1111-0000-0000-000000000000', 'MANUAL_DECISION', 'SCORE_SOURCE', 'fallback')
     end
 
     it 'outputs JSON when --json is passed' do
@@ -497,7 +725,7 @@ RSpec.describe Legion::CLI::MindGrowth do
 
     it 'renders proposal history table' do
       output = capture_stdout { described_class.start(%w[history --no-color]) }
-      expect(output).to include('somatic_gate')
+      expect(output).to include('somatic_gate', 'cafe1234-0000-0000-0000-000000000000', 'SCORE_SOURCE')
     end
 
     it 'defaults to limit 50' do

@@ -1,5 +1,12 @@
 # Legion Changelog
 
+## [1.9.71] - 2026-12-24
+
+### Fixed
+- Open the configured proposal cache before Mind Growth reads it. Respect Lite mode and blocked components. Leave a caller’s existing connection open.
+- Show the owner decision, evaluation source and cache acknowledgement separately. Report saved strategy, failed checks and held status without repeating a comparison.
+- Use the approved local build entrypoint and reject a requested phase if the installed extension cannot check it. Report activation in the current process.
+
 ## [1.9.70] - 2026-12-24
 
 ### Added

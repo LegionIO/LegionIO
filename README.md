@@ -429,6 +429,19 @@ local configuration. A successful read can report a failed or unassessed
 candidate. Look at the candidate ID, assessment, remaining checks, effect
 and any held attempt. A static pass alone does not activate code.
 
+Use `legionio ai mind-growth proposals --json` to list visible proposals.
+`history`, `report`, `approve` and `reject` use the same configured store.
+Lite mode does not open an external cache. Owner approval can be unmeasured.
+Only `cache_status: acknowledged` confirms that the cache accepted the
+decision. Check it again in a fresh process when testing persistence.
+
+A local `build ID` requires the approved build capability, an eligible proposal
+and a configured project directory. Exec must be installed and unavailable
+to remote and MCP callers. A successful check does not activate the extension.
+`wire ID` checks registration in the current process. An explicit `--phase`
+must match the registered phase. A CLI process cannot activate code in a
+different process.
+
 ### Scheduled GitHub reviews
 
 Use the registered `github.technical.eval` relationship to follow engineering
