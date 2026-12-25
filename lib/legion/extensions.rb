@@ -5,6 +5,7 @@ require 'legion/readiness'
 require 'legion/service/settings'
 require 'legion/dispatch'
 require 'legion/extensions/core'
+require 'legion/extensions/enabled_path'
 require 'legion/extensions/actors/timed'
 require 'legion/extensions/catalog'
 require 'legion/extensions/handle_registry'
@@ -692,18 +693,6 @@ module Legion
         path = File.join(extension.extension_path, camel_to_snake(const_name))
         Dir.exist?("#{path}/runners") || Dir.exist?("#{path}/actors")
       end
-
-      def enabled_path?(settings_path:, **)
-        config = Legion::Settings[:extensions]
-        Array(settings_path).each do |segment|
-          break unless config.is_a?(Hash)
-
-          config = config[segment.to_sym]
-          return false if config == false || (config.is_a?(Hash) && config.key?(:enabled) && config[:enabled] != true)
-        end
-        true
-      end
-      public :enabled_path?
 
       def required_services_ready?(extension:, ext_name:, **)
         if extension.data_required? && Legion::Settings[:data]&.[](:connected) != true

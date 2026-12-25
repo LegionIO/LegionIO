@@ -1,5 +1,11 @@
 # Legion Changelog
 
+## [1.9.79] - 2026-12-24
+
+### Fixed
+- Use the same extension enablement check during discovery and Mind Growth inspection. An explicit switch must be Boolean true. A disabled or malformed switch cannot load the optional Self catalog. Saved assessments remain available without importing the full extension host.
+- Require Node 0.3.11 alongside Transport 1.4.33 in the release so per-host routes survive a broker session replacement.
+
 ## [1.9.78] - 2026-12-24
 
 ### Fixed

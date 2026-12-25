@@ -2,6 +2,7 @@
 
 require 'legion/cli/connection'
 require 'legion/cli/output'
+require 'legion/extensions/enabled_path'
 require 'legion/json'
 require 'legion/mode'
 require 'legion/readiness'
@@ -260,10 +261,7 @@ module Legion
         extensions = Legion::Settings[:extensions]
         return :agentic_self_blocked if Array(extensions[:blocked]).include?('lex-agentic-self')
 
-        agentic = extensions[:agentic]
-        owner = agentic[:self] if agentic.is_a?(Hash)
-        catalog = owner[:metacognition] if owner.is_a?(Hash)
-        return :agentic_self_disabled if [agentic, owner, catalog].any? { |item| item == false || (item.is_a?(Hash) && item[:enabled] == false) }
+        return :agentic_self_disabled unless Legion::Extensions.enabled_path?(settings_path: %i[agentic self metacognition])
 
         path = "legion/extensions/agentic/self/metacognition/#{component}"
         require path
@@ -430,11 +428,9 @@ module Legion
       end
 
       def growth_restriction(name:, **)
-        extensions = Legion::Settings[:extensions]
-        config = extensions[name]
-        return :"#{name}_disabled" if config == false || (config.is_a?(Hash) && config[:enabled] == false)
+        return :"#{name}_disabled" unless Legion::Extensions.enabled_path?(settings_path: [name])
 
-        :"#{name}_blocked" if Array(extensions[:blocked]).include?("lex-#{name.to_s.tr('_', '-')}")
+        :"#{name}_blocked" if Array(Legion::Settings[:extensions][:blocked]).include?("lex-#{name.to_s.tr('_', '-')}")
       end
 
       # These dependencies are optional for standalone installations.

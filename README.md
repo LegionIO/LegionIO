@@ -487,6 +487,11 @@ local configuration. A successful read can report a failed or unassessed
 candidate. Look at the candidate ID, assessment, remaining checks, effect
 and any held attempt. A static pass alone does not activate code.
 
+The CLI reads the same extension switches as discovery. Omit an optional
+switch to keep its default or set `enabled` to the Boolean `true`. The
+strings `"true"` and `"false"` are invalid for this switch. If the Self
+catalog is disabled, its absence does not erase a saved evaluation.
+
 The status command can read a saved judgment without loading a model.
 The text view identifies a missing capability inventory. With Mind Growth
 0.3.25 or later, look for `measurement_effect` on a measured revision.

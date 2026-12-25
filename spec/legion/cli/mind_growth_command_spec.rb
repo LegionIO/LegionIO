@@ -215,8 +215,10 @@ RSpec.describe Legion::CLI::MindGrowth do
 
       it 'respects the disabled or blocked reviewer' do
         expect(cli).not_to receive(:require).with('legion/extensions/eval')
-        extensions[:eval] = { enabled: false }
-        expect(Legion::JSON.load(capture_stdout { cli.status }).dig(:canary, :reason)).to eq('eval_disabled')
+        [false, 'false', nil].each do |value|
+          extensions[:eval] = { enabled: value }
+          expect(Legion::JSON.load(capture_stdout { cli.status }).dig(:canary, :reason)).to eq('eval_disabled')
+        end
         extensions.replace(blocked: ['lex-eval'])
         expect(Legion::JSON.load(capture_stdout { cli.status }).dig(:canary, :reason)).to eq('eval_blocked')
         expect(client).not_to have_received(:growth_status)
@@ -228,6 +230,8 @@ RSpec.describe Legion::CLI::MindGrowth do
     [
       [{ mind_growth: false }, 'mind_growth_disabled'],
       [{ mind_growth: { enabled: false } }, 'mind_growth_disabled'],
+      [{ mind_growth: { enabled: 'false' } }, 'mind_growth_disabled'],
+      [{ mind_growth: { enabled: nil } }, 'mind_growth_disabled'],
       [{ blocked: ['lex-mind-growth'] }, 'mind_growth_blocked']
     ].each do |config, reason|
       it "holds reads, builds and wiring before dispatch for #{config}" do
@@ -839,9 +843,12 @@ RSpec.describe Legion::CLI::MindGrowth do
 
     [
       [{ agentic: { self: { enabled: false } } }, 'agentic_self_disabled'],
+      [{ agentic: { enabled: 'true' } }, 'agentic_self_disabled'],
+      [{ agentic: { self: { enabled: 'false' } } }, 'agentic_self_disabled'],
+      [{ agentic: { self: { metacognition: { enabled: nil } } } }, 'agentic_self_disabled'],
       [{ blocked: ['lex-agentic-self'] }, 'agentic_self_blocked']
     ].each do |config, reason|
-      it "respects #{reason} even with a previously loaded registry" do
+      it "respects #{config} even with a previously loaded registry" do
         expect(registry).not_to receive(:list_extensions)
         expect(client).not_to receive(:cognitive_profile)
         Legion::Settings.with_overlay(extensions: config) do
