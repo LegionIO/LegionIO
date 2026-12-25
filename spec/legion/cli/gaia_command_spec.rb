@@ -611,6 +611,8 @@ RSpec.describe Legion::CLI::Gaia do
       let(:work) { { stage: 'work', status: 'completed', turns: [turn] } }
       let(:data) { { goal: goal, research_status: 'recorded', research_withheld: false, steps: [work] } }
 
+      before { allow(response).to receive(:[]).with('X-Legion-Project').and_return('orchard') }
+
       def review_reply(**changes)
         allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: data.merge(changes) }))
       end
@@ -631,22 +633,22 @@ RSpec.describe Legion::CLI::Gaia do
 
         it 'shows only the permitted receipts in order before the withholding notice and preserves the owner JSON' do
           review_reply(**report)
-          output = capture_stdout { described_class.start(%w[review goal-2 --stage work --no-color]) }
+          output = capture_stdout { described_class.start(%w[review goal-2 --project orchard --stage work --no-color]) }
           expect(output).to match(/invalid citation.*Work · Attempt 1 · Round 1 · legion-knowledge.*Round 2 · legion-apollo.*no evidence/m)
           expect(output).to match(/Attempt 2 · Round 1 · legion-llm_plexus.*observed.*Stage outcome.*blocked.*Research details are unavailable/m)
           expect(output.scan('Call ID').size).to eq(3)
           expect(output).to include(*calls.map { |row| row[:id] })
           expect(output).not_to match(/Question|Assessment|Source|Current draft|feedback|retry/)
-          expect { described_class.start(%w[review goal-2 --json]) }.to output("#{Legion::JSON.dump(report)}\n").to_stdout
+          expect { described_class.start(%w[review goal-2 --project orchard --json]) }.to output("#{Legion::JSON.dump(report)}\n").to_stdout
         end
 
         it 'does not invent a tool from a reason, another stage or a retired turn' do
           review_reply(**report, steps: [{ stage: 'verify', status: 'closed', turns: [] }])
-          output = capture_stdout { described_class.start(%w[review goal-2 --stage verify --no-color]) }
+          output = capture_stdout { described_class.start(%w[review goal-2 --project orchard --stage verify --no-color]) }
           expect(output).to include('invalid citation', 'Research details are unavailable')
           expect(output).not_to match(/Call ID|Attempt 1|retry|legion-knowledge/)
           review_reply(**report, steps: [work])
-          expect(capture_stdout { described_class.start(%w[review goal-2]) }).not_to match(/runbook|Question|legion-knowledge/)
+          expect(capture_stdout { described_class.start(%w[review goal-2 --project orchard]) }).not_to match(/runbook|Question|legion-knowledge/)
         end
 
         it 'reports only typed reasons on a blocked goal without inferring retry permission from its origin' do
@@ -668,11 +670,11 @@ RSpec.describe Legion::CLI::Gaia do
             view = report.merge(goal: blocked.merge(reason: reason, requires_review: true))
             review_reply(**view)
             %w[goal review].each do |command|
-              out = capture_stdout { described_class.start([command, 'goal-2', '--no-color']) }
+              out = capture_stdout { described_class.start([command, 'goal-2', '--project', 'orchard', '--no-color']) }
               expect(out).to include("Work blocked · #{text}")
               expect(out).not_to include('retry')
             end
-            expect(Legion::JSON.load(capture_stdout { described_class.start(%w[review goal-2 --json]) })).to eq(view)
+            expect(Legion::JSON.load(capture_stdout { described_class.start(%w[review goal-2 --project orchard --json]) })).to eq(view)
           end
         end
 
@@ -691,7 +693,7 @@ RSpec.describe Legion::CLI::Gaia do
           changes.each do |change|
             review_reply(**report, steps: [stage.merge(calls: [calls.first, call.merge(change)])])
             expect do
-              expect { described_class.start(%w[review goal-2 --no-color]) }.to raise_error(SystemExit)
+              expect { described_class.start(%w[review goal-2 --project orchard --no-color]) }.to raise_error(SystemExit)
             end.to output(/\A(?!.*(?:Call ID|private|legion-knowledge|\e|\u202e)).*Invalid GAIA goal review/m).to_stdout
           end
         end
@@ -701,7 +703,7 @@ RSpec.describe Legion::CLI::Gaia do
            { goal: blocked.merge(status: 'ready') }, { steps: [stage.merge(turns: [turn])] }, { steps: [stage.merge(calls: nil)] }].each do |change|
             review_reply(**report, **change)
             expect do
-              expect { described_class.start(%w[review goal-2 --no-color]) }.to raise_error(SystemExit)
+              expect { described_class.start(%w[review goal-2 --project orchard --no-color]) }.to raise_error(SystemExit)
             end.to output(/\A(?!.*(?:Call ID|runbook)).*Invalid GAIA goal review/m).to_stdout
           end
         end
@@ -742,7 +744,8 @@ RSpec.describe Legion::CLI::Gaia do
                      { goal: item.merge(selection: selection.merge(latest_outcome: 'helpful')) }]
           changes.each do |change|
             review_reply(**change)
-            text = capture_stdout { described_class.start(%w[review goal-2 --no-color]) }
+            selector = change.dig(:goal, :scope) == 'project' ? %w[--project orchard] : []
+            text = capture_stdout { described_class.start(['review', 'goal-2', *selector, '--no-color']) }
             expect(text).not_to match(/switched|Last rating|private-label/)
           end
         end
@@ -794,7 +797,7 @@ RSpec.describe Legion::CLI::Gaia do
         second = turn.merge(id: '7' * 64, round: 2, tool: 'legion-apollo-knowledge-query_knowledge',
                             status: 'observed', provided_to: ['work'])
         review_reply(goal: goal.except(:objective).merge(scope: 'project'), steps: [work.merge(turns: [first, second])])
-        output = capture_stdout { described_class.start(%w[review goal-2 --stage work]) }
+        output = capture_stdout { described_class.start(%w[review goal-2 --project orchard --stage work]) }
         expect(output).to match(/project.*2 turns.*Turn 1.*no evidence.*No matching runbook.*Turn 2.*legion-apollo.*Stage outcome.*drafted.*runbook:4/m)
         expect(output).not_to include('Objective')
       end
@@ -830,7 +833,47 @@ RSpec.describe Legion::CLI::Gaia do
           expect { described_class.start(%w[review goal-2]) }.to output(expected).to_stdout
         end
         allow(response).to receive(:code).and_return('409')
-        expect { expect { described_class.start(%w[review goal-2]) }.to raise_error(SystemExit) }.to output(/Research is unavailable/).to_stdout
+        expect do
+          expect { described_class.start(%w[review goal-2]) }.to raise_error(SystemExit)
+        end.to output(/Research is unavailable.*legion gaia mind/).to_stdout
+      end
+
+      it 'keeps the confirmed project in the status command when research is unavailable without fetching another view' do
+        allow(response).to receive(:code).and_return('409')
+        text = capture_stdout do
+          expect { described_class.start(%w[review goal-2 --stage work --project orchard --no-color]) }.to raise_error(SystemExit)
+        end
+        expect(text).to include('Research is unavailable', 'legion gaia goal goal-2 --project orchard')
+        expect(text).not_to match(/gaia mind|runbook|retry/)
+        expect(mock_http).to have_received(:request).once do |request|
+          expect([request.method, request.path, request['X-Legion-Project']]).to eq(['GET', '/api/gaia/goals/goal-2/review/work', 'orchard'])
+        end
+      end
+
+      it 'keeps missing goals neutral and requires project confirmation before offering scoped advice' do
+        allow(response).to receive(:[]).with('X-Legion-Project').and_return(nil)
+        { '404' => 'GAIA could not find this item for you', '409' => 'The daemon did not confirm this project.' }.each do |code, message|
+          allow(response).to receive(:code).and_return(code)
+          output = capture_stdout do
+            expect { described_class.start(%w[review goal-2 --project orchard --json]) }.to raise_error(SystemExit)
+          end
+          expect(Legion::JSON.load(output)).to eq(error: true, message: message)
+        end
+        expect(mock_http).to have_received(:request).twice
+      end
+
+      it 'rejects both directions of a scope mismatch before showing research in text or JSON' do
+        { 'project' => [], 'standing' => %w[--project orchard] }.each do |scope, selector|
+          review_reply(goal: goal.merge(scope: scope))
+          %w[--no-color --json].each do |format|
+            output = capture_stdout do
+              expect { described_class.start(['review', 'goal-2', *selector, format]) }.to raise_error(SystemExit)
+            end
+            expect(output).to include('different research scope')
+            expect(output).not_to match(/release policy|runbook:4|legion-knowledge|retry/)
+          end
+        end
+        expect(mock_http).to have_received(:request).exactly(4).times
       end
 
       it 'keeps Unicode intact and removes terminal escapes from the text report' do
@@ -929,10 +972,12 @@ RSpec.describe Legion::CLI::Gaia do
       it 'shows an explicit source retry on owner reads and preserves their JSON' do
         agenda = { pursuits: [item] }
         review = { goal: item.merge(scope: 'project', deliverable: 'checklist'), research_status: 'withheld', research_withheld: true, steps: [] }
-        [[%w[mind], agenda, agenda], [%w[goal goal-2], { goal: item }, item], [%w[review goal-2], review, review]].each do |args, data, expected|
+        allow(response).to receive(:[]).with('X-Legion-Project').and_return('orchard')
+        views = [[%w[mind], agenda, agenda], [%w[goal goal-2], { goal: item }, item], [%w[review goal-2 --project orchard], review, review]]
+        views.each do |args, data, expected|
           allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: data }))
           text = capture_stdout { described_class.start([*args, '--no-color']) }
-          expect(text).to include(warning, hint)
+          expect(text).to include(warning, args.include?('--project') ? "#{hint} --project orchard" : hint)
           expect(text).not_to match(/numeric limit|Checklist withheld|work ready for review/)
           expect { described_class.start([*args, '--json']) }.to output("#{Legion::JSON.dump(expected)}\n").to_stdout
         end
@@ -963,7 +1008,7 @@ RSpec.describe Legion::CLI::Gaia do
       it 'explains an unsupported limit without inferring the requested format from the chosen approach' do
         item = checklist.except(:deliverable).merge(approach: 'checklist')
         report = { pursuits: [item] }
-        review = { goal: item.merge(scope: 'project'), research_status: 'withheld', research_withheld: true, steps: [] }
+        review = { goal: item.merge(scope: 'standing'), research_status: 'withheld', research_withheld: true, steps: [] }
         allow(response).to receive(:body).and_return(
           Legion::JSON.dump({ data: report }), Legion::JSON.dump({ data: { goal: item } }), Legion::JSON.dump({ data: review })
         )
@@ -994,12 +1039,14 @@ RSpec.describe Legion::CLI::Gaia do
 
       it 'explains a withheld project review before returning and preserves the scoped JSON' do
         review = { goal: checklist.merge(scope: 'project'), research_status: 'withheld', research_withheld: true, steps: [] }
+        allow(response).to receive(:[]).with('X-Legion-Project').and_return('orchard')
         allow(response).to receive(:body).and_return(Legion::JSON.dump({ data: review }))
-        output = capture_stdout { described_class.start(%w[review goal-2 --no-color]) }
-        expect(output).to include('Checklist withheld', 'cited sources', hint, 'Research details are unavailable')
-        expect { described_class.start(%w[review goal-2 --json]) }.to output("#{Legion::JSON.dump(review)}\n").to_stdout
+        output = capture_stdout { described_class.start(%w[review goal-2 --project orchard --no-color]) }
+        expect(output).to include('Checklist withheld', 'cited sources', "#{hint} --project orchard", 'Research details are unavailable')
+        expect { described_class.start(%w[review goal-2 --project orchard --json]) }.to output("#{Legion::JSON.dump(review)}\n").to_stdout
         expect(mock_http).to have_received(:request).twice do |request|
           expect([request.method, request.path]).to eq(['GET', '/api/gaia/goals/goal-2/review'])
+          expect(request['X-Legion-Project']).to eq('orchard')
         end
       end
 

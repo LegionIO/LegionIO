@@ -1,5 +1,10 @@
 # Legion Changelog
 
+## [1.9.80] - 2026-12-24
+
+### Fixed
+- Check the requested scope before displaying GAIA research in text or JSON. When a project review is unavailable, show the command to inspect that goal in the same project.
+
 ## [1.9.79] - 2026-12-24
 
 ### Fixed

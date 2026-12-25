@@ -394,6 +394,10 @@ bundle exec exe/legionio dream --history --project orchard --json
 
 Use the ID of a listed pursuit. The index shows IDs and progress, leaving
 out drafts and source passages. The `mind` report still lists standing goals.
+If research is unavailable, inspect the project's goal with
+`legion gaia goal "$GOAL_ID" --project orchard`. The CLI checks the scope
+of the returned goal before displaying research in text or JSON.
+
 The same selector applies to Coldstart approvals, revocation, concept and
 goal feedback. Before a change the CLI checks for project confirmation on
 `HEAD /api/gaia/status`. This prevents an older service treating the change

@@ -377,8 +377,15 @@ module Legion
             raise Legion::CLI::Error, 'Choose plan, work or verify for --stage' if stage && !Legion::CLI::Gaia::REVIEW_STAGES.include?(stage)
 
             path = ["/api/gaia/goals/#{goal_id}/review", stage].compact.join('/')
-            data = owner_request(path: path, conflict: 'Research is unavailable for this goal. Check its status with legion gaia mind.')
+            guidance = if options[:project]
+                         "Check its status with legion gaia goal #{goal_id} --project #{options[:project]}"
+                       else
+                         'Check its status with legion gaia mind.'
+                       end
+            data = owner_request(path: path, conflict: "Research is unavailable for this goal. #{guidance}")
             goal = owner_item(data: data, key: :goal, id: goal_id)
+            expected = options[:project] ? 'project' : 'standing'
+            raise Legion::CLI::Error, 'GAIA returned a different research scope' unless goal[:scope] == expected
             raise Legion::CLI::Error, 'Research for this goal is on hold.' if paused?(item: goal)
 
             validate_review!(data: data, stage: stage)
@@ -388,9 +395,7 @@ module Legion
 
         def validate_review!(data:, stage:, **)
           goal = data[:goal]
-          unless [true, false].include?(goal[:verified]) && goal.values_at(:status, :stage, :scope).all?(String)
-            raise Legion::CLI::Error, 'Invalid GAIA review goal'
-          end
+          raise Legion::CLI::Error, 'Invalid GAIA review goal' unless [true, false].include?(goal[:verified]) && goal.values_at(:status, :stage).all?(String)
 
           steps = data[:steps]
           valid = data[:research_status].is_a?(String) && steps.is_a?(Array) && steps.all? do |step|
