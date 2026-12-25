@@ -124,8 +124,77 @@ legion mcp                   # MCP server over stdio or streamable HTTP
 curl http://localhost:4567/api/v1/tasks   # REST API (OpenAPI 3.1 spec in legionio-spec)
 ```
 
-Every CLI command supports `--json`. MCP tools are discovered at runtime from
-installed extensions, so the tool list reflects what your deployment can actually do.
+MCP tools are discovered at runtime from installed extensions, so the tool
+list reflects what your deployment can actually do.
+
+### Route Codex and OMP to Astra through LegionIO
+
+Install [lex-llm-openai 0.6.7 or later](https://github.com/LegionIO/lex-llm-openai/pull/17)
+in the proxy's Ruby environment. On the **proxy host, as the OS user running
+LegionIO**, sign in once. Add `--device` on a headless worker.
+
+```sh
+legionio connect chatgpt --instance personal
+legionio connect status --provider chatgpt --instance personal
+```
+
+Choose a name distinct from your OpenAI API-key instances. The extension
+stores and refreshes this login locally. Clients keep using their existing
+LegionIO authorization. No Codex or OMP credentials are imported.
+
+Merge the following into the proxy settings before discovery. TLS verification
+is required. The subscription rejects fixed output limits and prompt-cache
+breakpoints. **These settings apply to the entire daemon.** Use a dedicated
+configuration if other routes require the default ceiling or cache markers.
+
+```json
+{
+  "extensions": { "llm": { "ssl": { "verify": true } } },
+  "llm": {
+    "max_output_tokens": null,
+    "prompt_caching": { "cache_system_prompt": false, "cache_conversation": false }
+  }
+}
+```
+
+Check `GET /api/llm/models/gpt-6.3-astra` on LegionIO after discovery. Look
+for an offering with `provider_family` equal to `openai` and `provider_instance`
+equal to `personal`. Use the exact ID published for your account. All three
+headers below are hard constraints. A missing account or model fails the
+request without switching to another login.
+
+**Codex** uses `POST /v1/responses`. In the existing
+[`model_providers.legionio` configuration](https://learn.chatgpt.com/docs/config-file/config-reference),
+keep the LegionIO base URL ending in `/v1` and `wire_api = "responses"`.
+Merge these entries into the provider's headers.
+
+```toml
+[model_providers.legionio.http_headers]
+X-Legion-Provider = "openai"
+X-Legion-Instance = "personal"
+X-Legion-Model = "gpt-6.3-astra"
+```
+
+**OMP** can use either `openai-responses` or `openai-completions` with the
+same LegionIO `/v1` base URL. Add these fields to the chosen
+[model entry in `models.yml`](https://github.com/can1357/oh-my-pi/blob/v19.1.1/docs/models.md).
+This keeps the pin local to that model.
+
+```yaml
+omitMaxOutputTokens: true
+headers:
+  X-Legion-Provider: openai
+  X-Legion-Instance: personal
+  X-Legion-Model: gpt-6.3-astra
+```
+
+Omit explicit token limits and sampling parameters. The Messages endpoint
+requires `max_tokens`, which this subscription cannot honor.
+
+Local status reports `missing`, `authenticated`, `expired_refreshable` or
+`reauth_required` without refreshing credentials or probing model access.
+Use `legionio connect disconnect chatgpt --instance personal` to remove only
+that login. The same connection commands are available under `legion connect`.
 
 ### How GAIA recognizes a chat turn
 

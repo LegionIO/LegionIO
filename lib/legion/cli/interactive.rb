@@ -48,6 +48,8 @@ module Legion
 
       desc 'init', 'Initialize a new Legion workspace'
       subcommand 'init', Legion::CLI::Init
+      desc 'connect PROVIDER', 'Connect external accounts, including chatgpt --instance NAME'
+      subcommand 'connect', Legion::CLI::ConnectCommand
 
       desc 'tty', 'Launch the rich terminal UI'
       subcommand 'tty', Legion::CLI::Tty

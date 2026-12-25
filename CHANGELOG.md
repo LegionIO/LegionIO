@@ -1,5 +1,11 @@
 # Legion Changelog
 
+## [1.9.81] - 2026-12-25
+
+### Added
+- Connect a named ChatGPT subscription to the LegionIO proxy using browser or device authorization. Inspect local status or disconnect that account through the OpenAI extension.
+- Document and test routing an account's published Astra model through OpenAI Responses and Chat Completions for external clients such as Codex and OMP.
+
 ## [1.9.80] - 2026-12-24
 
 ### Fixed

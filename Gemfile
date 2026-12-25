@@ -42,7 +42,7 @@ end
 gem 'legion-tty', path: '../legion-tty' if File.directory?(File.expand_path('../legion-tty', __dir__))
 
 canonical = File.join(companions, 'lex-llm')
-if File.file?(File.join(canonical, 'lex-llm.gemspec'))
+if File.directory?(canonical) && File.file?(File.join(canonical, 'lex-llm.gemspec'))
   gem 'lex-llm', path: canonical
 elsif File.directory?(File.expand_path('../extensions-ai/lex-llm', __dir__))
   gem 'lex-llm', path: '../extensions-ai/lex-llm'
@@ -50,7 +50,7 @@ end
 
 # Optional development fixture for scripts/gaia_research_smoke.rb.
 plexus = File.expand_path('../extensions-ai/lex-llm-plexus', __dir__)
-gem 'lex-llm-plexus', path: plexus if File.file?(File.join(plexus, 'lex-llm-plexus.gemspec'))
+gem 'lex-llm-plexus', path: plexus if File.directory?(plexus) && File.file?(File.join(plexus, 'lex-llm-plexus.gemspec'))
 
 gem 'lex-llm-ledger', path: '../extensions-ai/lex-llm-ledger' if File.directory?(File.expand_path('../extensions-ai/lex-llm-ledger', __dir__))
 
@@ -58,7 +58,7 @@ gem 'lex-llm-ledger', path: '../extensions-ai/lex-llm-ledger' if File.directory?
 framework = File.directory?(companions) ? [companions] : %w[../extensions-framework ../extensions]
 %w[lex-lex lex-tasker lex-scheduler lex-conditioner lex-transformer].each do |name|
   paths = framework.map { |directory| File.expand_path(File.join(directory, name), __dir__) }
-  path = paths.find { |candidate| File.file?(File.join(candidate, "#{name}.gemspec")) }
+  path = paths.find { |candidate| File.directory?(candidate) && File.file?(File.join(candidate, "#{name}.gemspec")) }
   gem name, path: path if path
 end
 
@@ -76,8 +76,10 @@ if File.directory?(File.expand_path('../extensions-identity/lex-identity-system'
 end
 
 %w[anthropic azure-foundry bedrock gemini mlx ollama openai vertex vllm].each do |provider|
-  provider_path = "../extensions-ai/lex-llm-#{provider}"
-  gem "lex-llm-#{provider}", path: provider_path if File.directory?(File.expand_path(provider_path, __dir__))
+  name = "lex-llm-#{provider}"
+  paths = [File.join(companions, name), File.expand_path("../extensions-ai/#{name}", __dir__)]
+  provider_path = paths.find { |path| File.directory?(path) && File.file?(File.join(path, "#{name}.gemspec")) }
+  gem "lex-llm-#{provider}", path: provider_path if provider_path
 end
 
 group :test do
@@ -88,7 +90,7 @@ group :test do
   { 'lex-codegen' => '../extensions-code', 'lex-eval' => '../extensions' }.each do |name, directory|
     local = File.expand_path("#{directory}/#{name}", __dir__)
     staged = File.expand_path(".ci-dependencies/#{name}", __dir__)
-    source = [staged, local].find { |root| File.file?(File.join(root, "#{name}.gemspec")) }
+    source = [staged, local].find { |root| File.directory?(root) && File.file?(File.join(root, "#{name}.gemspec")) }
     if source
       gem name, path: source
     else
