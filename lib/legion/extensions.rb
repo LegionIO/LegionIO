@@ -1,17 +1,25 @@
 # frozen_string_literal: true
 
 require 'legion/logging'
+require 'legion/readiness'
+require 'legion/service/settings'
+require 'legion/dispatch'
 require 'legion/extensions/core'
+require 'legion/extensions/enabled_path'
+require 'legion/extensions/actors/timed'
 require 'legion/extensions/catalog'
 require 'legion/extensions/handle_registry'
 require 'legion/extensions/permissions'
 require 'legion/runner'
+require 'timeout'
 
 module Legion
   module Extensions
     SUBMODULE_SKIP = %i[VERSION Actor Actors Runners Helpers Transport Data].freeze
 
     class << self
+      include Legion::Logging::Helper
+
       def setup
         hook_extensions
       end
@@ -54,92 +62,133 @@ module Legion
 
       attr_reader :local_tasks
 
-      def shutdown # rubocop:disable Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
-        return nil if @loaded_extensions.nil?
+      def timers_pending?(**)
+        @running_instances&.any? { |actor| actor.is_a?(Legion::Extensions::Actors::Timed) && !actor.timer_drained? } == true
+      end
 
-        deadline = Legion::Settings.dig(:extensions, :shutdown_timeout) || 15
-        shutdown_start = Time.now
+      def shutdown(deadline: nil, initiator: Thread.current, reopen_dispatch: true, **)
+        shutdown_start = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+        deadline ||= shutdown_start + Legion::Settings[:extensions][:shutdown_timeout]
 
         transition_loaded_extensions(:stopping)
+        @running_instances&.uniq!(&:object_id)
+
+        @running_instances&.each do |instance|
+          instance.cancel if instance.respond_to?(:cancel)
+        rescue IOError, SystemCallError, Timeout::Error => e
+          handle_exception(e, level: :warn, operation: :cancel_extension_actor)
+        end
 
         if @subscription_pool
           @subscription_pool.shutdown
-          @subscription_pool.kill unless @subscription_pool.wait_for_termination(5)
+          remaining = deadline - ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+          unless @subscription_pool.wait_for_termination([remaining, 0].max)
+            log.warn 'Subscription workers are still active. Keeping their dependencies open.'
+            return :quiescing
+          end
           @subscription_pool = nil
         end
 
-        # Cancel all running instances (real objects, not new instances)
-        @running_instances&.each do |instance|
-          instance.cancel if instance.respond_to?(:cancel)
-        rescue StandardError => e
-          Legion::Logging.debug "Extension shutdown cancel failed: #{e.message}" if defined?(Legion::Logging)
+        # Stop every producer before waiting. A shared deadline bounds the
+        # entire drain, even when several long-running timers are active.
+        @running_instances&.grep(Legion::Extensions::Actors::Timed)&.each do |actor|
+          next if actor.wait_for_timer(deadline: deadline, initiator: initiator)
+
+          log.warn "Timer callback still active for #{actor.class}. Keeping its dependencies open."
+          return :quiescing
         end
 
-        # Wait for in-flight work to drain, up to deadline
-        remaining = deadline - (Time.now - shutdown_start)
-        if remaining.positive?
-          drain_start = Time.now
-          loop do
-            elapsed = Time.now - drain_start
-            break if elapsed >= remaining
+        @running_instances&.grep(Legion::Extensions::Actors::Callbacks)&.each do |actor|
+          next if actor.wait_for_callbacks(deadline: deadline, initiator: initiator)
 
-            still_active = @running_instances&.any? do |inst|
-              (inst.respond_to?(:channel) && inst.instance_variable_get(:@queue)&.channel&.open?) ||
-                (inst.instance_variable_get(:@timer).respond_to?(:running?) && inst.instance_variable_get(:@timer).running?) ||
-                (inst.instance_variable_get(:@loop) == true)
-            end
-            break unless still_active
+          log.warn "Callback still active for #{actor.class}. Keeping its dependencies open."
+          return :quiescing
+        end
+        drain_remaining_actors(deadline: deadline)
 
-            sleep 0.25
-          end
+        remaining = deadline - ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+        unless Legion::Dispatch.reset!(timeout: [remaining, 0].max, initiator: initiator, reopen: reopen_dispatch)
+          log.warn 'Local jobs are still running. Keeping their dependencies open.'
+          return :quiescing
         end
 
-        # Force-close any channels still open after deadline
-        elapsed = Time.now - shutdown_start
-        if elapsed >= deadline
-          Legion::Logging.warn "Shutdown deadline (#{deadline}s) reached, force-closing remaining actors" if defined?(Legion::Logging)
-          @running_instances&.each do |inst|
-            queue = inst.instance_variable_get(:@queue)
-            queue&.channel&.close if queue&.channel.respond_to?(:close) && queue.channel.open?
-            timer = inst.instance_variable_get(:@timer)
-            timer&.kill if timer.respond_to?(:kill)
-            inst.instance_variable_set(:@loop, false) if inst.instance_variable_defined?(:@loop)
-          rescue StandardError => e
-            Legion::Logging.debug "Force-close failed: #{e.message}" if defined?(Legion::Logging)
-          end
+        # Retire each owner only after callbacks and local work drain.
+        # If a later hook fails, retry from that owner without closing earlier ones twice.
+        until @running_instances.nil? || @running_instances.empty?
+          actor = @running_instances.first
+          actor.shutdown if actor.is_a?(Legion::Extensions::Actors::Timed) && actor.respond_to?(:shutdown) && actor.method(:shutdown) != actor.method(:cancel)
+          @running_instances.shift
         end
-
-        @running_instances&.clear
-
-        Legion::Dispatch.shutdown if defined?(Legion::Dispatch) && Legion::Dispatch.instance_variable_get(:@dispatcher)
 
         transition_loaded_extensions(:stopped) { |name| unregister_capabilities(name) }
-        Legion::Logging.info "Successfully shut down all actors (#{(Time.now - shutdown_start).round(1)}s)"
+        @extensions = nil
+        @packaged_extension_paths = nil
+        @packaged_extension_owner_by_path = nil
+        duration = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - shutdown_start
+        log.info "Successfully shut down all actors (#{duration.round(1)}s)"
       end
 
-      def flush_pending_registrations!
-        return if @pending_registrations.nil? || @pending_registrations.empty?
+      def drain_remaining_actors(deadline:, **)
+        while (remaining = deadline - ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)).positive?
+          active = @running_instances&.any? do |inst|
+            next false if inst.is_a?(Legion::Extensions::Actors::Timed) || inst.is_a?(Legion::Extensions::Actors::Callbacks)
 
-        registrations = @pending_registrations
-        @pending_registrations = nil
+            timer = inst.instance_variable_get(:@timer)
+            (inst.respond_to?(:channel) && inst.instance_variable_get(:@queue)&.channel&.open?) ||
+              (timer.respond_to?(:running?) && timer.running?) || inst.instance_variable_get(:@loop) == true
+          end
+          return unless active
 
-        # Collect all runner hashes into a single batch payload
-        batch = registrations.map(&:opts).compact
-        count = batch.size
-        return if count.zero?
+          sleep [0.25, remaining].min
+        end
 
-        Legion::Transport::Messages::LexRegister.new(
-          function: 'save',
-          opts:     batch
-        ).publish
+        @running_instances&.each do |inst|
+          next if inst.is_a?(Legion::Extensions::Actors::Timed) || inst.is_a?(Legion::Extensions::Actors::Callbacks)
 
-        Legion::Logging.info "[Extensions] flushed #{count} pending registrations (batched)"
-      rescue StandardError => e
-        Legion::Logging.warn "[Extensions] batch flush failed: #{e.message}"
+          queue = inst.instance_variable_get(:@queue)
+          queue&.channel&.close if queue&.channel.respond_to?(:close) && queue.channel.open?
+          timer = inst.instance_variable_get(:@timer)
+          timer&.kill if timer.respond_to?(:kill)
+          inst.instance_variable_set(:@loop, false) if inst.instance_variable_defined?(:@loop)
+        rescue IOError, SystemCallError, Timeout::Error => e
+          handle_exception(e, level: :warn, operation: :force_close_extension_actor)
+        end
+      end
+      private :drain_remaining_actors
+
+      # The transport consumer and local catalogue sync use the same invocation policy.
+      def registration_runners(component:, **)
+        return {} if component.runners.empty?
+
+        transport = component.transport_class
+        runners = component.runners.to_h do |name, info|
+          runner = info.fetch(:runner_module)
+          actor = component.actors[name]
+          route = registration_route(transport: transport, name: name, actor: actor, info: info)
+          remote = !route.nil?
+          methods = info.fetch(:class_methods).to_h do |function, metadata|
+            callable = remote && runner.definition_for(function)&.[](:remote_invocable) != false
+            [function, metadata.slice(:args).merge(remote_invocable: callable)]
+          end
+          attributes = info.slice(:extension_name, :settings_path, :runner_name, :runner_class)
+          attributes[:routing_key] = route
+          exchange = transport.default_exchange_name
+          attributes[:exchange] = exchange if exchange && exchange != component.amqp_prefix
+          [name, attributes.merge(extension_class: component.name, remote_invocable: remote, class_methods: methods)]
+        end
+        names = runners.filter_map { |name, info| name if info[:remote_invocable] }
+        if transport.catalog_routes?(names: names)
+          runners.each do |name, info|
+            info[:exchange] = component.lex_name
+            info[:routing_key] = "#{component.lex_name}.#{name}" if info[:remote_invocable]
+          end
+        end
+        runners
       end
 
       def require_identity_extensions
-        find_extensions.select { |entry| entry[:category] == :identity }.each do |entry|
+        # A preview can run while Settings is replacing the previous profile.
+        find_extensions(refresh: true).select { |entry| entry[:category] == :identity }.each do |entry|
           gem_name = entry[:gem_name]
           ext_settings = extension_settings_for_entry(entry)
 
@@ -161,17 +210,15 @@ module Legion
           timer = inst.instance_variable_get(:@timer)
           timer&.shutdown if timer.respond_to?(:shutdown)
         rescue StandardError => e
-          Legion::Logging.error "pause_actors: #{e.class}: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.error "pause_actors: #{e.class}: #{e.message}"
         end
-        Legion::Logging.warn 'All actors paused' if defined?(Legion::Logging)
+        Legion::Logging.warn 'All actors paused'
       end
 
       def load_phase_extensions(phase_num, entries)
         eligible = entries.filter_map do |entry|
           gem_name = entry[:gem_name]
-          ext_settings = extension_settings_for_entry(entry)
-
-          if ext_settings.is_a?(Hash) && ext_settings.key?(:enabled) && !ext_settings[:enabled]
+          unless enabled_path?(settings_path: entry[:settings_path])
             Legion::Logging.info "Skipping #{gem_name} because it's disabled"
             next
           end
@@ -207,9 +254,9 @@ module Legion
           groups[type].each { |actor| hook_actor(**actor) }
         end
 
+        previous = @local_tasks.length
         hook_subscription_actors_pooled(groups[:subscription]) unless groups[:subscription].empty?
-
-        dispatch_local_actors(@local_tasks) unless @local_tasks.empty?
+        dispatch_local_actors(@local_tasks.drop(previous)) if @local_tasks.length > previous
 
         @pending_actors.clear
       end
@@ -254,7 +301,9 @@ module Legion
         end
       end
 
-      def load_extension(entry) # rubocop:disable Metrics/PerceivedComplexity, Metrics/CyclomaticComplexity, Metrics/AbcSize, Metrics/MethodLength
+      def load_extension(entry) # rubocop:disable Metrics/AbcSize
+        return false unless enabled_path?(settings_path: entry[:settings_path])
+
         ensure_namespace(entry[:const_path]) if entry[:segments].length > 1
         return unless gem_load(entry)
 
@@ -276,36 +325,7 @@ module Legion
           end
         end
 
-        if extension.data_required? && Legion::Settings[:data][:connected] == false
-          Legion::Logging.warn "#{ext_name} requires Legion::Data but isn't enabled, skipping"
-          return false
-        end
-
-        if extension.cache_required? && Legion::Settings[:cache][:connected] == false
-          Legion::Logging.warn "#{ext_name} requires Legion::Cache but isn't enabled, skipping"
-          return false
-        end
-
-        if extension.crypt_required? && Legion::Settings[:crypt][:cs].nil?
-          Legion::Logging.warn "#{ext_name} requires Legion::Crypt but isn't ready, skipping"
-          return false
-        end
-
-        if extension.vault_required? && Legion::Settings[:crypt][:vault][:connected] == false
-          Legion::Logging.warn "#{ext_name} requires Legion::Crypt::Vault but isn't enabled, skipping"
-          return false
-        end
-
-        if extension.llm_required? && (Legion::Settings[:llm].nil? || Legion::Settings[:llm][:connected] == false)
-          Legion::Logging.warn "#{ext_name} requires Legion::LLM but isn't enabled, skipping"
-          return false
-        end
-
-        if extension.respond_to?(:skills_required?) && extension.skills_required? &&
-           !Object.const_defined?('Legion::LLM::Skills', false)
-          Legion::Logging.warn "#{ext_name} requires Legion::LLM::Skills but isn't loaded, skipping"
-          return false
-        end
+        return false unless required_services_ready?(extension: extension, ext_name: ext_name)
 
         has_logger = extension.respond_to?(:log)
         extension.autobuild
@@ -326,17 +346,15 @@ module Legion
           @pending_actors << actor
         end
 
-        autobuild_submodules(extension, has_logger)
+        # Keep actual built components with their package. Discovery evaluates
+        # visibility afresh, including any explicit overrides added on reload.
+        components = [extension]
+        autobuild_submodules(extension, has_logger) { |child| components << child }
+        entry[:tool_components] = components.freeze
         extension.log.info "Loaded v#{extension::VERSION}"
         Legion::Events.emit('extension.loaded', name: ext_name, version: entry[:gem_name])
 
-        require 'legion/transport/messages/lex_register'
-        registration = Legion::Transport::Messages::LexRegister.new(function: 'save', opts: extension.runners)
-        if @pending_registrations
-          @pending_registrations << registration
-        else
-          registration.publish
-        end
+        queue_registrations(components: components)
 
         begin
           if defined?(Legion::Data) && defined?(Legion::Data::Model::DigitalWorker)
@@ -354,7 +372,7 @@ module Legion
             worker.update(updated_at: Time.now) if worker.updated_at
           end
         rescue StandardError => e
-          Legion::Logging.debug "Extensions#load_extension failed to register digital worker for #{ext_name}: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.debug "Extensions#load_extension failed to register digital worker for #{ext_name}: #{e.message}"
           nil
         end
         register_extension_handle(entry[:gem_name], spec: entry[:spec], state: :loaded, loaded_at: Time.now,
@@ -373,14 +391,13 @@ module Legion
         Subscription: :subscription
       }.freeze
 
-      def group_by_phase
-        settings_cats = ::Legion::Settings.dig(:extensions, :categories) || {}
-        categories = default_category_registry.merge(settings_cats)
-        default_phase = 1
+      def group_by_phase(**)
+        config = Legion::Settings[:extensions]
+        categories = config[:categories]
 
         @extensions.group_by do |entry|
-          cat = entry[:category]
-          categories.dig(cat, :phase) || default_phase
+          category = categories[entry[:category]]
+          category&.key?(:phase) ? category[:phase] : config[:default_phase]
         end.sort_by(&:first)
       end
 
@@ -435,7 +452,10 @@ module Legion
 
       def group_pending_actors
         groups = { once: [], poll: [], every: [], loop: [], subscription: [] }
+        seen = Set.new
         @pending_actors.each do |actor|
+          next unless seen.add?(actor.values_at(:extension_name, :settings_path, :actor_name, :actor_class))
+
           type = resolve_actor_type(actor[:actor_class])
           groups[type] << actor
         end
@@ -469,6 +489,8 @@ module Legion
           fallback_policy: :abort,
           **opts
         }
+        return unless actor_admitted?(actor: extension_hash)
+
         extension_hash[:running_class] = if actor_class.ancestors.include? Legion::Extensions::Actors::Subscription
                                            actor_class
                                          else
@@ -521,26 +543,253 @@ module Legion
 
       private
 
-      def autobuild_submodules(extension, has_logger)
-        return unless extension.is_a?(Module)
+      def registration_route(transport:, name:, actor:, info:, **)
+        return unless actor && actor[:actor_class] <= Legion::Extensions::Actors::Subscription
 
-        extension.constants(false).each do |const_name|
-          next if SUBMODULE_SKIP.include?(const_name)
+        klass = actor[:actor_class]
+        return unless klass.remote_invocable && actor_admitted?(actor: actor) && resolve_remote_invocable(**actor)
+        return unless klass.instance_method(:queue).owner == Legion::Extensions::Actors::Subscription
+        # Fixed handlers ignore the function in the envelope. Do not advertise a
+        # multi-function runner through a subscription that selects only one.
+        return if info[:class_methods].size > 1 && %i[runner_function function action].any? { |key| klass.method_defined?(key, false) }
 
-          submod = extension.const_get(const_name, false)
-          next unless submod.is_a?(Module) && submod.respond_to?(:autobuild)
+        transport.runner_routing_key(name: name, actor: actor)
+      end
 
-          autobuild_one_submodule(extension, submod, const_name, has_logger)
-        rescue StandardError => e
-          Legion::Logging.warn "autobuild_submodules: failed for #{extension}::#{const_name} — #{e.message}" if defined?(Legion::Logging)
+      def queue_registrations(components:, **)
+        # Keep separate groups for sibling components with the same runner names.
+        groups = components.map { |component| registration_runners(component: component) }.reject(&:empty?)
+        return if groups.empty?
+
+        if @pending_registrations
+          @pending_registrations.concat(groups)
+        else
+          @pending_registrations = Concurrent::Array.new(groups)
+          flush_pending_registrations!(immediate: true)
         end
       end
 
-      def autobuild_one_submodule(extension, submod, const_name, has_logger)
+      def local_registration_runner(**)
+        return unless extension_handle('lex-lex')&.dispatchable? && Legion::Settings[:data][:connected] == true
+
+        entry = @extensions&.find { |item| item[:gem_name] == 'lex-lex' }
+        component = entry&.dig(:tool_components, 0)
+        actor = component&.actors&.[](:register)
+        return unless actor && actor_admitted?(actor: actor)
+
+        component.runners.dig(:register, :runner_module)
+      end
+
+      def flush_pending_registrations!(immediate: false, transport: true, **)
+        return true unless @pending_registrations
+
+        runner = local_registration_runner unless @pending_registrations.empty?
+        until @pending_registrations.empty?
+          if runner
+            # A competing consumer cannot refresh this process's static cache.
+            # One group per save: reference lex-lex Register.save skips non-Hash batch elements.
+            result = Legion::Runner.run(runner_class: runner, function: 'save', args: { opts: @pending_registrations.first },
+                                        check_subtask: false, generate_task: false)
+            accepted = result[:success] == true && result.dig(:result, :success) == true
+          elsif transport
+            message, count = registration_message(pending: @pending_registrations, immediate: immediate)
+            result = message.publish(publisher_confirm: true, mandatory: true, return_result: true, spool: false)
+            # Older transports publish without a result.
+            accepted = result.nil? || result == true || (result.is_a?(Hash) && result[:accepted] == true && result[:status] == :accepted)
+          else
+            return false
+          end
+          unless accepted
+            raise 'Local extension registration failed' if runner
+
+            log.warn "[Extensions] registration failed, retaining #{@pending_registrations.size} registrations"
+            return false
+          end
+          @pending_registrations.shift(runner ? 1 : count)
+        end
+        @pending_registrations = nil
+        true
+      end
+      public :flush_pending_registrations!
+
+      def registration_message(pending:, immediate:, **)
+        require 'legion/transport/messages/lex_register'
+
+        limit = Legion::Transport::Messages::LexRegister.max_payload_bytes
+        raise ArgumentError, 'transport.max_payload_bytes must be a positive Integer' unless limit.is_a?(Integer) && limit.positive?
+
+        count = pending.size
+        while count.positive?
+          opts = immediate && count == 1 ? pending.first : pending.first(count)
+          message = Legion::Transport::Messages::LexRegister.new(function: 'save', opts: opts)
+          return [message, count] if message.encode_message.bytesize <= limit
+
+          if count > 1
+            count /= 2
+          else
+            pending[0, 1] = split_registration(group: pending.first)
+          end
+        end
+      end
+
+      # Preserve the runner identity on every fragment. A function's signature
+      # must travel intact, so a single oversized signature cannot be split.
+      def split_registration(group:, **)
+        return group.each_slice((group.size + 1) / 2).map(&:to_h) if group.size > 1
+
+        name, runner = group.first
+        methods = runner.fetch(:class_methods)
+        raise Legion::Transport::PayloadTooLarge, 'A single runner function exceeds transport.max_payload_bytes' if methods.size < 2
+
+        methods.each_slice((methods.size + 1) / 2).map { |slice| { name => runner.merge(class_methods: slice.to_h) } }
+      end
+
+      # Depth-first collection of modules responding to `runner_modules`.
+      # Boundary namespaces (Runners, Actor, ...) are pruned, and constants
+      # whose canonical name does not match their position (aliases like
+      # LlmPlexus) are skipped so a module is collected exactly once.
+      def collect_loaded_extension_modules(mod, found)
+        mod.constants(false).each do |const_name|
+          next if SUBMODULE_SKIP.include?(const_name)
+
+          child = mod.const_get(const_name, false)
+          next unless child.is_a?(Module)
+          next unless child.name == "#{mod.name}::#{const_name}"
+
+          found << child if child.respond_to?(:runner_modules)
+          collect_loaded_extension_modules(child, found)
+        end
+      rescue StandardError => e
+        Legion::Logging.warn("[Extensions] loaded_extension_modules scan of #{mod}: #{e.message}")
+      end
+
+      # The lex gem owning a module's namespace: the deepest packaged const
+      # path that is a prefix of the module path (Agentic::Affect::Emotion ->
+      # lex-agentic-affect, Llm::Plexus -> lex-llm-plexus). Returns nil when
+      # no packaged gem owns the namespace.
+      def owner_lex_name(mod, owners: @packaged_extension_owner_by_path)
+        return nil unless owners
+
+        parts = mod.name.to_s.split('::')
+        idx = parts.index('Extensions')
+        return nil unless idx
+
+        (parts.length - 1).downto(idx + 1) do |i|
+          path = "Legion::Extensions::#{parts[(idx + 1)..i].join('::')}"
+          return owners[path] if owners.key?(path)
+        end
+        nil
+      end
+
+      def packaged_lex_names
+        gem_names_for_discovery.filter_map { |spec| spec[:name] if spec[:name].start_with?('lex-') }
+      end
+
+      def packaged_owners(names:, entries: [])
+        by_name = entries.to_h { |entry| [entry[:gem_name], entry] }
+        names.each_with_object({}) do |name, owners|
+          entry = by_name.fetch(name) { build_extension_entry(name, :default, {}, nesting: false) }
+          owners[entry[:const_path]] = name
+        end.freeze
+      end
+
+      def autobuild_submodules(extension, has_logger, &)
+        return unless extension.is_a?(Module)
+
+        find_extensions unless @packaged_extension_paths
+        extension.constants(false).each do |const_name|
+          next if SUBMODULE_SKIP.include?(const_name)
+
+          # Check before const_get can trigger an autoload. A gemspec can also
+          # leave a VERSION-only namespace long before its entry point runs.
+          const_path = "#{extension.name}::#{const_name}"
+          next if @packaged_extension_paths.include?(const_path)
+
+          submod = extension.const_get(const_name, false)
+          next unless submod.is_a?(Module) && submod.name == const_path
+
+          inject_core_into_subextension!(extension, submod, const_name)
+          next unless submod.respond_to?(:autobuild)
+
+          autobuild_one_submodule(extension, submod, const_name, has_logger, &)
+        rescue NoMethodError, ArgumentError, TypeError
+          raise
+        rescue StandardError => e
+          handle_exception(e, level: :warn, operation: :autobuild_submodules, extension: extension.name, submodule: const_name)
+        end
+      end
+
+      # A bundled component can declare its namespace in Ruby or supply files
+      # under its parent's extension path. Actor can also name a shared base class.
+      def inject_core_into_subextension!(extension, submod, const_name)
+        return if submod.respond_to?(:autobuild)
+        return if submod.is_a?(Class)
+
+        has_namespace = %i[Runners Actor Actors].any? do |component|
+          next false unless submod.const_defined?(component, false)
+          next false if submod.autoload?(component, false)
+
+          submod.const_get(component, false).instance_of?(Module)
+        end
+        return unless has_namespace || bundled_component_directory?(extension, const_name)
+
+        submod.extend(Legion::Extensions::Core)
+        log.info "[Core] auto-injected Core into submodule #{submod} of #{extension}"
+      end
+
+      def bundled_component_directory?(extension, const_name)
+        return false unless extension.is_a?(Legion::Extensions::Core) && extension.extension_path
+
+        path = File.join(extension.extension_path, camel_to_snake(const_name))
+        Dir.exist?("#{path}/runners") || Dir.exist?("#{path}/actors")
+      end
+
+      def required_services_ready?(extension:, ext_name:, **)
+        if extension.data_required? && Legion::Settings[:data]&.[](:connected) != true
+          log.warn "#{ext_name} requires Legion::Data but isn't enabled, skipping"
+          return false
+        end
+
+        if extension.cache_required? && Legion::Settings[:cache]&.[](:connected) != true
+          log.warn "#{ext_name} requires Legion::Cache but isn't enabled, skipping"
+          return false
+        end
+
+        if extension.crypt_required? && Legion::Settings[:crypt]&.[](:cs).nil?
+          log.warn "#{ext_name} requires Legion::Crypt but isn't ready, skipping"
+          return false
+        end
+
+        if extension.vault_required? && Legion::Settings[:crypt]&.[](:vault)&.[](:connected) != true
+          log.warn "#{ext_name} requires Legion::Crypt::Vault but isn't enabled, skipping"
+          return false
+        end
+
+        if extension.llm_required? && Legion::Settings[:llm]&.[](:connected) != true
+          log.warn "#{ext_name} requires Legion::LLM but isn't enabled, skipping"
+          return false
+        end
+
+        if extension.respond_to?(:skills_required?) && extension.skills_required? &&
+           !Object.const_defined?('Legion::LLM::Skills', false)
+          log.warn "#{ext_name} requires Legion::LLM::Skills but isn't loaded, skipping"
+          return false
+        end
+
+        true
+      end
+
+      def autobuild_one_submodule(extension, submod, const_name, has_logger, &built)
+        if submod.is_a?(Legion::Extensions::Core)
+          return unless enabled_path?(settings_path: submod.settings_path)
+          return unless required_services_ready?(extension: submod, ext_name: submod.name)
+        end
+
         submod.autobuild
         collect_submodule_actors(submod, has_logger)
         register_submodule_capabilities(extension, submod, const_name)
-        autobuild_submodules(submod, has_logger)
+        built&.call(submod) if submod.is_a?(Legion::Extensions::Core)
+        autobuild_submodules(submod, has_logger, &built)
       end
 
       def collect_submodule_actors(submod, has_logger)
@@ -580,7 +829,7 @@ module Legion
         manifest.write_manifest(gem_name: gem_name, gem_version: gem_version,
                                 alias_name: alias_name, commands: commands)
       rescue StandardError => e
-        Legion::Logging.debug "LexCliManifest write failed for #{gem_name}: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.debug "LexCliManifest write failed for #{gem_name}: #{e.message}"
       end
 
       def build_manifest_commands(extension)
@@ -609,12 +858,51 @@ module Legion
 
         raw.split(',').map(&:strip)
       rescue Gem::MissingSpecError => e
-        Legion::Logging.debug "Extensions#read_gemspec_capabilities could not find spec for #{gem_name}: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.debug "Extensions#read_gemspec_capabilities could not find spec for #{gem_name}: #{e.message}"
         []
       end
 
+      def actor_admitted?(actor:, instance: nil, **)
+        klass = actor[:actor_class]
+        return false if klass.respond_to?(:enabled) && klass.enabled == false
+        return false if instance.respond_to?(:enabled?) && !instance.enabled?
+        return false unless enabled_path?(settings_path: actor[:settings_path])
+
+        owner = actor[:extension]
+        return false if owner.is_a?(Legion::Extensions::Core) && !required_services_ready?(extension: owner, ext_name: actor[:extension_name])
+
+        config = extension_settings_for_actor(actor[:extension_name], actor[:settings_path])
+        return false if config == false || (config.is_a?(Hash) && config.key?(:enabled) && config[:enabled] != true)
+        return true unless config.is_a?(Hash) && actor[:actor_name]
+
+        %i[actors runners].none? do |section|
+          entries = config[section]
+          entry = entries[actor[:actor_name].to_sym] if entries.is_a?(Hash)
+          entry == false || (entry.is_a?(Hash) && entry.key?(:enabled) && entry[:enabled] != true)
+        end
+      end
+
+      def subscription_admitted?(actor:, instance:, **)
+        remote = !instance.respond_to?(:remote_invocable?) || instance.remote_invocable?
+        return true if remote && actor_admitted?(actor: actor, instance: instance) && resolve_remote_invocable(**actor)
+
+        instance.cancel if instance.respond_to?(:cancel)
+        false
+      end
+
       def hook_subscription_actors_pooled(sub_actors)
-        max_channels = Legion::Settings.dig(:transport, :subscription_pool_size) || 16
+        sub_actors = sub_actors.select { |actor| actor_admitted?(actor: actor) }
+        return if sub_actors.empty?
+
+        config = Legion::Settings[:transport]
+        max_channels = config[:subscription_pool_size]
+        timeout = config[:subscription_prepare_timeout]
+        raise ArgumentError, 'subscription_pool_size must be a positive integer' unless max_channels.is_a?(Integer) && max_channels.positive?
+        unless timeout.is_a?(Numeric) && timeout.real? && timeout.finite? && timeout.positive?
+          raise ArgumentError,
+                'subscription_prepare_timeout must be positive'
+        end
+
         prepared = []
 
         # Phase 1: Prepare all consumers (parallel, shared pool)
@@ -623,45 +911,71 @@ module Legion
 
         sub_actors.each do |actor_hash|
           actor_class = actor_hash[:actor_class]
-          ext_name = actor_hash[:extension_name]
           size = resolve_subscription_worker_count(actor_hash)
 
-          unless resolve_remote_invocable(ext_name, actor_hash)
+          unless resolve_remote_invocable(**actor_hash)
             @local_tasks.push(actor_hash)
             next
           end
 
           size.times do
-            entry = { actor_hash: actor_hash, instance: nil }
+            entry = { extension: actor_hash[:extension_name], actor_hash: actor_hash, instance: nil }
             prepared << entry
             @subscription_pool.post do
               instance = actor_class.new
-              instance.prepare if instance.respond_to?(:prepare)
+              next unless subscription_admitted?(actor: actor_hash, instance: instance)
+
               entry[:instance] = instance
-            rescue StandardError => e
-              Legion::Logging.error "Subscription prepare failed for #{ext_name}: #{e.message}" if defined?(Legion::Logging)
+              instance.prepare if instance.respond_to?(:prepare)
+            rescue NotImplementedError, StandardError => e
+              # A pool worker cannot raise directly onto the loading thread.
+              entry[:error] = e
+              handle_exception(e, level: :error, handled: false, operation: :prepare_subscription, extension: entry[:extension])
             end
           end
 
           actor_hash[:running_class] = actor_class
-          @subscription_tasks.push(actor_hash)
         end
 
         @subscription_pool.shutdown
-        @subscription_pool.wait_for_termination(30)
+        unless @subscription_pool.wait_for_termination(timeout)
+          @subscription_pool.kill
+          raise Timeout::Error, 'subscription preparation timed out'
+        end
 
+        activate_prepared_subscriptions(prepared: prepared)
+      rescue NotImplementedError, StandardError
+        # No later phase will own this batch if startup fails.
+        prepared&.each do |entry|
+          entry[:instance].cancel if entry[:instance].respond_to?(:cancel)
+        rescue IOError, SystemCallError, Timeout::Error => e
+          handle_exception(e, level: :warn, operation: :cancel_prepared_subscription, extension: entry[:extension])
+        end
+        raise
+      end
+
+      def activate_prepared_subscriptions(prepared:, **)
         # Phase 2: Activate sequentially (one basic.consume at a time)
         prepared.each do |entry|
+          raise entry[:error] if entry[:error]
+
           next unless entry[:instance]
 
-          begin
-            entry[:instance].activate if entry[:instance].respond_to?(:activate)
-            @running_instances << entry[:instance]
-          rescue StandardError => e
-            ext_name = entry[:actor_hash][:extension_name]
-            Legion::Logging.error "[Subscription] activate failed for #{ext_name}: #{e.message}" if defined?(Legion::Logging)
+          unless subscription_admitted?(actor: entry[:actor_hash], instance: entry[:instance])
+            entry[:instance] = nil
+            next
           end
+
+          entry[:instance].activate if entry[:instance].respond_to?(:activate)
+          @subscription_tasks << entry[:actor_hash] unless @subscription_tasks.last.equal?(entry[:actor_hash])
+        rescue NameError, ArgumentError, TypeError, NotImplementedError
+          raise
+        rescue StandardError => e
+          handle_exception(e, level: :error, operation: :activate_subscription, extension: entry[:extension]) unless entry[:error]
+          entry[:instance].cancel if entry[:instance].respond_to?(:cancel)
+          entry[:instance] = nil
         end
+        @running_instances.concat(prepared.filter_map { |entry| entry[:instance] })
       end
 
       def resolve_subscription_worker_count(actor_hash)
@@ -679,7 +993,9 @@ module Legion
         1
       end
 
-      def resolve_remote_invocable(extension_name, opts = {})
+      public
+
+      def resolve_remote_invocable(extension_name:, **opts)
         ext_settings = extension_settings_for_actor(extension_name, opts[:settings_path])
         runner_name = opts[:actor_name]&.to_sym
 
@@ -706,46 +1022,84 @@ module Legion
         true
       end
 
+      private
+
       def dispatch_local_actors(actors)
-        require 'legion/dispatch'
+        actors.each do |actor|
+          klass = actor.fetch(:actor_class)
+          target = actor[:runner_class]
+          if klass.public_method_defined?(:runner_class, false)
+            instance = klass.new(local_registration: true)
+            next unless actor_admitted?(actor: actor, instance: instance)
 
-        actors.each do |actor_hash|
-          ext_name = actor_hash[:extension_name]
-
-          runner_mod = actor_hash[:runner_class]
-          unless runner_mod
-            actor_str = actor_hash[:actor_class].to_s
-            runner_str = actor_str.sub('::Actor::', '::Runners::')
-            runner_mod = begin
-              Kernel.const_get(runner_str)
-            rescue NameError
-              Legion::Logging.warn "[LocalDispatch] runner not found for #{ext_name}: #{runner_str}" if defined?(Legion::Logging)
+            target = instance.runner_class
+            target = Object.const_get(target, false) if target.is_a?(String)
+            if target != actor[:runner_class] && (klass.public_method_defined?(:runner_function, false) || klass.public_method_defined?(:function, false))
+              actor[:runner_function] = instance.find_function
+            end
+            actor[:runner_class] = target
+          elsif target.nil?
+            path = klass.to_s.sub('::Actor::', '::Runners::')
+            unless Object.const_defined?(path, false)
+              log.warn "[LocalDispatch] runner not found for #{actor[:extension_name]}: #{path}"
               next
             end
+            target = Object.const_get(path, false)
           end
 
-          actor_hash[:runner_module] = runner_mod
-          actor_hash[:running_class] = actor_hash[:actor_class]
-          @running_instances&.push(actor_hash[:actor_class])
-
-          Legion::Logging.info "[LocalDispatch] registered: #{ext_name}/#{actor_hash[:actor_name]}" if defined?(Legion::Logging)
+          # Absorbers and legacy actor actions need an instance. Only runner
+          # modules support the direct invocation contract used by Ingress.
+          actor[:runner_module] = target if target.instance_of?(Module)
+          actor[:running_class] = klass
+          @running_instances&.push(klass)
+          log.info "[LocalDispatch] registered: #{actor[:extension_name]}/#{actor[:actor_name]} target=#{target}"
         end
+        reset_runner_cache
       end
 
       public
 
+      # Every extension unit the framework has built: entry modules and
+      # submodules, at any nesting depth. A module qualifies when it responds
+      # to `runner_modules` (it was autobuilt as an extension/submodule) and an
+      # owning lex gem can be resolved for its namespace. Framework modules
+      # (Core, Builder, ...) have no owning gem and are never listed. The
+      # handle filter applies against the OWNER gem, so Agentic::Affect::Emotion
+      # is filtered against the lex-agentic-affect handle, not a synthesized
+      # lex-agentic-affect-emotion.
       def loaded_extension_modules
         handles = extension_handles
-        active_names = handles.select(&:dispatchable?).map(&:lex_name)
-        constants(false).filter_map do |const_name|
-          mod = const_get(const_name, false)
-          next nil unless mod.is_a?(Module) && mod.respond_to?(:runner_modules)
-          next nil if handles.any? && !active_names.include?(module_lex_name(mod))
+        active_owners = handles.select(&:dispatchable?).to_set { |handle| handle.lex_name.to_s }
+        return [] if handles.any? && active_owners.empty?
+
+        # MCP can inspect loaded modules while a reload is replacing settings.
+        # A reader needs package ownership only. It must never cache the
+        # extension list for the next boot using transient role defaults.
+        owners = @packaged_extension_owner_by_path || packaged_owners(names: packaged_lex_names)
+        found = []
+        collect_loaded_extension_modules(Legion::Extensions, found)
+        found.filter_map do |mod|
+          owner = owner_lex_name(mod, owners: owners)
+          next nil unless owner
+          next nil if handles.any? && !active_owners.include?(owner)
 
           mod
-        rescue StandardError => e
-          Legion::Logging.warn("[Extensions] loaded_extension_modules: #{e.message}") if defined?(Legion::Logging)
-          nil
+        end
+      end
+
+      # A private package may deliberately offer one bundled component or
+      # runner. This supplements tool discovery only, never actor or API scans.
+      def bundled_tool_modules(**)
+        Array(@extensions).each_with_object({}) do |entry, modules|
+          components = entry[:tool_components]
+          next unless components && !components.first.mcp_tools? && extension_handle(entry[:gem_name])&.dispatchable?
+
+          components.each do |component|
+            opted_in = component.method(:mcp_tools?).owner != Legion::Extensions::Core && component.mcp_tools?
+            next unless opted_in || component.runner_modules.any? { |runner| runner.respond_to?(:mcp_tools?) && runner.mcp_tools? }
+
+            modules[component] = entry[:gem_name]
+          end
         end
       end
 
@@ -794,17 +1148,16 @@ module Legion
         end
       end
 
-      def apply_role_filter
-        role = Legion::Settings[:role]
+      def apply_role_filter(entries: @extensions, role: Legion::Settings[:role], **)
         return if role.nil? || role[:profile].nil?
 
         profile = role[:profile].to_sym
-        allowed = allowed_gem_names_for_profile(profile, role)
+        allowed = allowed_gem_names_for_profile(profile, role, entries: entries)
         return if allowed.nil?
 
-        before = @extensions.count
-        @extensions.select! { |entry| allowed.include?(entry[:gem_name]) }
-        Legion::Logging.info "Role profile :#{profile} filtered #{before} -> #{@extensions.count} extensions"
+        before = entries.count
+        entries.select! { |entry| allowed.include?(entry[:gem_name]) }
+        log.info "Role profile :#{profile} filtered #{before} -> #{entries.count} extensions"
       end
 
       def core_extension_names
@@ -850,17 +1203,21 @@ module Legion
            reflection salience temporal tick volition].freeze
       end
 
-      def agentic_extension_names
+      def agentic_extension_names(entries: @extensions, **)
         known_gem_names = (
           core_extension_names + service_extension_names + other_extension_names +
             ai_extension_names + legacy_ai_extension_names
         ).map { |n| "lex-#{n}" }
-        Array(@extensions).reject { |entry| known_gem_names.include?(entry[:gem_name]) }.map { |entry| entry[:gem_name] }
+        Array(entries).reject { |entry| known_gem_names.include?(entry[:gem_name]) }.map { |entry| entry[:gem_name] }
       end
 
       def categorize_and_order(gem_names)
-        ext_settings = ::Legion::Settings[:extensions] || {}
-        categories   = ext_settings[:categories] || default_category_registry
+        ext_settings = Legion::Settings[:extensions]
+        agentic = ext_settings[:agentic] || {}
+        gem_names = gem_names.uniq.reject do |name|
+          name.start_with?('lex-agentic-') && (agentic_blocked?(name, agentic) || !agentic_allowed?(name, agentic))
+        end
+        categories   = ext_settings[:categories]
         lists        = {
           identity: Array(ext_settings[:identity]),
           core:     Array(ext_settings[:core]),
@@ -868,12 +1225,11 @@ module Legion
           gaia:     Array(ext_settings[:gaia])
         }
         ctx = {
-          blocked:     Array(ext_settings[:blocked]),
-          agentic_cfg: ext_settings[:agentic] || {},
-          categories:  categories,
-          gem_set:     gem_names.to_set,
-          ordered:     [],
-          claimed:     Set.new
+          blocked:    Array(ext_settings[:blocked]),
+          categories: categories,
+          gem_set:    gem_names.to_set,
+          ordered:    [],
+          claimed:    Set.new
         }
 
         collect_list_category_gems(lists, ctx)
@@ -895,7 +1251,7 @@ module Legion
         configured_prefixes = begin
           Array(::Legion::Settings.dig(:extensions, :reserved_prefixes))
         rescue StandardError => e
-          Legion::Logging.debug "Extensions#check_reserved_words failed to read reserved_prefixes: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.debug "Extensions#check_reserved_words failed to read reserved_prefixes: #{e.message}"
           []
         end
         reserved_prefixes = configured_prefixes.empty? ? %w[core ai agentic gaia identity] : configured_prefixes
@@ -903,7 +1259,7 @@ module Legion
         configured_words = begin
           Array(::Legion::Settings.dig(:extensions, :reserved_words))
         rescue StandardError => e
-          Legion::Logging.debug "Extensions#check_reserved_words failed to read reserved_words: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.debug "Extensions#check_reserved_words failed to read reserved_words: #{e.message}"
           []
         end
         reserved_words = configured_words.empty? ? %w[transport cache crypt data settings json logging llm rbac legion] : configured_words
@@ -921,13 +1277,26 @@ module Legion
         end
       end
 
-      def find_extensions
-        return @extensions if @extensions
+      def find_extensions(refresh: false, preview_role: nil, **)
+        # The loader has defaults before it reads the installation's role and exclusions.
+        loader = Legion::Settings.get
+        return [] if Legion::Readiness.status[:settings] == false
+        return @extensions if @extensions && !refresh && !preview_role
 
-        all_specs  = gem_names_for_discovery
-        lex_names  = all_specs.select { |s| s[:name].start_with?('lex-') }.map { |s| s[:name] }
-        @extensions = categorize_and_order(lex_names)
-        apply_role_filter
+        lex_names = packaged_lex_names
+        entries = categorize_and_order(lex_names)
+
+        # Filtering changes which gems may run, never which namespaces they own.
+        owner_by_path = packaged_owners(names: lex_names, entries: entries)
+        paths = owner_by_path.keys.to_set.freeze
+        apply_role_filter(entries: entries, role: preview_role || Legion::Settings[:role])
+        return [] unless loader.equal?(Legion::Settings.get)
+        return entries if preview_role
+
+        # Finish filtering before publication. Only boot can replace a completed selection.
+        @packaged_extension_paths = paths if refresh || !@extensions
+        @packaged_extension_owner_by_path = owner_by_path if refresh || !@extensions
+        @extensions = entries if refresh || !@extensions
         @extensions
       end
 
@@ -967,7 +1336,25 @@ module Legion
         lex_name = lex_name_for_runner_class(runner_class)
         return true unless lex_name
 
-        dispatch_allowed?(lex_name)
+        handle = extension_handle(lex_name)
+        return handle.dispatchable? if handle
+        return true unless @running_instances && @packaged_extension_paths
+
+        # A bundled runner follows its nearest packaged owner. A separate
+        # gem filtered by role cannot borrow a broader parent's live handle.
+        path = runner_class.to_s.split('::')
+        boundary = path.index('Extensions')
+        segments = extension_parts_from_const(path, boundary)
+        segments.length.downto(1) do |size|
+          owner = path.first(boundary + 1 + size).join('::')
+          next unless @packaged_extension_paths.include?(owner)
+
+          entry = @extensions&.find { |item| item[:const_path] == owner }
+          return false unless entry && extension_handle(entry[:gem_name])&.dispatchable?
+
+          return enabled_path?(settings_path: Array(entry[:settings_path]) + segments.drop(size))
+        end
+        true
       end
 
       def record_extension_resource(lex_name, resource_type, value)
@@ -1023,7 +1410,7 @@ module Legion
           definitions.each { |d| d[:_runner_module] = generate_yaml_runner(d) }
           definitions
         rescue LoadError => e
-          Legion::Logging.debug "Extensions#load_yaml_agents failed to load agent loader: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.debug "Extensions#load_yaml_agents failed to load agent loader: #{e.message}"
           []
         end
       end
@@ -1103,7 +1490,7 @@ module Legion
         default = File.expand_path('~/.legionio/agents')
         Dir.exist?(default) ? default : nil
       rescue StandardError => e
-        Legion::Logging.debug "Extensions#default_agents_directory failed: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.debug "Extensions#default_agents_directory failed: #{e.message}"
         nil
       end
 
@@ -1131,8 +1518,10 @@ module Legion
             command = func[:command]
             mod.define_method(method_name) do |**kwargs|
               require 'open3'
-              input = defined?(Legion::JSON) ? Legion::JSON.dump(kwargs) : ::JSON.dump(kwargs)
-              stdout, stderr, status = Open3.capture3(command, stdin_data: input)
+              input = Legion::JSON.dump(kwargs)
+              # Authored shell syntax retains shell expansion; invocation values
+              # remain JSON on stdin and are never interpolated into this command.
+              stdout, stderr, status = Open3.capture3('/bin/sh', '-c', command, stdin_data: input)
               { success: status.success?, stdout: stdout, stderr: stderr, exit_code: status.exitstatus }
             end
           when 'http'
@@ -1140,7 +1529,7 @@ module Legion
             mod.define_method(method_name) do |**kwargs|
               require 'net/http'
               uri = URI(url)
-              body = defined?(Legion::JSON) ? Legion::JSON.dump(kwargs) : ::JSON.dump(kwargs)
+              body = Legion::JSON.dump(kwargs)
               response = Net::HTTP.post(uri, body, 'Content-Type' => 'application/json')
               { success: response.is_a?(Net::HTTPSuccess), status: response.code.to_i, body: response.body }
             end
@@ -1155,10 +1544,10 @@ module Legion
         names.map { |n| n.start_with?('lex-') ? n : "lex-#{n}" }
       end
 
-      def allowed_gem_names_for_profile(profile, role)
+      def allowed_gem_names_for_profile(profile, role, entries: @extensions, **)
         case profile
         when :core      then lex_prefix(core_extension_names)
-        when :cognitive then lex_prefix(core_extension_names + agentic_extension_names)
+        when :cognitive then lex_prefix(core_extension_names + agentic_extension_names(entries: entries))
         when :service   then lex_prefix(core_extension_names + service_extension_names + other_extension_names)
         when :dev       then lex_prefix(core_extension_names + ai_extension_names + dev_agentic_names)
         when :custom    then lex_prefix(Array(role[:extensions]).map(&:to_s))
@@ -1170,9 +1559,9 @@ module Legion
           gem_list.each do |gn|
             next unless ctx[:gem_set].include?(gn)
             next if ctx[:blocked].include?(gn)
+            next unless ctx[:claimed].add?(gn)
 
             ctx[:ordered] << build_extension_entry(gn, cat_name, ctx[:categories], nesting: false)
-            ctx[:claimed].add(gn)
           end
         end
       end
@@ -1186,8 +1575,6 @@ module Legion
           matched = gem_names.select { |gn| gn.start_with?(prefix) && !ctx[:claimed].include?(gn) }.sort
           matched.each do |gn|
             next if ctx[:blocked].include?(gn)
-            next if cat_name == :agentic && agentic_blocked?(gn, ctx[:agentic_cfg])
-            next if cat_name == :agentic && !agentic_allowed?(gn, ctx[:agentic_cfg])
 
             ctx[:ordered] << build_extension_entry(gn, cat_name, ctx[:categories], nesting: true)
             ctx[:claimed].add(gn)
@@ -1238,16 +1625,6 @@ module Legion
         true # default to nested if neither found
       rescue Gem::MissingSpecError
         true
-      end
-
-      def default_category_registry
-        {
-          identity: { type: :prefix, tier: 0, phase: 0 },
-          core:     { type: :list,   tier: 1, phase: 1 },
-          ai:       { type: :list,   tier: 2, phase: 1 },
-          gaia:     { type: :list,   tier: 3, phase: 1 },
-          agentic:  { type: :prefix, tier: 4, phase: 1 }
-        }
       end
 
       def agentic_blocked?(gem_name, config)

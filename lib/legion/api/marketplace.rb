@@ -13,7 +13,7 @@ module Legion
 
             Date.parse(date_str.to_s)
           rescue ArgumentError => e
-            Legion::Logging.debug "Marketplace#parse_sunset_date invalid date '#{date_str}': #{e.message}" if defined?(Legion::Logging)
+            Legion::Logging.debug "Marketplace#parse_sunset_date invalid date '#{date_str}': #{e.message}"
             nil
           end
         end
@@ -60,7 +60,7 @@ module Legion
             begin
               Legion::Registry.submit_for_review(params[:name])
             rescue ArgumentError => e
-              Legion::Logging.warn "API POST /api/marketplace/#{params[:name]}/submit: #{e.message}" if defined?(Legion::Logging)
+              Legion::Logging.warn "API POST /api/marketplace/#{params[:name]}/submit: #{e.message}"
               halt 404, { 'Content-Type' => 'application/json' },
                    Legion::JSON.dump({ error: { code: 'not_found', message: e.message } })
             end
@@ -72,7 +72,7 @@ module Legion
             begin
               Legion::Registry.approve(params[:name], notes: body[:notes])
             rescue ArgumentError => e
-              Legion::Logging.warn "API POST /api/marketplace/#{params[:name]}/approve: #{e.message}" if defined?(Legion::Logging)
+              Legion::Logging.warn "API POST /api/marketplace/#{params[:name]}/approve: #{e.message}"
               halt 404, { 'Content-Type' => 'application/json' },
                    Legion::JSON.dump({ error: { code: 'not_found', message: e.message } })
             end
@@ -85,7 +85,7 @@ module Legion
             begin
               Legion::Registry.reject(params[:name], reason: body[:reason])
             rescue ArgumentError => e
-              Legion::Logging.warn "API POST /api/marketplace/#{params[:name]}/reject: #{e.message}" if defined?(Legion::Logging)
+              Legion::Logging.warn "API POST /api/marketplace/#{params[:name]}/reject: #{e.message}"
               halt 404, { 'Content-Type' => 'application/json' },
                    Legion::JSON.dump({ error: { code: 'not_found', message: e.message } })
             end
@@ -98,13 +98,13 @@ module Legion
             sunset = begin
               body[:sunset_date] ? Date.parse(body[:sunset_date].to_s) : nil
             rescue ArgumentError => e
-              Legion::Logging.debug "Marketplace#deprecate invalid sunset_date '#{body[:sunset_date]}': #{e.message}" if defined?(Legion::Logging)
+              Legion::Logging.debug "Marketplace#deprecate invalid sunset_date '#{body[:sunset_date]}': #{e.message}"
               nil
             end
             begin
               Legion::Registry.deprecate(params[:name], successor: body[:successor], sunset_date: sunset)
             rescue ArgumentError => e
-              Legion::Logging.warn "API POST /api/marketplace/#{params[:name]}/deprecate: #{e.message}" if defined?(Legion::Logging)
+              Legion::Logging.warn "API POST /api/marketplace/#{params[:name]}/deprecate: #{e.message}"
               halt 404, { 'Content-Type' => 'application/json' },
                    Legion::JSON.dump({ error: { code: 'not_found', message: e.message } })
             end

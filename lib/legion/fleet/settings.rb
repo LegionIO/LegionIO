@@ -131,8 +131,6 @@ module Legion
       }.freeze
 
       def self.apply!
-        return unless defined?(Legion::Settings)
-
         Legion::Settings.loader.load_module_settings({ fleet: FLEET_DEFAULTS })
         Legion::Settings.loader.load_module_settings({ llm: { routing: LLM_ROUTING_OVERRIDES } })
       end

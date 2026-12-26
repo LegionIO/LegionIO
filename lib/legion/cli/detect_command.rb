@@ -117,7 +117,7 @@ module Legion
           display_pack_recommendations(out)
 
           if results.empty?
-            out.detail('No software detected that maps to Legion extensions.')
+            out.header('No software detected that maps to Legion extensions.')
             return
           end
 
@@ -252,7 +252,7 @@ module Legion
           require 'tty-prompt'
           true
         rescue LoadError => e
-          Legion::Logging.debug("DetectCommand#tty_prompt_available? tty-prompt not available: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.debug("DetectCommand#tty_prompt_available? tty-prompt not available: #{e.message}")
           false
         end
 

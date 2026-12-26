@@ -37,7 +37,7 @@ module Legion
 
             { nodes: nodes, edges: edges }
           rescue StandardError => e
-            Legion::Logging.warn "Workflow#build_relationship_graph failed: #{e.message}" if defined?(Legion::Logging)
+            Legion::Logging.warn "Workflow#build_relationship_graph failed: #{e.message}"
             { nodes: [], edges: [] }
           end
         end

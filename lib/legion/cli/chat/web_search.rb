@@ -86,7 +86,7 @@ module Legion
 
           URI.decode_www_form_component(match[1])
         rescue StandardError => e
-          Legion::Logging.debug("WebSearch#extract_real_url failed: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.debug("WebSearch#extract_real_url failed: #{e.message}")
           nil
         end
 
@@ -99,7 +99,7 @@ module Legion
           require 'legion/cli/chat/web_fetch'
           WebFetch.fetch(url)
         rescue StandardError => e
-          Legion::Logging.debug("WebSearch#fetch_top_result failed for #{url}: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.debug("WebSearch#fetch_top_result failed for #{url}: #{e.message}")
           nil
         end
       end

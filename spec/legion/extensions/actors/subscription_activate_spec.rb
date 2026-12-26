@@ -28,6 +28,52 @@ RSpec.describe 'Legion::Extensions::Actors::Subscription#activate' do
   context 'when the channel is open' do
     before { allow(channel).to receive(:open?).and_return(true) }
 
+    it 'keeps an active prepared consumer and permits explicit activation after broker cancellation' do
+      registry = { 'active' => consumer_double }
+      actor.instance_variable_set(:@dedicated_channel, channel)
+      allow(actor).to receive(:transport_lite_mode?).and_return(false)
+      allow(consumer_double).to receive(:consumer_tag).and_return('active')
+      allow(channel).to receive(:consumers).and_return(registry)
+      expect(actor).not_to receive(:create_dedicated_channel)
+      allow(queue_double).to receive(:subscribe_with)
+
+      actor.prepare
+      actor.activate
+      expect(queue_double).not_to have_received(:subscribe_with)
+
+      registry['active'] = double('recovered callback')
+      actor.activate
+      expect(queue_double).not_to have_received(:subscribe_with)
+
+      registry.clear
+      actor.activate
+      expect(queue_double).to have_received(:subscribe_with).with(consumer_double).once
+    end
+
+    it 'rejects an unconfirmed generated binding before accepting a consumer' do
+      exchange = double('exchange')
+      allow(actor).to receive_messages(extension_dispatch_allowed?: true, default_exchange: double(new: exchange), amqp_prefix: 'lex.test')
+      allow(queue_double).to receive(:with_binding_queue).and_yield(queue_double)
+      expect(queue_double).to receive(:bind).with(exchange, routing_key: 'lex.test.runners.test_runner.#').and_return(false)
+      expect { actor.send(:bind_runner_queue) }.to raise_error(IOError, /binding not confirmed/)
+    end
+
+    it 'refuses a new consumer on generated queues after their owner stops' do
+      allow(actor).to receive(:transport_lite_mode?).and_return(false)
+      allow(actor).to receive(:extension_dispatch_allowed?).and_return(false)
+      expect(queue_double).not_to receive(:subscribe_with)
+      expect { actor.activate }.to raise_error(IOError, /subscription owner/)
+    end
+
+    it 'refuses a new consumer if the owner stops while binding' do
+      actor.instance_variable_set(:@subscription_bindings, [].freeze)
+      allow(actor).to receive(:transport_lite_mode?).and_return(false)
+      allow(actor).to receive(:transport_class).and_return(double('topology', bind_subscription: true))
+      allow(actor).to receive(:extension_dispatch_allowed?).and_return(true, false)
+      expect(queue_double).not_to receive(:subscribe_with)
+      expect { actor.activate }.to raise_error(IOError, /subscription owner/)
+    end
+
     it 'subscribes directly without re-preparing' do
       expect(actor).not_to receive(:prepare)
       expect(queue_double).to receive(:subscribe_with).with(consumer_double)

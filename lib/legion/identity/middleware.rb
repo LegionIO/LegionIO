@@ -1,14 +1,25 @@
 # frozen_string_literal: true
 
+require 'legion/logging/helper'
+require 'legion/settings'
+require 'legion/json'
+require 'legion/identity/process'
+require 'legion/identity/request'
+
 module Legion
   module Identity
     class Middleware
+      include Legion::Logging::Helper
+
       SKIP_PATHS     = %w[/api/health /api/ready /api/openapi.json /metrics].freeze
       LOOPBACK_BINDS = %w[127.0.0.1 ::1 localhost].freeze
 
-      def initialize(app, require_auth: false)
+      def self.remote_invocable?(**) = false
+
+      def initialize(app, require_auth: false, bind: nil)
         @app          = app
         @require_auth = require_auth
+        @bind = bind
       end
 
       def call(env)
@@ -27,9 +38,17 @@ module Legion
                   else
                     # No auth required (loopback bind, lite mode, etc.).
                     # Set a system-level principal so audit trails always have an identity.
-                    system_principal
+                    @system_principal = Legion::Identity::Middleware.system_principal(bind: @bind, previous: @system_principal)
                   end
 
+        selector = env['HTTP_X_LEGION_PROJECT']
+        unless selector.nil?
+          request = request&.for_project(name: selector, bindings: Legion::Settings[:api][:project_bindings])
+          unless request
+            body = Legion::JSON.dump({ error: { code: 'project_unavailable', message: 'This project is unavailable.' } })
+            return [403, { 'content-type' => 'application/json', 'cache-control' => 'no-store' }, [body]]
+          end
+        end
         env['legion.principal'] = request
 
         # Bridge to RBAC principal if legion-rbac is loaded.
@@ -52,7 +71,11 @@ module Legion
           end
         end
 
-        @app.call(env)
+        response = @app.call(env)
+        return response unless selector
+
+        status, headers, body = response
+        [status, headers.merge('x-legion-project' => selector), body]
       end
 
       # Returns whether the API should require authentication.
@@ -63,6 +86,32 @@ module Legion
 
         true
       end
+
+      # Boot and requests must agree on the local identity even if extension
+      # discovery upgraded the process identity since the previous request.
+      def self.system_principal(bind:, previous: nil, **)
+        attrs = system_identity_attributes(bind: bind)
+        source = Legion::Identity::Request::SOURCE_NORMALIZATION.fetch(attrs[:source], attrs[:source])
+        return previous if previous&.canonical_name == attrs[:canonical_name] && previous.kind == attrs[:kind] && previous.source == source
+
+        Legion::Identity::Request.new(principal_id: "system:#{attrs[:canonical_name]}", **attrs)
+      end
+
+      def self.system_identity_attributes(bind:, **)
+        canonical = Legion::Identity::Process.canonical_name
+        canonical = 'system' if canonical.to_s.strip.empty?
+        kind = Legion::Identity::Process.kind || :service
+        # Never attribute a shared lite listener's requests to the daemon user.
+        kind = :service if bind && !Legion::Identity::Middleware::LOOPBACK_BINDS.include?(bind)
+        kind = :service if %w[anonymous system unknown default].include?(canonical.to_s.strip.downcase)
+
+        {
+          canonical_name: canonical.to_s,
+          kind:           kind,
+          source:         Legion::Identity::Process.source || :local
+        }
+      end
+      private_class_method :system_identity_attributes
 
       private
 
@@ -87,7 +136,7 @@ module Legion
         groups = Array(claims[:groups])
         roles  = Array(claims[:roles])
 
-        # Enrich with group-derived RBAC roles when legion-rbac is loaded (including audit mode).
+        # The optional legion-rbac plugin supplies group-derived roles, including in audit mode.
         resolved_roles = if defined?(Legion::Rbac::GroupRoleMapper) &&
                             Legion::Rbac.respond_to?(:enabled?) &&
                             Legion::Rbac.enabled?
@@ -97,58 +146,29 @@ module Legion
                            roles
                          end
 
-        Identity::Request.from_auth_context({
-                                              sub:            principal_id,
-                                              name:           display_name,
-                                              kind:           determine_kind(claims, method),
-                                              groups:         groups,
-                                              resolved_roles: resolved_roles,
-                                              source:         method&.to_sym
-                                            })
+        # Auth has already authenticated the request. Retain existing login
+        # namespaces so tenants and Kerberos realms keep separate histories.
+        scope = case method.to_s
+                when 'jwt'
+                  ['jwt', claims[:iss], claims[:tid] || claims[:tenant_id], principal_id]
+                when 'kerberos'
+                  subject, realm = principal_id.to_s.split('@', 2)
+                  ['kerberos', 'kerberos', (realm || claims[:ad_fqdn]).to_s.downcase, subject]
+                end
+
+        Legion::Identity::Request.from_auth_context(
+          sub: principal_id, name: display_name, kind: determine_kind(claims, method),
+          groups: groups, resolved_roles: resolved_roles, source: method&.to_sym, principal_scope: scope
+        )
       end
 
       def determine_kind(claims, method)
-        return :service if claims[:scope] == 'worker' || claims[:worker_id]
-        return :human   if method == 'kerberos' || claims[:scope] == 'human'
+        return :service if claims[:scope] == 'worker' || claims[:worker_id] || method == 'api_key'
+        return :service if claims[:kind] && claims[:kind].to_s != 'human'
+        return :service if claims[:idtyp] == 'app' || claims[:human_verified] == false
+        return :service if claims.values_at(:owner_msid, :act, :actor, :purpose).any?
 
         :human
-      end
-
-      def system_principal
-        attrs = system_identity_attributes
-
-        if @system_principal&.canonical_name != attrs[:canonical_name] ||
-           @system_principal&.kind != attrs[:kind] ||
-           @system_principal&.source != Identity::Request::SOURCE_NORMALIZATION.fetch(attrs[:source], attrs[:source])
-          @system_principal = Identity::Request.new(
-            principal_id:   "system:#{attrs[:canonical_name]}",
-            canonical_name: attrs[:canonical_name],
-            kind:           attrs[:kind],
-            groups:         [],
-            source:         attrs[:source]
-          )
-        end
-        @system_principal
-      end
-
-      def system_identity_attributes
-        process = defined?(Legion::Identity::Process) ? Legion::Identity::Process : nil
-        canonical = process_value(process, :canonical_name)
-        canonical = 'system' if canonical.nil? || canonical.to_s.empty?
-
-        {
-          canonical_name: canonical.to_s,
-          kind:           process_value(process, :kind) || :service,
-          source:         process_value(process, :source) || :local
-        }
-      end
-
-      def process_value(process, method_name)
-        return nil unless process.respond_to?(method_name)
-
-        process.public_send(method_name)
-      rescue StandardError
-        nil
       end
     end
   end

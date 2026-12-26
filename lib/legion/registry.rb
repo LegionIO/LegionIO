@@ -1,10 +1,16 @@
 # frozen_string_literal: true
 
+require 'legion/logging/helper'
+
 module Legion
   module Registry
+    extend Legion::Logging::Helper
+
     VALID_STATUSES = %i[pending_review approved rejected deprecated sunset active].freeze
 
     class Entry
+      include Legion::Logging::Helper
+
       ATTRS = %i[name version author risk_tier permissions airb_status
                  description homepage checksum capabilities
                  status review_notes reject_reason successor sunset_date
@@ -39,16 +45,18 @@ module Legion
     end
 
     class << self
-      def register(entry)
-        raise ArgumentError, "Extension name '#{entry.name}' violates naming convention" if defined?(Governance) && !Governance.check_name(entry.name)
+      def register(entry, restored: false, **)
+        raise ArgumentError, "Extension name '#{entry.name}' violates naming convention" unless Legion::Registry::Governance.check_name(entry.name)
 
         store[entry.name] = entry
+        # Rehydrating an existing decision must not approve it again or write it back.
+        return entry if restored
 
-        if defined?(Governance) && Governance.auto_approve?(entry.risk_tier)
+        if Legion::Registry::Governance.auto_approve?(entry.risk_tier)
           update_entry(entry.name, entry, status: :approved, airb_status: 'approved', approved_at: Time.now.utc)
         end
 
-        Persistence.persist(store[entry.name]) if defined?(Persistence)
+        Legion::Registry::Persistence.persist(entry: store[entry.name])
       end
 
       def unregister(name)
@@ -154,12 +162,12 @@ module Legion
 
       def update_entry(name, entry, **overrides)
         attrs = entry.to_h.merge(overrides)
-        store[name.to_s] = Entry.new(**attrs)
-        Persistence.persist(store[name.to_s]) if defined?(Persistence)
+        store[name.to_s] = Legion::Registry::Entry.new(**attrs)
+        Legion::Registry::Persistence.persist(entry: store[name.to_s])
       end
     end
   end
 end
 
-require_relative 'registry/persistence'
-require_relative 'registry/governance'
+require 'legion/registry/persistence'
+require 'legion/registry/governance'

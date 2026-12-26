@@ -1,209 +1,265 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
-require 'thor'
+require 'open3'
+require 'rbconfig'
 require 'tmpdir'
-require 'legion/cli/output'
-
-# Define stub extension modules before loading coldstart command
-module Legion
-  module Extensions
-    module Memory; end
-
-    module Coldstart
-      module Runners
-        module Ingest
-          class << self
-            attr_accessor :test_file_result, :test_dir_result
-          end
-
-          def ingest_file(**)
-            Legion::Extensions::Coldstart::Runners::Ingest.test_file_result
-          end
-
-          def preview_ingest(**)
-            Legion::Extensions::Coldstart::Runners::Ingest.test_file_result
-          end
-
-          def ingest_directory(**)
-            Legion::Extensions::Coldstart::Runners::Ingest.test_dir_result
-          end
-        end
-
-        module Coldstart
-          class << self
-            attr_accessor :test_progress
-          end
-
-          def coldstart_progress
-            Legion::Extensions::Coldstart::Runners::Coldstart.test_progress
-          end
-        end
-      end
-    end
-  end
-end
-
 require 'legion/cli/coldstart_command'
-
-# Patch require_coldstart! to be a no-op (extensions already stubbed above)
-Legion::CLI::Coldstart.class_eval do
-  no_commands do
-    define_method(:require_coldstart!) { nil }
-  end
-end
+require 'legion/extensions/coldstart'
+require 'legion/extensions/knowledge/helpers/approved_sources'
+require 'legion/apollo/local/reference'
 
 RSpec.describe Legion::CLI::Coldstart do
-  let(:file_result) do
-    {
-      file:          '/tmp/test/CLAUDE.md',
-      file_type:     'claude_md',
-      traces_parsed: 5,
-      traces_stored: 5,
-      traces:        [
-        { trace_type: :semantic }, { trace_type: :semantic },
-        { trace_type: :episodic }, { trace_type: :episodic },
-        { trace_type: :identity }
-      ]
-    }
-  end
+  let(:file) { File.join(@directory, 'CLAUDE.md') }
+  let(:settings) { File.join(@directory, 'settings') }
+  let(:content) { "## Architecture\n\n- Check the seasonal irrigation calendar.\n" }
+  let(:http) { instance_double(Net::HTTP) }
+  let(:context) { { agent_id: 'orchard', owner: 'a' * 64, scope: 'b' * 64 } }
+  let(:selector) { context.slice(:agent_id, :scope) }
+  let(:sources) { Legion::Extensions::Knowledge::Helpers::ApprovedSources }
 
-  let(:dir_result) do
-    {
-      directory:    '/tmp/test',
-      files_found:  3,
-      total_parsed: 12,
-      total_stored: 12,
-      files:        %w[CLAUDE.md MEMORY.md docs/CLAUDE.md]
-    }
-  end
-
-  let(:progress_data) do
-    {
-      firmware_loaded:   true,
-      imprint_active:    false,
-      imprint_progress:  0.75,
-      observation_count: 42,
-      calibration_state: 'calibrated',
-      current_layer:     'semantic'
-    }
+  around do |example|
+    Dir.mktmpdir('cli-approval-', File.expand_path('../../../tmp', __dir__)) do |dir|
+      @directory = dir
+      example.run
+    end
   end
 
   before do
-    Legion::Extensions::Coldstart::Runners::Ingest.test_file_result = file_result
-    Legion::Extensions::Coldstart::Runners::Ingest.test_dir_result = dir_result
-    Legion::Extensions::Coldstart::Runners::Coldstart.test_progress = progress_data
-    allow(Net::HTTP).to receive(:post).and_raise(Errno::ECONNREFUSED)
+    File.write(file, content)
+    allow(Legion::Settings::Loader).to receive(:default_directories).and_return([settings])
+    allow(Legion::CLI::Connection).to receive(:ensure_settings).with(resolve_secrets: false)
+    extensions = { knowledge: Legion::Extensions::Knowledge.default_settings, coldstart: Legion::Extensions::Coldstart.default_settings }
+    allow(Legion::Settings).to receive(:[]).and_call_original
+    allow(Legion::Settings).to receive(:[]).with(:extensions).and_return(extensions)
+    allow(Net::HTTP).to receive(:new).with('127.0.0.1', 4567, nil).and_return(http)
+    allow(http).to receive(:use_ssl=)
+    allow(http).to receive(:open_timeout=)
+    allow(http).to receive(:read_timeout=)
   end
 
-  describe '#ingest' do
-    context 'with a file path' do
-      let(:tmpfile) { File.join(Dir.mktmpdir, 'test.md') }
+  def invoke(*args)
+    original = $stdout
+    $stdout = StringIO.new
+    described_class.start([*args, '--no-color'])
+    $stdout.string
+  ensure
+    $stdout = original
+  end
 
-      before { File.write(tmpfile, '# Test') }
+  describe 'local previews' do
+    after do
+      expect(Net::HTTP).not_to have_received(:new)
+      expect(File).not_to exist(settings)
+    end
 
-      after { FileUtils.rm_rf(File.dirname(tmpfile)) }
-
-      it 'shows ingested file header' do
-        expect { described_class.start(['ingest', tmpfile, '--no-color']) }.to output(/Ingested/).to_stdout
-      end
-
-      it 'shows trace count' do
-        expect { described_class.start(['ingest', tmpfile, '--no-color']) }.to output(/5/).to_stdout
-      end
-
-      it 'shows trace type breakdown' do
-        expect { described_class.start(['ingest', tmpfile, '--no-color']) }.to output(/semantic/).to_stdout
-      end
-
-      it 'outputs JSON when requested' do
-        expect { described_class.start(['ingest', tmpfile, '--json', '--no-color']) }.to output(/traces_parsed/).to_stdout
+    it 'prints only JSON to stdout in a fresh CLI process, including on a rejected request' do
+      env = { 'HOME' => @directory, 'TMPDIR' => @directory, 'LEGION_SETTINGS_DIRS' => settings, 'LEGION_DNS_BOOTSTRAP' => 'false' }
+      executable = File.expand_path('../../../exe/legionio', __dir__)
+      [['preview', file], ['ingest']].each do |args|
+        out, err, status = Open3.capture3(env, RbConfig.ruby, executable, 'coldstart', *args, '--json')
+        expect(out.lines.size).to eq(1)
+        expect(err).not_to include(content, file)
+        body = Legion::JSON.load(out)
+        if args.length == 2
+          expect(status).to be_success
+          expect(body).to include(traces_parsed: 1, traces_stored: 0)
+        else
+          expect(status.exitstatus).to eq(1)
+          expect(body).to include(error: true)
+        end
       end
     end
 
-    context 'with a directory path' do
-      let(:tmpdir) { Dir.mktmpdir('coldstart-test') }
+    it 'requires a path even when a previewable file is present in the working directory' do
+      expect(Dir).not_to receive(:each_child)
+      expect { invoke('ingest') }.to raise_error(SystemExit)
+      expect { invoke('preview') }.to raise_error(SystemExit)
+    end
 
-      after { FileUtils.rm_rf(tmpdir) }
+    it 'reports the local file, parsed count, type and zero stored traces by default' do
+      output = invoke('ingest', file)
+      expect(output).to include('Local preview of CLAUDE.md', 'Trace Types', 'semantic')
+      expect(output).to match(/Traces Parsed\s*: 1/)
+      expect(output).to match(/Traces Stored\s*: 0/)
+    end
 
-      it 'shows directory ingest header' do
-        expect { described_class.start(['ingest', tmpdir, '--no-color']) }.to output(/Directory Ingest/).to_stdout
-      end
-
-      it 'shows files found' do
-        expect { described_class.start(['ingest', tmpdir, '--no-color']) }.to output(/3/).to_stdout
-      end
-
-      it 'lists processed files' do
-        expect { described_class.start(['ingest', tmpdir, '--no-color']) }.to output(/CLAUDE\.md/).to_stdout
+    it 'uses the native parser for the dry run and preview commands with no shared write' do
+      %w[ingest preview].each do |command|
+        args = command == 'ingest' ? ['--dry-run'] : []
+        data = Legion::JSON.load(invoke(command, file, '--json', *args))
+        expect(data).to include(traces_parsed: 1, traces_stored: 0)
+        expect(data[:traces].first).to include(origin: 'imprint', trace_type: 'semantic')
       end
     end
 
-    context 'with nonexistent path' do
-      it 'shows error' do
-        expect { described_class.start(['ingest', '/nonexistent/path/xyz', '--no-color']) }.to output(/not found/).to_stdout
+    it 'previews only matching files inside an explicitly selected directory' do
+      File.write(File.join(@directory, 'ignored.md'), content)
+      output = invoke('ingest', @directory)
+      expect(output).to include('Directory preview', 'CLAUDE.md')
+      expect(output).to match(/Files Found\s+: 1/)
+      expect(output).not_to include('ignored.md')
+      custom = invoke('ingest', @directory, '--pattern', 'ignored.md')
+      expect(custom).to include('ignored.md')
+      expect(custom).not_to include('CLAUDE.md')
+    end
+
+    it 'fails on absent files and unusable input' do
+      expect { invoke('ingest', File.join(@directory, 'absent.md')) }.to raise_error(SystemExit)
+      File.write(file, "\x00")
+      expect { invoke('preview', file) }.to raise_error(SystemExit)
+    end
+
+    it 'rejects ambiguous actions without resolving anyone or approving a directory' do
+      [%w[--approve --dry-run], %w[--approve --revoke], %w[--revoke --dry-run], [file, '--approve']].each do |args|
+        expect { invoke('ingest', file, *args) }.to raise_error(SystemExit)
+      end
+    end
+  end
+
+  describe 'explicit owner decisions' do
+    let(:calls) { [] }
+
+    before do
+      allow(http).to receive(:request) do |request|
+        calls << request
+        instance_double(Net::HTTPOK, code: '200', body: Legion::JSON.dump({ data: context }))
       end
     end
 
-    context 'with --dry-run on a file' do
-      let(:tmpfile) { File.join(Dir.mktmpdir, 'test.md') }
-
-      before { File.write(tmpfile, '# Test') }
-
-      after { FileUtils.rm_rf(File.dirname(tmpfile)) }
-
-      it 'shows preview output' do
-        expect { described_class.start(['ingest', tmpfile, '--dry-run', '--no-color']) }.to output(/Ingested/).to_stdout
+    it 'uses the project binding for both approval reads without uploading the file path' do
+      reply = instance_double(Net::HTTPOK, code: '200', body: Legion::JSON.dump({ data: context }))
+      allow(reply).to receive(:[]).with('X-Legion-Project').and_return('orchard')
+      allow(http).to receive(:request) do |request|
+        calls << request
+        reply
       end
+
+      invoke('ingest', file, '--approve', '--project', 'orchard')
+      expect(calls.map(&:method)).to eq(%w[HEAD POST HEAD POST])
+      expect(calls.map { |request| request['X-Legion-Project'] }.uniq).to eq(['orchard'])
+      expect(calls.filter_map(&:body).uniq).to eq([Legion::JSON.dump({ approved: true })])
     end
 
-    context 'when result has error' do
-      let(:file_result) { { error: 'parse failed' } }
-      let(:tmpfile) { File.join(Dir.mktmpdir, 'test.md') }
+    it 'binds one exact revision and revokes it before another decision without a reload' do
+      expect(Legion::JSON.load(invoke('ingest', file, '--approve', '--json'))).to eq(approved: true, purpose: 'reference')
+      expect(sources.current(**selector).map { |record| record.read(scope: selector[:scope]) }).to eq([content])
+      expect(sources.current(**selector, scope: 'c' * 64)).to be_empty
+      expect(sources.current(**selector, agent_id: 'other')).to be_empty
+      expect(sources.current(**selector, purpose: :release_check)).to be_empty
 
-      before { File.write(tmpfile, '# Test') }
+      expect(Legion::JSON.load(invoke('ingest', file, '--revoke', '--json'))).to eq(approved: false, purpose: 'reference')
+      expect(sources.current(**selector)).to be_empty
+      expect(calls.map { |request| Legion::JSON.load(request.body) }).to eq([{ approved: true }, { approved: true }, { revoke: true }])
+      expect(calls.map(&:path).uniq).to eq(['/api/coldstart/ingest'])
+      expect(calls).to all(be_a(Net::HTTP::Post))
+      expect(calls.map { |request| request['Authorization'] }).to eq([nil, nil, nil])
+    end
 
-      after { FileUtils.rm_rf(File.dirname(tmpfile)) }
+    it 'retains the existing bearer header without uploading credentials or source metadata' do
+      token = File.join(@directory, 'owner')
+      File.write(token, 'header.payload.signature', perm: 0o600)
+      output = invoke('ingest', file, '--approve', '--identity-token-file', token, '--tls')
+      expect(http).to have_received(:use_ssl=).with(true).twice
+      expect(calls.first['Authorization']).to eq('Bearer header.payload.signature')
+      expect(Legion::JSON.load(calls.first.body)).to eq(approved: true)
+      expect(output).not_to include(file, 'header.payload.signature', context[:scope], context[:owner], content)
+    end
 
-      it 'shows error and exits' do
-        expect { described_class.start(['ingest', tmpfile, '--no-color']) }.to raise_error(SystemExit)
+    it 'removes a late grant if the active identity changed while saving' do
+      first = instance_double(Net::HTTPOK, code: '200', body: Legion::JSON.dump({ data: context }))
+      changed = instance_double(Net::HTTPOK, code: '200', body: Legion::JSON.dump({ data: context.merge(owner: '0' * 64) }))
+      allow(http).to receive(:request).and_return(first, changed)
+      expect { invoke('ingest', file, '--approve') }.to raise_error(SystemExit)
+      expect(sources.current(**selector)).to be_empty
+    end
+
+    it 'removes an unconfirmed grant if the second service request fails' do
+      allow(http).to receive(:request).and_return(
+        instance_double(Net::HTTPOK, code: '200', body: Legion::JSON.dump({ data: context })),
+        instance_double(Net::HTTPUnauthorized, code: '401')
+      )
+      expect { invoke('ingest', file, '--approve') }.to raise_error(SystemExit)
+      expect(sources.current(**selector)).to be_empty
+    end
+
+    it 'keeps unrelated owners intact across replacement and revocation' do
+      invoke('ingest', file, '--approve')
+      first = selector.dup
+      context.merge!(owner: 'd' * 64, scope: 'e' * 64)
+      second = context.slice(:agent_id, :scope)
+      expect { invoke('ingest', file, '--revoke') }.to raise_error(SystemExit)
+      invoke('ingest', file, '--approve')
+      expect(sources.current(**first).size).to eq(1)
+      expect(sources.current(**second).size).to eq(1)
+
+      context[:scope] = 'f' * 64
+      expect { invoke('ingest', file, '--revoke') }.to raise_error(SystemExit)
+      invoke('ingest', file, '--approve')
+      third = context.slice(:agent_id, :scope)
+      context[:scope] = second[:scope]
+      invoke('ingest', file, '--revoke')
+      expect(sources.current(**first).size).to eq(1)
+      expect(sources.current(**second)).to be_empty
+      expect(sources.current(**third).size).to eq(1)
+    end
+
+    it 'requires reapproval after a change and supports removal when the source disappears' do
+      invoke('ingest', file, '--approve')
+      File.write(file, 'A different file revision')
+      expect(sources.current(**selector)).to be_empty
+      invoke('ingest', file, '--approve')
+      expect(sources.current(**selector).size).to eq(1)
+      File.unlink(file)
+      expect(invoke('ingest', file, '--revoke')).to include('Approval removed')
+      expect { invoke('ingest', file, '--revoke') }.to raise_error(SystemExit)
+    end
+
+    it 'keeps typed release artifacts separate from reference material' do
+      fixture = File.join(@directory, 'release.json')
+      File.write(fixture, Legion::JSON.dump({ fields: ['season'] }))
+      expect { invoke('ingest', fixture, '--approve') }.to raise_error(SystemExit)
+      invoke('ingest', fixture, '--approve', '--purpose', 'release_check')
+      expect(sources.current(**selector, purpose: :release_check).size).to eq(1)
+      expect(sources.current(**selector)).to be_empty
+      invoke('ingest', fixture, '--revoke', '--purpose', 'release_check')
+      expect(sources.current(**selector, purpose: :release_check)).to be_empty
+    end
+
+    it 'refuses directories, stale deadlines, symlinks and malformed owner bindings' do
+      link = File.join(@directory, 'link.md')
+      File.symlink(file, link)
+      [link, @directory].each { |path| expect { invoke('ingest', path, '--approve') }.to raise_error(SystemExit) }
+      expect { invoke('ingest', file, '--approve', '--expires-at', '2001-01-01T00:00:00Z') }.to raise_error(SystemExit)
+      context[:scope] = 'invalid'
+      expect { invoke('ingest', file, '--approve') }.to raise_error(SystemExit)
+      expect(File).not_to exist(settings)
+    end
+
+    it 'never falls back to a local grant on authentication failure or redirect' do
+      %w[401 403 409 302].each do |code|
+        allow(http).to receive(:request).and_return(instance_double(Net::HTTPResponse, code: code))
+        expect { invoke('ingest', file, '--approve') }.to raise_error(SystemExit)
       end
+      expect(File).not_to exist(settings)
     end
   end
 
   describe '#status' do
-    it 'shows Cold Start Status header' do
-      expect { described_class.start(%w[status --no-color]) }.to output(/Cold Start Status/).to_stdout
+    before do
+      allow(Legion::Extensions::Coldstart::Runners::Coldstart).to receive(:coldstart_progress).and_return(
+        firmware_loaded: true, imprint_active: false, imprint_progress: 0.75, observation_count: 42,
+        calibration_state: 'calibrated', current_layer: 'semantic'
+      )
     end
 
-    it 'shows imprint progress percentage' do
-      expect { described_class.start(%w[status --no-color]) }.to output(/75\.0%/).to_stdout
+    it 'labels standalone progress and points to the running service status' do
+      expect(invoke('status')).to include('Cold Start Status (standalone process)', 'legionio ai gaia status --json', '75.0%', '42', 'calibrated')
+      expect(Net::HTTP).not_to have_received(:new)
     end
 
-    it 'shows observation count' do
-      expect { described_class.start(%w[status --no-color]) }.to output(/42/).to_stdout
+    it 'outputs all available counts and the runtime in JSON' do
+      expect(Legion::JSON.load(invoke('status', '--json'))).to include(runtime: 'standalone', firmware_loaded: true, observation_count: 42)
     end
-
-    it 'shows calibration state' do
-      expect { described_class.start(%w[status --no-color]) }.to output(/calibrated/).to_stdout
-    end
-
-    context 'with --json' do
-      it 'outputs JSON with all fields' do
-        output = capture_stdout { described_class.start(%w[status --json --no-color]) }
-        parsed = JSON.parse(output, symbolize_names: true)
-        expect(parsed[:firmware_loaded]).to eq(true)
-        expect(parsed[:observation_count]).to eq(42)
-      end
-    end
-  end
-
-  def capture_stdout
-    original = $stdout
-    $stdout = StringIO.new
-    yield
-    $stdout.string
-  ensure
-    $stdout = original
   end
 end

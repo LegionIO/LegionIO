@@ -19,10 +19,8 @@ module Legion
 
     class << self
       def setup
-        return unless defined?(Legion::Settings)
-
         Legion::Settings.merge_settings(:compliance, DEFAULTS)
-        Legion::Logging.info('[Compliance] max-classification profile active') if defined?(Legion::Logging)
+        Legion::Logging.info('[Compliance] max-classification profile active')
       end
 
       def enabled?
@@ -64,8 +62,6 @@ module Legion
       private
 
       def setting(key)
-        return nil unless defined?(Legion::Settings)
-
         Legion::Settings.dig(:compliance, key)
       rescue StandardError
         nil

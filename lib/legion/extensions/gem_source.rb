@@ -59,7 +59,7 @@ module Legion
 
             Gem.configuration.set_api_key(url, resolved)
           rescue StandardError => e
-            Legion::Logging.debug "GemSource: credential setup failed for #{url}: #{e.message}" if defined?(Legion::Logging)
+            Legion::Logging.debug "GemSource: credential setup failed for #{url}: #{e.message}"
           end
         end
 

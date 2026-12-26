@@ -25,8 +25,6 @@ module Legion
           private
 
           def singleton_enabled?
-            return false unless defined?(Legion::Settings)
-
             cluster = Legion::Settings[:cluster]
             cluster.is_a?(Hash) && cluster[:singleton_enabled] == true
           rescue StandardError

@@ -37,7 +37,7 @@ Gem::Specification.new do |spec|
   spec.bindir        = 'exe'
   spec.executables   = %w[legion legionio]
 
-  spec.add_dependency 'legion-mcp', '>= 0.7.1'
+  spec.add_dependency 'legion-mcp', '>= 0.9.8'
 
   spec.add_dependency 'kramdown', '>= 2.0'
 
@@ -56,16 +56,16 @@ Gem::Specification.new do |spec|
   spec.add_dependency 'tty-spinner', '~> 0.9'
 
   spec.add_dependency 'legion-cache', '>= 1.3.22'
-  spec.add_dependency 'legion-crypt', '>= 1.5.1'
-  spec.add_dependency 'legion-data', '>= 1.8.0'
+  spec.add_dependency 'legion-crypt', '>= 1.6.2'
+  spec.add_dependency 'legion-data', '>= 1.11.12'
   spec.add_dependency 'legion-json', '>= 1.2.1'
   spec.add_dependency 'legion-logging', '>= 1.5.0'
-  spec.add_dependency 'legion-settings', '>= 1.3.25'
-  spec.add_dependency 'legion-transport', '>= 1.4.14'
+  spec.add_dependency 'legion-settings', '>= 1.4.5'
+  spec.add_dependency 'legion-transport', '>= 1.4.33'
 
-  spec.add_dependency 'legion-apollo', '>= 0.4.0'
-  spec.add_dependency 'legion-gaia', '>= 0.9.26'
-  spec.add_dependency 'legion-llm', '>= 0.10.1'
+  spec.add_dependency 'legion-apollo', '>= 0.5.15'
+  spec.add_dependency 'legion-gaia', '>= 0.13.24'
+  spec.add_dependency 'legion-llm', '>= 0.16.90'
   spec.add_dependency 'legion-tty', '>= 0.5.4'
-  spec.add_dependency 'lex-node'
+  spec.add_dependency 'lex-node', '>= 0.3.11'
 end

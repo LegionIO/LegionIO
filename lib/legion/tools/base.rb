@@ -87,7 +87,11 @@ module Legion
 
         def text_response(data)
           text = data.is_a?(String) ? data : Legion::JSON.dump(data)
-          { content: [{ type: 'text', text: text }] }
+          response = { content: [{ type: 'text', text: text }] }
+          # Preserve the full runner result, including any partial work.
+          # The caller can distinguish rejection from a successful lookup.
+          response[:error] = true if data.is_a?(Hash) && data[:success] == false
+          response
         end
 
         def error_response(msg)

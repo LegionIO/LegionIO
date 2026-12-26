@@ -12,6 +12,10 @@ module Legion
       def build
         @models = []
         @migrations = []
+        if @model_database && !@model_database.equal?(data_connection) && !Legion::Data::Model::Extension.db.equal?(data_connection)
+          raise Sequel::Error, 'Cannot migrate an extension against a different database from its shared catalog'
+        end
+
         if Dir[File.expand_path("#{data_path}/migrations/*.rb")].any?
           log.debug('Has migrations, checking status')
           run
@@ -24,11 +28,14 @@ module Legion
             require file
           end
 
-          models_class.constants.select do |model|
-            models_class.const_get(model).extend Legion::Extensions::Data::Model
+          models_class.constants.each do |name|
+            model = models_class.const_get(name)
+            rebind_model(model: model) if @model_database && !@model_database.equal?(data_connection)
+            model.extend Legion::Extensions::Data::Model
           end
         end
 
+        @model_database = data_connection
         true
       end
 
@@ -45,7 +52,9 @@ module Legion
       end
 
       def migrate_class
-        @migrate_class ||= Legion::Extensions::Data::Migrator.new(migrations_path, lex_class.to_s, lex_name)
+        return @migrate_class if @migrate_class && @migrate_class.db.equal?(data_connection)
+
+        @migrate_class = Legion::Extensions::Data::Migrator.new(migrations_path, lex_class.to_s, lex_name)
       end
 
       def run
@@ -54,6 +63,18 @@ module Legion
         log.debug('Running LEX schema migrator')
         results = migrate_class.run
         extension_model.update(schema_version: results)
+      end
+
+      private
+
+      # Requiring a model again does not evaluate its declaration. Its
+      # replacement table becomes available only after this LEX migrates.
+      def rebind_model(model:)
+        return unless model.is_a?(Class) && model < Sequel::Model && model.has_dataset?
+        return unless model.db.equal?(@model_database)
+
+        model.set_dataset(data_connection.dataset.clone(model.dataset.opts))
+        model.all_association_reflections.each { |reflection| reflection[:cache]&.clear }
       end
     end
   end

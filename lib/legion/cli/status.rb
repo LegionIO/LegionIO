@@ -29,7 +29,7 @@ module Legion
           response = Net::HTTP.get_response(uri)
           JSON.parse(response.body, symbolize_names: true)
         rescue StandardError => e
-          Legion::Logging.debug("Status#check_api failed: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.debug("Status#check_api failed: #{e.message}")
           nil
         end
 

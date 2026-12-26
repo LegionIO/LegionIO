@@ -21,19 +21,19 @@ require_relative 'helpers/cache'
 begin
   require 'legion/llm/helpers/llm'
 rescue LoadError => e
-  Legion::Logging.debug "Extensions::Core: legion-llm helpers not available: #{e.message}" if defined?(Legion::Logging)
+  Legion::Logging.debug "Extensions::Core: legion-llm helpers not available: #{e.message}"
 end
 
 begin
   require_relative 'helpers/llm'
 rescue LoadError => e
-  Legion::Logging.debug "Extensions::Core: local llm helper not available: #{e.message}" if defined?(Legion::Logging)
+  Legion::Logging.debug "Extensions::Core: local llm helper not available: #{e.message}"
 end
 
 begin
   require_relative 'helpers/knowledge'
 rescue LoadError => e
-  Legion::Logging.debug "Extensions::Core: knowledge helper not available: #{e.message}" if defined?(Legion::Logging)
+  Legion::Logging.debug "Extensions::Core: knowledge helper not available: #{e.message}"
 end
 
 require_relative 'actors/base'
@@ -61,7 +61,7 @@ module Legion
       include Legion::Extensions::Builder::Skills
 
       def autobuild
-        Legion::Logging.debug "[Core] autobuild start: #{name}" if defined?(Legion::Logging)
+        Legion::Logging.debug "[Core] autobuild start: #{name}"
         @actors = {}
         @meta_actors = {}
         @runners = {}
@@ -73,7 +73,7 @@ module Legion
         build_settings
         build_transport
         if Legion::Settings[:data][:connected] && (data_required? || data_migrations_available?)
-          Legion::Logging.debug "[Core] building data for #{name}" if defined?(Legion::Logging)
+          Legion::Logging.debug "[Core] building data for #{name}"
           build_data
         end
         build_helpers
@@ -84,7 +84,7 @@ module Legion
         build_hooks
         build_routes
         build_skills if skills_required?
-        Legion::Logging.debug "[Core] autobuild complete: #{name}" if defined?(Legion::Logging)
+        Legion::Logging.debug "[Core] autobuild complete: #{name}"
       end
 
       def data_required?
@@ -123,12 +123,26 @@ module Legion
       end
 
       def remote_invocable?
-        true
+        parent = bundled_parent
+        parent ? parent.remote_invocable? : true
       end
 
       def mcp_tools?
-        true
+        parent = bundled_parent
+        parent ? parent.mcp_tools? : true
       end
+
+      # Only a bundled component inherits defaults. Independently packaged
+      # extensions may share the namespace, and each can declare its own policy.
+      def bundled_parent
+        return if segments.length < 2
+
+        parent = Object.const_get(name.rpartition('::').first, false)
+        return unless parent.is_a?(Legion::Extensions::Core)
+
+        parent if extension_path && File.dirname(extension_path) == parent.extension_path
+      end
+      private :bundled_parent
 
       def mcp_tools_deferred?
         true
@@ -193,10 +207,10 @@ module Legion
       end
 
       def build_data
-        Legion::Logging.debug "[Core] build_data: #{name}" if defined?(Legion::Logging)
+        Legion::Logging.debug "[Core] build_data: #{name}"
         auto_generate_data
         lex_class::Data.build
-        Legion::Logging.info "[Core] data built: #{name}" if defined?(Legion::Logging)
+        Legion::Logging.info "[Core] data built: #{name}"
       end
 
       def build_transport

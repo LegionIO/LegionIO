@@ -15,19 +15,19 @@ module Legion
             connected = begin
               Legion::Settings[:transport][:connected]
             rescue StandardError => e
-              Legion::Logging.debug "Transport#status failed to read connected setting: #{e.message}" if defined?(Legion::Logging)
+              Legion::Logging.debug "Transport#status failed to read connected setting: #{e.message}"
               false
             end
             session_open = begin
               Legion::Transport::Connection.session_open?
             rescue StandardError => e
-              Legion::Logging.debug "Transport#status failed to check session_open: #{e.message}" if defined?(Legion::Logging)
+              Legion::Logging.debug "Transport#status failed to check session_open: #{e.message}"
               false
             end
             channel_open = begin
               Legion::Transport::Connection.channel_open?
             rescue StandardError => e
-              Legion::Logging.debug "Transport#status failed to check channel_open: #{e.message}" if defined?(Legion::Logging)
+              Legion::Logging.debug "Transport#status failed to check channel_open: #{e.message}"
               false
             end
             connector = defined?(Legion::Transport::TYPE) ? Legion::Transport::TYPE.to_s : 'unknown'

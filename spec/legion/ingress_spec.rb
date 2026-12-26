@@ -29,6 +29,46 @@ RSpec.describe Legion::Ingress do
   end
 
   describe '.run' do
+    [false, true].each do |local|
+      it "preserves the subscription callback outside the payload when local execution is #{local}" do
+        allow(described_class).to receive(:local_runner?).and_return(local)
+        seen = []
+        allow(Legion::Runner).to receive(:run) do |**options, &report|
+          expect(options.values).not_to include(a_kind_of(Proc))
+          report.call(error: nil, task_id: 88)
+          { success: true }
+        end
+        described_class.run(payload: {}, runner_class: runner_class, function: function, source: 'amqp') { |**fields| seen << fields }
+        expect(seen).to eq([{ error: nil, task_id: 88 }])
+      end
+    end
+
+    context 'when a generic task targets a local operation' do
+      let(:target) { Module.new }
+      let(:runner_class) { 'ExampleOperations' }
+
+      before do
+        stub_const('ExampleOperations', target)
+        allow(target).to receive(:definition_for).with(:do_work).and_return({ remote_invocable: false })
+      end
+
+      it 'checks the function opt-out before runner execution, including unregistered constants' do
+        expect(Legion::Runner).not_to receive(:run)
+        %w[api acp].each do |source|
+          result = described_class.run(payload: {}, runner_class: runner_class, function: function, source: source)
+          expect(result).to include(success: false, status: 'task.blocked')
+          expect(result.dig(:error, :code)).to eq('local_only')
+        end
+      end
+
+      it 'preserves public methods and internal calls to local jobs' do
+        allow(target).to receive(:definition_for).with(:public_work).and_return({ remote_invocable: true })
+        expect(Legion::Runner).to receive(:run).twice
+        described_class.run(payload: {}, runner_class: runner_class, function: :public_work, source: :api)
+        described_class.run(payload: {}, runner_class: runner_class, function: function, source: :cli)
+      end
+    end
+
     context 'without worker_id' do
       it 'does not call Registry.validate_execution!' do
         expect(Legion::DigitalWorker::Registry).not_to receive(:validate_execution!)

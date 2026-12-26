@@ -8,7 +8,7 @@ RSpec.describe Legion::CLI::Chat::Tools::BudgetStatus do
 
   before do
     stub_const('Legion::LLM', Module.new)
-    stub_const('Legion::LLM::CostTracker', Module.new do
+    stub_const('Legion::LLM::Metering::Recorder', Module.new do
       def self.summary
         {
           total_cost_usd:      0.025,
@@ -75,7 +75,7 @@ RSpec.describe Legion::CLI::Chat::Tools::BudgetStatus do
 
   describe '#execute summary with no requests' do
     before do
-      stub_const('Legion::LLM::CostTracker', Module.new do
+      stub_const('Legion::LLM::Metering::Recorder', Module.new do
         def self.summary
           { total_cost_usd: 0.0, total_requests: 0, total_input_tokens: 0, total_output_tokens: 0, by_model: {} }
         end

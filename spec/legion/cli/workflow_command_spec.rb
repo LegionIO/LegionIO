@@ -27,4 +27,29 @@ RSpec.describe Legion::CLI::Workflow do
   it 'defaults to list' do
     expect(described_class.default_command).to eq('list')
   end
+
+  describe 'GAIA review history' do
+    let(:cli) { described_class.new([], { history: true, no_color: true }) }
+    let(:vote) { { review_task_id: 9, synapse_id: 3, proposal_id: 12, challenge_id: 7, verdict: 'support', grade: 'correct' } }
+    let(:challenges) { [vote] }
+
+    before do
+      review = { task_id: 9, measured: true, check_count: 1, recovery_count: 0 }
+      allow(Legion::Logging).to receive(:current_settings).and_return({ level: 'error' })
+      allow(cli).to receive(:with_review_data).with(read_only: true) do
+        { status: :enabled, evidence: :verified, reviews: [review], challenges: challenges, review_count: 1, challenge_count: challenges.size }
+      end
+    end
+
+    it 'keeps the previous table when a companion has only a grade' do
+      expect { cli.gaia_review }.to output(/VERDICT\s+GRADE.*support\s+correct/m).to_stdout
+    end
+
+    it 'labels the observed failure, a pending prediction and an older grade separately' do
+      challenges << vote.merge(challenge_id: 8, predicted_outcome: 'failed', observed_outcome: 'failed')
+      challenges << vote.merge(challenge_id: 9, predicted_outcome: 'failed', grade: nil)
+      table = /PREDICTED\s+OBSERVED\s+GRADE.*support\s+unknown\s+unknown\s+correct.*support\s+failed\s+failed\s+correct.*support\s+failed\s+unknown\s+pending/m
+      expect { cli.gaia_review }.to output(table).to_stdout
+    end
+  end
 end

@@ -1,6 +1,12 @@
 # frozen_string_literal: true
 
+require 'legion/exception'
+require 'legion/logging/helper'
 require 'thor'
+# gemspec dependencies are installed, not loaded: the CLI entry must require
+# the core constants the commands reference unconditionally (post-#266).
+require 'legion/json'
+require 'legion/settings'
 require 'legion/version'
 require 'legion/cli/error'
 require 'legion/cli/error_handler'
@@ -87,26 +93,40 @@ module Legion
     end
 
     class Main < Thor
+      extend Legion::Logging::Helper
+
       def self.exit_on_failure?
         true
       end
 
       def self.start(given_args = ARGV, config = {})
         super(normalize_help_args(given_args), config)
-      rescue Legion::CLI::Error => e
-        Legion::Logging.error("CLI::Main.start CLI error: #{e.message}") if defined?(Legion::Logging)
-        formatter = Output::Formatter.new(json: given_args.include?('--json'), color: !given_args.include?('--no-color'))
-        ErrorHandler.format_error(e, formatter)
-        ErrorForwarder.forward_error(e, command: given_args.join(' '))
-        exit(1)
+      rescue ArgumentError, IndexError, NameError, TypeError, FrozenError, RangeError, ZeroDivisionError, NotImplementedError => e
+        raise unless private_command?(args: given_args)
+
+        raise e.class, 'Private command failed', cause: nil
       rescue StandardError => e
-        Legion::Logging.error("CLI::Main.start unexpected error: #{e.message}") if defined?(Legion::Logging)
-        wrapped = ErrorHandler.wrap(e)
-        formatter = Output::Formatter.new(json: given_args.include?('--json'), color: !given_args.include?('--no-color'))
-        ErrorHandler.format_error(wrapped, formatter)
-        ErrorForwarder.forward_error(e, command: given_args.join(' '))
+        private_request = private_command?(args: given_args)
+        failure = Legion::Exception::PrivateError.isolate(error: e, message: 'Private command failed', sensitive: private_request) do |report|
+          handle_exception(report, level: :error, operation: :cli_start, error_class: e.class.name)
+        end
+        formatter = Legion::CLI::Output::Formatter.new(json: given_args.include?('--json'), color: !given_args.include?('--no-color'))
+
+        # Private commands may contain both credentials and personal text.
+        if private_request
+          formatter.error(failure.message)
+        else
+          wrapped = e.is_a?(Legion::CLI::Error) ? e : Legion::CLI::ErrorHandler.wrap(e)
+          Legion::CLI::ErrorHandler.format_error(wrapped, formatter)
+          Legion::CLI::ErrorForwarder.forward_error(e, command: given_args.join(' '))
+        end
         exit(1)
       end
+
+      def self.private_command?(args:, **)
+        args.intersect?(%w[chat ask gaia coldstart dream]) || args.any? { |arg| arg.start_with?('--identity-token-file', '--identity_token_file') }
+      end
+      private_class_method :private_command?
 
       def self.normalize_help_args(given_args)
         args = Array(given_args).dup
@@ -249,7 +269,7 @@ module Legion
       desc 'schedule SUBCOMMAND', 'Manage schedules'
       subcommand 'schedule', Legion::CLI::Schedule
 
-      desc 'coldstart SUBCOMMAND', 'Cold start bootstrap and Claude memory ingestion'
+      desc 'coldstart SUBCOMMAND', 'Preview local documents or manage personal source approvals'
       subcommand 'coldstart', Legion::CLI::Coldstart
 
       # --- Health & maintenance ---
@@ -344,55 +364,40 @@ module Legion
         matching extension and runner automatically.
 
         Examples:
-          legion do "check consul health"
-          legion do "list running tasks"
-          legion do "review the latest PR"
+          legionio do "check consul health"
+          legionio do "list running tasks"
+          legionio do "review the latest PR"
       DESC
       def do_action(*text)
+        if options[:json] && Legion::Logging.current_settings.empty?
+          Legion::CLI::Connection.ensure_logging
+          Legion::Logging.log.reopen($stderr)
+        end
         Legion::CLI::DoCommand.run(text.join(' '), formatter, options)
       end
       map 'do' => :do_action
 
-      desc 'dream', 'Trigger a dream cycle on the running daemon'
-      option :wait, type: :boolean, default: false, desc: 'Wait for dream cycle to complete'
+      desc 'dream', 'Request a GAIA review or read your previous dreams'
+      option :history, type: :boolean, default: false, desc: 'Read recent dream narration without requesting another review'
+      option :wait, type: :boolean, default: false, desc: 'Wait for the next recorded review attempt within the configured time limit'
+      option :host, type: :string, desc: 'API host'
+      option :port, type: :numeric, desc: 'API port'
+      option :tls, type: :boolean, desc: 'Use HTTPS'
+      option :identity_token_file, type: :string, desc: 'Owner-only file with a Legion human JWT'
+      option :project, type: :string, desc: 'Project name assigned by the daemon to this owner'
       def dream
-        out = formatter
-        require 'net/http'
-        require 'json'
-        port = api_port
-        uri = URI("http://localhost:#{port}/api/tasks")
-        body = ::JSON.generate({
-                                 runner_class:  'Legion::Extensions::Dream::Runners::DreamCycle',
-                                 function:      'execute_dream_cycle',
-                                 async:         !options[:wait],
-                                 check_subtask: false,
-                                 generate_task: false
-                               })
-
-        http = Net::HTTP.new(uri.host, uri.port)
-        http.open_timeout = 5
-        http.read_timeout = options[:wait] ? 300 : 5
-        request = Net::HTTP::Post.new(uri.path, 'Content-Type' => 'application/json')
-        request.body = body
-
-        response = http.request(request)
-        parsed = ::JSON.parse(response.body, symbolize_names: true)
-
-        if options[:json]
-          out.json(parsed)
-        elsif response.is_a?(Net::HTTPSuccess)
-          out.success('Dream cycle triggered on daemon')
-          out.detail(parsed[:data] || parsed) if parsed[:data]
-        else
-          out.error("Dream cycle failed: #{parsed.dig(:error, :message) || response.code}")
+        if options[:json] && Legion::Logging.current_settings.empty?
+          Legion::CLI::Connection.ensure_logging
+          Legion::Logging.log.reopen($stderr)
         end
-      rescue Net::ReadTimeout => e
-        Legion::Logging.debug("CLI#dream read timeout (expected for background tasks): #{e.message}") if defined?(Legion::Logging)
-        out.success('Dream cycle triggered on daemon (running in background)')
-      rescue Errno::ECONNREFUSED => e
-        Legion::Logging.warn("CLI#dream daemon not running: #{e.message}") if defined?(Legion::Logging)
-        out.error(format('Daemon not running (connection refused on port %d)', port))
-        raise SystemExit, 1
+        if options[:wait]
+          Legion::CLI::Connection.config_dir = options[:config_dir] if options[:config_dir]
+          Legion::CLI::Connection.ensure_settings(resolve_secrets: false)
+        end
+        connection = options.slice(:host, :tls, :identity_token_file, :project)
+        connection[:port] = options[:port] || api_port
+        client = Legion::CLI::Gaia.new([], connection)
+        raise SystemExit, 1 unless client.request_dream(out: formatter, wait: options[:wait], history: options[:history])
       end
 
       no_commands do
@@ -417,7 +422,7 @@ module Legion
             spec = Gem::Specification.find_by_name(gem_name)
             components[short.to_sym] = spec.version.to_s
           rescue Gem::MissingSpecError => e
-            Legion::Logging.debug("CLI#installed_components gem #{gem_name} not installed: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.debug("CLI#installed_components gem #{gem_name} not installed: #{e.message}")
             components[short.to_sym] = '(not installed)'
           end
           components
@@ -443,7 +448,7 @@ module Legion
           api_settings = Legion::Settings[:api]
           (api_settings.is_a?(Hash) && api_settings[:port]) || 4567
         rescue StandardError => e
-          Legion::Logging.debug("CLI#api_port failed: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.debug("CLI#api_port failed: #{e.message}")
           4567
         end
 

@@ -1,18 +1,48 @@
 # frozen_string_literal: true
 
+require 'legion/logging/helper'
+require 'legion/cli/error'
+
 module Legion
   module CLI
     # Lazy connection manager for CLI commands.
     # Only connects to the subsystems a command actually needs,
     # instead of booting the entire Legion::Service.
     module Connection
+      MAX_TOKEN_BYTES = 16_384
+
       class << self
+        include Legion::Logging::Helper
+
         attr_accessor :config_dir
 
         attr_writer :log_level
 
         def log_level
           @log_level || 'error'
+        end
+
+        # Read only the explicitly selected file. Do not cache the token on
+        # the chat object or include it in request metadata or session history.
+        def identity_token(path:, **)
+          raise Legion::CLI::Error, 'Specify --identity-token-file with a human Legion JWT' if path.to_s.empty?
+
+          File.open(File.expand_path(path), File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |file|
+            stat = file.stat
+            unless stat.file? && stat.owned? && stat.mode.nobits?(0o077)
+              raise Legion::CLI::Error, 'Use an owner-only regular file for the Legion identity token'
+            end
+
+            raw = file.binmode.read(Legion::CLI::Connection::MAX_TOKEN_BYTES + 1).to_s
+            token = raw.strip
+            unless raw.bytesize <= Legion::CLI::Connection::MAX_TOKEN_BYTES && token.ascii_only? && token.match?(/\A[\w-]+\.[\w-]+\.[\w-]+\z/)
+              raise Legion::CLI::Error, 'Expected a single Legion JWT in the identity token file'
+            end
+
+            token
+          end
+        rescue SystemCallError, IOError
+          raise Legion::CLI::Error, 'Could not read the Legion identity token file', cause: nil
         end
 
         def ensure_logging
@@ -136,7 +166,7 @@ module Legion
           Legion::Cache.shutdown if @cache_ready
           Legion::Crypt.shutdown if @crypt_ready
         rescue StandardError => e
-          Legion::Logging.warn("Connection#shutdown cleanup failed: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.warn("Connection#shutdown cleanup failed: #{e.message}")
         end
 
         private

@@ -2,10 +2,36 @@
 
 require 'spec_helper'
 require 'legion/cli'
+require 'legion/cli/chat/daemon_chat'
+require 'legion/cli/chat/session'
 require 'reline'
 
 RSpec.describe 'Legion::CLI::Chat#read_user_input' do
   subject(:chat) { Legion::CLI::Chat.new }
+
+  describe 'daemon input origin' do
+    [['typed text', true, 'cli'], ['/edit', true, 'cli'], ['piped text', false, 'internal']].each do |input, tty, source|
+      it "uses #{source} as the source for #{input}" do
+        adapter = Legion::CLI::Chat::DaemonChat.new
+        session = Legion::CLI::Chat::Session.new(chat: adapter, system_prompt: 'Review the change.')
+        chat.instance_variable_set(:@session, session)
+        formatter = double('formatter', colorize: '', dim: '', color_enabled: false)
+        allow(Reline).to receive(:readline).and_return(input, nil)
+        allow($stdin).to receive(:tty?).and_return(tty)
+        allow(chat).to receive(:open_editor_prompt).and_return('edited text') if input == '/edit'
+        allow(chat).to receive(:show_session_stats)
+        allow(Legion::LLM::Call::DaemonClient).to receive(:inference).and_return(status: :ok, data: { content: 'done' })
+
+        expect { chat.repl_loop(out: formatter) }.to output.to_stdout
+
+        content = input == '/edit' ? 'edited text' : input
+        messages = [{ role: 'system', content: 'Review the change.' }, { role: 'user', content: content }]
+        expect(Legion::LLM::Call::DaemonClient).to have_received(:inference).once.with(
+          hash_including(caller: { source: source, client: 'legion-chat' }, messages: messages)
+        )
+      end
+    end
+  end
 
   describe '#read_user_input' do
     it 'returns a single line on normal Enter' do

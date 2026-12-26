@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'tmpdir'
 
 RSpec.describe Legion::Extensions do
   describe '.find_extensions' do
@@ -33,6 +34,20 @@ RSpec.describe Legion::Extensions do
       result = described_class.find_extensions
       expect(result).to be_an(Array)
       expect(result).not_to be_empty
+    end
+
+    it 'keeps temporary defaults out of discovery while settings are being replaced' do
+      allow(Legion::Readiness).to receive(:status).and_return({ settings: false })
+      expect(described_class).not_to receive(:gem_names_for_discovery)
+      expect(described_class.find_extensions).to be_empty
+      expect(described_class.instance_variable_get(:@extensions)).to be_nil
+    end
+
+    it 'discards a discovery that crossed a settings replacement before publishing it' do
+      allow(Legion::Settings).to receive(:get).and_return(Object.new, Object.new)
+      expect(described_class.find_extensions).to be_empty
+      expect(described_class.instance_variable_get(:@extensions)).to be_nil
+      expect(described_class.find_extensions).not_to be_empty
     end
 
     it 'each entry has required keys' do
@@ -101,6 +116,142 @@ RSpec.describe Legion::Extensions do
         gem_names = extensions.map { |e| e[:gem_name] }
         expect(gem_names).to include('lex-fallback')
       end
+    end
+  end
+
+  describe '.autobuild_submodules' do
+    let(:parent) { stub_const('Legion::Extensions::Example', Module.new { extend Legion::Extensions::Core }) }
+    let(:config) { Legion::Settings::Loader.new[:extensions] }
+    let(:role) { {} }
+    let(:gems) { %w[lex-example lex-example-ledger lex-example-azure lex-example-provider] }
+
+    around do |example|
+      previous = %i[@extensions @packaged_extension_paths @pending_actors].to_h do |key|
+        [key, described_class.instance_variable_get(key)]
+      end
+      described_class.instance_variable_set(:@extensions, nil)
+      described_class.instance_variable_set(:@pending_actors, [])
+      example.run
+    ensure
+      previous.each { |key, value| described_class.instance_variable_set(key, value) }
+    end
+
+    before do
+      allow(described_class).to receive(:gem_names_for_discovery).and_return(gems.map { |name| { name: name } })
+      allow(parent).to receive(:extension_path).and_return('/lex-example/lib/legion/extensions/example')
+    end
+
+    def scan_parent
+      Legion::Settings.with_overlay(extensions: config, role: role) do
+        entries = described_class.find_extensions
+        described_class.send(:autobuild_submodules, parent, false)
+        entries.map { |entry| entry[:gem_name] }
+      end
+    end
+
+    it 'publishes only filtered entries and keeps a late reader from replacing the next role' do
+      role.merge!(profile: :custom, extensions: ['example'])
+      paused = Queue.new
+      resume = Queue.new
+      reader = Thread.current
+      allow(described_class).to receive(:apply_role_filter).and_wrap_original do |method, **options|
+        unless Thread.current == reader
+          paused << true
+          resume.pop(timeout: 5)
+        end
+        method.call(**options)
+      end
+      settings = { extensions: config, role: role.dup }
+      worker = Thread.new { Legion::Settings.with_overlay(settings) { described_class.find_extensions } }
+      expect(paused.pop(timeout: 2)).to be(true)
+      expect(scan_parent).to eq(['lex-example'])
+      role[:extensions] = %w[example example-provider]
+      Legion::Settings.with_overlay(extensions: config, role: role) { described_class.require_identity_extensions }
+      resume << true
+      expect(worker.join(2)).not_to be_nil
+      expect(worker.value).to equal(described_class.find_extensions)
+      expect(scan_parent).to contain_exactly('lex-example', 'lex-example-provider')
+    ensure
+      resume << true
+      worker&.join(3)
+    end
+
+    it 'refreshes a preview after settings load without losing ownership of filtered packages' do
+      child = stub_const("#{parent.name}::Ledger", Module.new { extend Legion::Extensions::Core })
+      allow(child).to receive(:autobuild)
+      expect(scan_parent).to match_array(gems)
+      role.merge!(profile: :custom, extensions: %w[example example-ledger])
+      config[:blocked] = ['lex-example-ledger']
+      Legion::Settings.with_overlay(extensions: config, role: role) { described_class.require_identity_extensions }
+      expect(scan_parent).to eq(['lex-example'])
+
+      config[:blocked] = ['lex-example-provider']
+      role.replace(profile: :cognitive)
+      Legion::Settings.with_overlay(extensions: config, role: role) { described_class.require_identity_extensions }
+      expect(scan_parent).to contain_exactly('lex-example', 'lex-example-ledger', 'lex-example-azure')
+      expect(child).not_to have_received(:autobuild)
+    end
+
+    it 'leaves version-only namespaces for their own phase, even when the gem contains runner files' do
+      Dir.mktmpdir do |dir|
+        FileUtils.mkdir_p(File.join(dir, 'lib/legion/extensions/example/ledger/runners'))
+        allow(Gem::Specification).to receive(:find_by_name).and_call_original
+        allow(Gem::Specification).to receive(:find_by_name).with('lex-example-ledger').and_return(double(gem_dir: dir))
+        ledger = stub_const("#{parent.name}::Ledger", Module.new)
+        stub_const("#{ledger.name}::VERSION", '1.0.0')
+        expect(scan_parent).to include('lex-example-ledger')
+        expect(ledger).not_to respond_to(:autobuild)
+        expect(ledger.constants(false)).to eq([:VERSION])
+      end
+    end
+
+    it 'skips already extended packages, aliases and autoloads before evaluating the packaged constant' do
+      child = stub_const("#{parent.name}::Provider", Module.new { extend Legion::Extensions::Core })
+      allow(child).to receive(:autobuild)
+      stub_const("#{parent.name}::AliasProvider", child)
+      parent.autoload(:Azure, 'legion/extensions/example/azure')
+      scan_parent
+      expect(parent.autoload?(:Azure)).to eq('legion/extensions/example/azure')
+      expect(child).not_to have_received(:autobuild)
+    end
+
+    it 'keeps blocked, disabled and role-filtered packages out of the parent build' do
+      config[:blocked] = ['lex-example-ledger']
+      config[:example] = { provider: { enabled: false } }
+      role.merge!(profile: :custom, extensions: %w[example example-ledger example-provider])
+      children = %w[Ledger Azure Provider].map do |name|
+        child = stub_const("#{parent.name}::#{name}", Module.new { extend Legion::Extensions::Core })
+        allow(child).to receive(:autobuild)
+        child
+      end
+      expect(scan_parent).to contain_exactly('lex-example', 'lex-example-provider')
+      children.each { |child| expect(child).not_to have_received(:autobuild) }
+    end
+
+    it 'still injects Core into a bundled directory and only builds the canonical child once' do
+      Dir.mktmpdir do |dir|
+        allow(parent).to receive(:extension_path).and_return(dir)
+        FileUtils.mkdir_p(File.join(dir, 'worker/runners'))
+        worker = stub_const("#{parent.name}::Worker", Module.new)
+        stub_const("#{parent.name}::OtherWorker", worker)
+        allow(described_class).to receive(:autobuild_one_submodule)
+        scan_parent
+        expect(worker).to be_a(Legion::Extensions::Core)
+        expect(described_class).to have_received(:autobuild_one_submodule).with(parent, worker, :Worker, false).once
+      end
+    end
+
+    it 'distinguishes a shared actor base class from an extension actor namespace' do
+      helper = stub_const("#{parent.name}::Discovery", Module.new)
+      stub_const("#{helper.name}::Actor", Class.new(Legion::Extensions::Actors::Every))
+      scan_parent
+      expect(helper).not_to respond_to(:autobuild)
+    end
+
+    it 'propagates a broken bundled builder to the extension loader' do
+      child = stub_const("#{parent.name}::Worker", Module.new { extend Legion::Extensions::Core })
+      allow(child).to receive(:autobuild).and_raise(NoMethodError, 'missing builder method')
+      expect { scan_parent }.to raise_error(NoMethodError, 'missing builder method')
     end
   end
 
@@ -173,6 +324,20 @@ RSpec.describe Legion::Extensions do
     it 'excludes blocked gems' do
       result = described_class.categorize_and_order(gem_names)
       expect(result.map { |r| r[:gem_name] }).not_to include('lex-slack')
+    end
+
+    it 'schedules each gem once at the first matching tier' do
+      ext_settings[:core] += %w[lex-node lex-claude]
+      result = described_class.categorize_and_order(gem_names + ['lex-consul'])
+      expect(result.map { |entry| entry[:gem_name] }).to match_array(gem_names - ['lex-slack'])
+      expect(result.find { |entry| entry[:gem_name] == 'lex-claude' }[:category]).to eq(:core)
+    end
+
+    it 'keeps excluded agentic gems out of the list and default categories' do
+      ext_settings[:agentic] = { allowed: ['lex-agentic-attention-*'], blocked: ['lex-agentic-attention-spotlight'] }
+      ext_settings[:gaia] << 'lex-agentic-attention-spotlight'
+      result = described_class.categorize_and_order(gem_names + ['lex-agentic-attention-blink'])
+      expect(result.map { |entry| entry[:gem_name] }.grep(/^lex-agentic-/)).to eq(['lex-agentic-attention-blink'])
     end
 
     it 'skips list gems that are not in the input' do
@@ -280,6 +445,7 @@ RSpec.describe Legion::Extensions do
 
     before do
       described_class.instance_variable_set(:@extensions, sample_entries.dup)
+      allow(Legion::Settings).to receive(:[]).and_call_original
     end
 
     def ext_gem_names

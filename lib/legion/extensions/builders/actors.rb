@@ -22,16 +22,17 @@ module Legion
             actor_name = file.split('/').last.sub('.rb', '')
             actor_class = "#{lex_class}::Actor::#{actor_name.split('_').collect(&:capitalize).join}"
             unless Kernel.const_defined?(actor_class)
-              Legion::Logging.warn "[Actors] constant #{actor_class} not defined, skipping" if defined?(Legion::Logging)
+              Legion::Logging.warn "[Actors] constant #{actor_class} not defined, skipping"
               next
             end
-            log.info "[Actors] built actor: #{actor_class}" if defined?(Legion::Logging)
+            log.info "[Actors] built actor: #{actor_class}"
             @actors[actor_name.to_sym] = {
-              extension:      lex_class.to_s.downcase,
+              extension:      lex_class,
               extension_name: extension_name,
               settings_path:  settings_path,
               actor_name:     actor_name,
               actor_class:    Kernel.const_get(actor_class),
+              runner_class:   @runners&.dig(actor_name.to_sym, :runner_module),
               type:           'literal'
             }
           end
@@ -49,11 +50,12 @@ module Legion
             actor_class = "#{attr[:extension_class]}::Actor::#{runner.to_s.split('_').collect(&:capitalize).join}"
             build_meta_actor(runner, attr) unless Kernel.const_defined? actor_class
             @actors[runner.to_sym] = {
-              extension:      attr[:extension],
+              extension:      lex_class,
               extension_name: attr[:extension_name],
               settings_path:  attr[:settings_path],
               actor_name:     attr[:runner_name],
               actor_class:    Kernel.const_get(actor_class),
+              runner_class:   attr[:runner_module],
               type:           'meta'
             }
           end

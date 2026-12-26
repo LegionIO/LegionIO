@@ -114,42 +114,48 @@ RSpec.describe Legion::Identity::Request do
     end
 
     it 'builds a Request from the claims hash' do
-      req = described_class.from_auth_context(claims)
+      req = described_class.from_auth_context(**claims)
       expect(req).to be_a(described_class)
     end
 
+    it 'normalizes a positional claims hash and keyword claims identically' do
+      prior = described_class.from_auth_context(claims)
+      expect(prior.identity_hash).to eq(described_class.from_auth_context(**claims).identity_hash)
+      expect { described_class.from_auth_context(claims, sub: 'another') }.to raise_error(ArgumentError)
+    end
+
     it 'maps sub to principal_id' do
-      expect(described_class.from_auth_context(claims).principal_id).to eq('svc-worker-42')
+      expect(described_class.from_auth_context(**claims).principal_id).to eq('svc-worker-42')
     end
 
     it 'maps name to canonical_name' do
-      expect(described_class.from_auth_context(claims).canonical_name).to eq('workerbot')
+      expect(described_class.from_auth_context(**claims).canonical_name).to eq('workerbot')
     end
 
     it 'maps kind' do
-      expect(described_class.from_auth_context(claims).kind).to eq(:service)
+      expect(described_class.from_auth_context(**claims).kind).to eq(:service)
     end
 
     it 'maps groups' do
-      expect(described_class.from_auth_context(claims).groups).to eq(['workers'])
+      expect(described_class.from_auth_context(**claims).groups).to eq(['workers'])
     end
 
     it 'maps source' do
-      expect(described_class.from_auth_context(claims).source).to eq(:entra)
+      expect(described_class.from_auth_context(**claims).source).to eq(:entra)
     end
 
     it 'normalizes canonical_name to lowercase' do
-      req = described_class.from_auth_context(claims.merge(name: 'UPPER CASE'))
+      req = described_class.from_auth_context(**claims, name: 'UPPER CASE')
       expect(req.canonical_name).to eq('uppercase')
     end
 
     it 'strips leading and trailing whitespace from canonical_name' do
-      req = described_class.from_auth_context(claims.merge(name: '  spaced  '))
+      req = described_class.from_auth_context(**claims, name: '  spaced  ')
       expect(req.canonical_name).to eq('spaced')
     end
 
     it 'replaces dots with hyphens in canonical_name' do
-      req = described_class.from_auth_context(claims.merge(name: 'jane.doe'))
+      req = described_class.from_auth_context(**claims, name: 'jane.doe')
       expect(req.canonical_name).to eq('jane-doe')
     end
 
@@ -175,12 +181,12 @@ RSpec.describe Legion::Identity::Request do
     end
 
     it 'maps resolved_roles to roles' do
-      req = described_class.from_auth_context(claims.merge(resolved_roles: %w[admin operator]))
+      req = described_class.from_auth_context(**claims, resolved_roles: %w[admin operator])
       expect(req.roles).to eq(%w[admin operator])
     end
 
     it 'defaults roles to [] when resolved_roles is absent' do
-      req = described_class.from_auth_context(claims)
+      req = described_class.from_auth_context(**claims)
       expect(req.roles).to eq([])
     end
   end

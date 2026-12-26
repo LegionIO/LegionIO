@@ -3,6 +3,14 @@
 require 'spec_helper'
 
 RSpec.describe Legion::Extensions do
+  around do |example|
+    # Use a fresh loader with the registered host defaults. API examples
+    # replace the running loader's entire extensions hash.
+    loader = Legion::Settings::Loader.new
+    loader.load_module_settings(extensions: Legion::Settings.get.merged_modules.fetch(:extensions))
+    Legion::Settings.with_overlay(extensions: loader[:extensions]) { example.run }
+  end
+
   before do
     allow(Legion::Logging).to receive(:info)
     allow(Legion::Logging).to receive(:warn)
@@ -186,14 +194,14 @@ RSpec.describe Legion::Extensions do
       gemfile = File.read(File.expand_path('../../Gemfile', __dir__))
 
       expect(gemfile).to include("gem 'legion-llm', path: '../legion-llm'")
-      expect(gemfile).to include("File.exist?(File.expand_path('../legion-llm', __dir__))")
+      expect(gemfile).to include("File.directory?(File.expand_path('../legion-llm', __dir__))")
     end
 
     it 'wires legion-tty for local development when present' do
       gemfile = File.read(File.expand_path('../../Gemfile', __dir__))
 
       expect(gemfile).to include("gem 'legion-tty', path: '../legion-tty'")
-      expect(gemfile).to include("File.exist?(File.expand_path('../legion-tty', __dir__))")
+      expect(gemfile).to include("File.directory?(File.expand_path('../legion-tty', __dir__))")
     end
 
     it 'wires hosted lex-llm provider gems for local development' do
@@ -208,7 +216,7 @@ RSpec.describe Legion::Extensions do
       gemfile = File.read(File.expand_path('../../Gemfile', __dir__))
 
       expect(gemfile).to include("gem 'lex-llm-ledger', path: '../extensions-ai/lex-llm-ledger'")
-      expect(gemfile).to include("File.exist?(File.expand_path('../extensions-ai/lex-llm-ledger', __dir__))")
+      expect(gemfile).to include("File.directory?(File.expand_path('../extensions-ai/lex-llm-ledger', __dir__))")
     end
   end
 
@@ -263,26 +271,34 @@ RSpec.describe Legion::Extensions do
     end
   end
 
-  describe '.default_category_registry' do
-    subject(:registry) { described_class.send(:default_category_registry) }
+  describe 'phase selection from installed names' do
+    let(:names) { %w[lex-agentic-memory lex-identity-ldap lex-node lex-tick lex-unknown] }
 
-    it 'includes identity category at phase 0' do
-      expect(registry[:identity][:phase]).to eq(0)
+    around do |example|
+      previous = described_class.instance_variable_get(:@extensions)
+      example.run
+    ensure
+      described_class.instance_variable_set(:@extensions, previous)
     end
 
-    it 'includes identity category with prefix type' do
-      expect(registry[:identity][:type]).to eq(:prefix)
+    def phases_by_name
+      entries = described_class.categorize_and_order(names)
+      described_class.instance_variable_set(:@extensions, entries)
+      described_class.send(:group_by_phase).to_h.transform_values { |rows| rows.map { |entry| entry[:gem_name] } }
     end
 
-    it 'includes identity category at tier 0' do
-      expect(registry[:identity][:tier]).to eq(0)
+    it 'selects phase zero for identity providers before building any other extensions' do
+      identity = described_class.categorize_and_order(names).find { |entry| entry[:gem_name] == 'lex-identity-ldap' }
+      expect(identity).to include(category: :identity, tier: 0)
+      expect(phases_by_name).to eq(0 => ['lex-identity-ldap'], 1 => %w[lex-node lex-tick lex-agentic-memory lex-unknown])
     end
 
-    it 'assigns all other categories to phase 1' do
-      non_identity = registry.except(:identity)
-      non_identity.each_value do |v|
-        expect(v[:phase]).to eq(1), "Expected phase 1 for #{v}"
+    it 'uses partial phase overrides without losing the configured category type or agentic filter' do
+      filters = { categories: { identity: { phase: 2 } }, agentic: { blocked: ['lex-agentic-*'] } }
+      Legion::Settings.with_overlay(extensions: filters) do
+        expect(phases_by_name).to eq(1 => %w[lex-node lex-tick lex-unknown], 2 => ['lex-identity-ldap'])
       end
+      expect(phases_by_name[0]).to eq(['lex-identity-ldap'])
     end
   end
 end

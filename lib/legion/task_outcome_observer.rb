@@ -1,50 +1,142 @@
 # frozen_string_literal: true
 
+require 'digest/sha2'
+require 'legion/dispatch'
+require 'legion/exception'
+require 'legion/json'
+require 'legion/logging/helper'
+require 'legion/apollo/helpers/gaia_state'
+
 module Legion
   module TaskOutcomeObserver
+    @listener_lock = Mutex.new
+    @pending = {}
+
     class << self
-      def setup
-        return unless enabled?
+      include Legion::Logging::Helper
 
-        Legion::Events.on('task.completed') do |payload|
-          handle_outcome(payload, success: true)
-        end
+      def remote_invocable?(**) = false
 
-        Legion::Events.on('task.failed') do |payload|
-          handle_outcome(payload, success: false)
+      def setup(**)
+        @listener_lock.synchronize do
+          detach
+          return unless enabled?
+
+          registration = @registration = {}
+          %w[task.completed task.failed].each do |event|
+            registration[event] = Legion::Events.on(event) do |payload|
+              next unless @registration.equal?(registration)
+
+              handle_outcome(payload, success: event == 'task.completed')
+            end
+          end
         end
 
         setup_llm_reflection_hook
-        Legion::Logging.info '[TaskOutcomeObserver] wired to task.completed and task.failed'
-      rescue StandardError => e
-        Legion::Logging.warn "[TaskOutcomeObserver] setup failed: #{e.message}" if defined?(Legion::Logging)
+        log.info '[TaskOutcomeObserver] wired to task.completed and task.failed'
       end
 
-      def enabled?
-        settings = begin
-          Legion::Settings[:task_outcome_observer]
-        rescue StandardError
-          nil
-        end
-        return true unless settings.is_a?(Hash)
+      def shutdown(**)
+        @listener_lock.synchronize { detach }
+      end
 
-        settings.fetch(:enabled, true)
+      def enabled?(**)
+        config = Legion::Settings[:task_outcome_observer]
+        !config.is_a?(Hash) || config.fetch(:enabled, true) == true
       end
 
       private
 
+      def detach
+        @registration&.each { |event, listener| Legion::Events.off(event, listener) }
+        @registration = nil
+      end
+
       def handle_outcome(payload, success:)
+        return if private_outcome?(payload: payload)
         return unless observable_outcome?(payload)
 
         runner_class = outcome_value(payload, :runner_class).to_s
         function = outcome_value(payload, :function).to_s
+        if defined?(Legion::Extensions::Agentic::Learning::OutcomeListener::Runners::OutcomeListener)
+          return deliver_outcome(payload: payload, runner: runner_class, function: function, success: success)
+        end
+
+        # A filtered or disabled package must not fall back to the old
+        # standalone publication path just because its runner was not loaded.
+        return if Gem.loaded_specs.key?('lex-agentic-learning')
+
         domain = derive_domain(runner_class)
 
         record_learning(domain: domain, success: success)
         publish_lesson(runner: runner_class, function: function, success: success)
-      rescue StandardError => e
-        Legion::Logging.warn "[TaskOutcomeObserver] handle_outcome error: #{e.class}: #{e.message}" if defined?(Legion::Logging)
+      rescue FrozenError
+        raise
+      rescue IOError, SystemCallError, RuntimeError => e
+        Legion::Exception::PrivateError.isolate(error: e, message: 'Task observation failed') do |failure|
+          handle_exception(failure, level: :warn, operation: :task_outcome, error_class: failure.error_class)
+        end
       end
+
+      def deliver_outcome(payload:, runner:, function:, success:, **)
+        listener = Legion::Extensions::Agentic::Learning::OutcomeListener::Runners::OutcomeListener
+        return if runner == listener.to_s
+        return unless Legion::Extensions.extension_handle('lex-agentic-learning')&.dispatchable?
+
+        config = Legion::Extensions::Agentic::Learning.settings
+        policy = config[:outcome_listener]
+        return if config[:enabled] == false || !policy.is_a?(Hash) || policy[:enabled] != true
+
+        status = outcome_value(payload, :status).to_s
+        status = success ? 'task.completed' : 'task.failed' if status.empty?
+        return unless success ? status == 'task.completed' : %w[task.failed task.exception].include?(status)
+
+        # A delivery can outlive its daemon. Scope the task to its database
+        # and tenant, and distinguish retries and successful recoveries.
+        data = Legion::Settings[:data]
+        key = [data[:adapter].to_s, data[:creds]&.[](:database).to_s, outcome_value(payload, :tenant_id).to_s,
+               outcome_value(payload, :task_id).to_s, runner, function, outcome_value(payload, :attempt_id).to_s, success]
+        id = Digest::SHA256.hexdigest(Legion::JSON.dump(key))
+        receipt = { runner_class: runner.dup.freeze, function: function.dup.freeze, status: status.dup.freeze,
+                    source_agent: 'system:task_observer', message_id: id.freeze }
+        submit_outcome(listener: listener, receipt: receipt, limit: policy[:history_limit])
+      end
+
+      # The LEX owns bounded delivery history across service reloads. Only
+      # in-flight IDs are retained here, under the same admission limit.
+      def submit_outcome(listener:, receipt:, limit:, **)
+        id = receipt[:message_id]
+        reserved = @listener_lock.synchronize do
+          next false unless limit.is_a?(Integer) && @pending.size < limit && !@pending.key?(id)
+
+          @pending[id] = true
+        end
+        return unless reserved
+
+        queued = Legion::Dispatch.submit do
+          Legion::Runner.run(runner_class: listener, function: :process_outcome, args: receipt, generate_task: false, check_subtask: false)
+        ensure
+          @listener_lock.synchronize { @pending.delete(id) }
+        end
+      ensure
+        @listener_lock.synchronize { @pending.delete(id) } if reserved && !queued
+      end
+
+      # This observer only owns general technical learning. Keep private
+      # tasks out of both its process-wide model and shared Apollo lessons.
+      def private_outcome?(payload:, **)
+        return true unless payload.is_a?(Hash)
+
+        return true if Legion::Apollo::Helpers::GaiaState.restricted?(payload: payload)
+
+        [payload, payload[:context], payload[:metadata], payload['context'], payload['metadata']].grep(Hash).any? do |row|
+          outcome_value(row, :gaia_private) || outcome_value(row, :incognito) ||
+            outcome_value(row, :source_channel).to_s.strip.casecmp?('gaia') ||
+            %w[local private team].include?(outcome_value(row, :access_scope).to_s.strip.downcase)
+        end
+      end
+
+      public :private_outcome?
 
       def derive_domain(runner_class)
         parts = runner_class.split('::')
@@ -75,7 +167,7 @@ module Legion
 
         client.record_learning_episode(domain_id: domain_id, success: success)
       rescue StandardError => e
-        Legion::Logging.warn "[TaskOutcomeObserver] record_learning failed: #{e.class}: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.warn "[TaskOutcomeObserver] record_learning failed: #{e.class}: #{e.message}"
       end
 
       def publish_lesson(runner:, function:, success:, **_opts)
@@ -92,7 +184,7 @@ module Legion
           is_inference:     false
         )
       rescue StandardError => e
-        Legion::Logging.warn "[TaskOutcomeObserver] publish_lesson failed: #{e.class}: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.warn "[TaskOutcomeObserver] publish_lesson failed: #{e.class}: #{e.message}"
       end
 
       def setup_llm_reflection_hook
@@ -110,7 +202,7 @@ module Legion
         Legion::LLM::Hooks::Reflection.install
         Legion::Logging.info '[TaskOutcomeObserver] LLM reflection hook auto-installed'
       rescue StandardError => e
-        Legion::Logging.warn "[TaskOutcomeObserver] LLM reflection hook install failed: #{e.class}: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.warn "[TaskOutcomeObserver] LLM reflection hook install failed: #{e.class}: #{e.message}"
       end
 
       def meta_learning_client

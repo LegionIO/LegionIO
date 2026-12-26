@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/cli/chat_command'
-require 'shellwords'
+require 'open3'
 require 'net/http'
 require 'json'
 
@@ -63,7 +63,7 @@ module Legion
               parts << "Extension tools available: #{ext_names.join(', ')}"
             end
           rescue LoadError => e
-            Legion::Logging.debug("Context#to_system_prompt ExtensionToolLoader not available: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.debug("Context#to_system_prompt ExtensionToolLoader not available: #{e.message}")
           end
 
           parts << cognitive_awareness(directory)
@@ -108,10 +108,10 @@ module Legion
         def self.detect_git_dirty(dir)
           return false unless File.exist?(File.join(dir, '.git'))
 
-          output = `cd #{Shellwords.escape(dir)} && git status --porcelain 2>/dev/null`
+          output = Open3.capture3('git', 'status', '--porcelain', chdir: dir)[0]
           !output.strip.empty?
         rescue StandardError => e
-          Legion::Logging.debug("Context#detect_git_dirty failed: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.debug("Context#detect_git_dirty failed: #{e.message}")
           false
         end
 
@@ -125,7 +125,7 @@ module Legion
 
           "\nCognitive context:\n#{hints.join("\n")}"
         rescue StandardError => e
-          Legion::Logging.debug("Context#cognitive_awareness failed: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.debug("Context#cognitive_awareness failed: #{e.message}")
           nil
         end
 
@@ -174,8 +174,6 @@ module Legion
         end
 
         def self.apollo_port
-          return 4567 unless defined?(Legion::Settings)
-
           Legion::Settings[:api]&.dig(:port) || 4567
         rescue StandardError
           4567

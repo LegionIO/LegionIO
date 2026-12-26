@@ -29,7 +29,7 @@ RSpec.describe Legion::CLI::Chat::Tools::ShadowEvalStatus do
   end
 
   before do
-    stub_const('Legion::LLM::ShadowEval', shadow_mod)
+    stub_const('Legion::LLM::Quality::ShadowEval', shadow_mod)
   end
 
   describe '#execute' do
@@ -48,7 +48,7 @@ RSpec.describe Legion::CLI::Chat::Tools::ShadowEvalStatus do
     end
 
     it 'returns unavailable when module not defined' do
-      hide_const('Legion::LLM::ShadowEval')
+      hide_const('Legion::LLM::Quality::ShadowEval')
       result = tool.call
       expect(result).to eq('Shadow evaluation not available.')
     end
@@ -62,7 +62,7 @@ RSpec.describe Legion::CLI::Chat::Tools::ShadowEvalStatus do
           }
         end
       end
-      stub_const('Legion::LLM::ShadowEval', empty_mod)
+      stub_const('Legion::LLM::Quality::ShadowEval', empty_mod)
       result = tool.call
       expect(result).to include('llm.shadow.enabled')
     end

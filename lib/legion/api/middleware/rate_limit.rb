@@ -72,7 +72,7 @@ module Legion
             [status, headers.merge(rate_limit_headers(result)), body]
           end
         rescue StandardError => e
-          Legion::Logging.warn "RateLimit#call failed, passing through: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.warn "RateLimit#call failed, passing through: #{e.message}"
           @app.call(env)
         end
 
@@ -151,7 +151,7 @@ module Legion
 
         def rate_limit_response(result)
           retry_after = [result[:reset] - Time.now.to_i, 1].max
-          Legion::Logging.warn "API rate limit exceeded: limit=#{result[:limit]} retry_after=#{retry_after}s" if defined?(Legion::Logging)
+          Legion::Logging.warn "API rate limit exceeded: limit=#{result[:limit]} retry_after=#{retry_after}s"
           body = Legion::JSON.dump({
                                      error: { code:    'rate_limit_exceeded',
                                               message: "Rate limit exceeded. Try again after #{retry_after} seconds." },

@@ -115,13 +115,13 @@ module Legion
               '<html><body><h2>Authentication successful!</h2><p>You can close this tab.</p></body></html>'
             else
               err = token_body[:error_description] || token_body[:error] || 'token exchange failed'
-              Legion::Logging.error "Teams OAuth token exchange failed: #{err}" if defined?(Legion::Logging)
+              Legion::Logging.error "Teams OAuth token exchange failed: #{err}"
               AuthTeams.mutex.synchronize { entry[:result] = { authenticated: false, error: err } }
               content_type :html
               "<html><body><h2>Authentication failed.</h2><p>#{err}</p></body></html>"
             end
           rescue StandardError => e
-            Legion::Logging.error "Teams OAuth callback error: #{e.message}" if defined?(Legion::Logging)
+            Legion::Logging.error "Teams OAuth callback error: #{e.message}"
             AuthTeams.mutex.synchronize { entry[:result] = { authenticated: false, error: e.message } } if entry
             content_type :html
             '<html><body><h2>Authentication error.</h2><p>Check daemon logs.</p></body></html>'
@@ -140,9 +140,9 @@ module Legion
               tenant_id:     tenant_id,
               client_id:     client_id
             )
-            Legion::Logging.info 'Teams delegated token stored' if defined?(Legion::Logging)
+            Legion::Logging.info 'Teams delegated token stored'
           rescue StandardError => e
-            Legion::Logging.warn "Failed to store Teams token: #{e.message}" if defined?(Legion::Logging)
+            Legion::Logging.warn "Failed to store Teams token: #{e.message}"
           end
         end
 

@@ -2,11 +2,16 @@
 
 require 'spec_helper'
 require 'legion/runner'
+require 'amq/protocol'
 
 module TestRunners
   module CheckSubtaskTest
     def self.do_work(**_args)
       { result: 'done' }
+    end
+
+    def self.record_status(status:, **)
+      { requested_status: status }
     end
   end
 end
@@ -17,6 +22,38 @@ RSpec.describe 'Runner.run CheckSubtask forwarding' do
     allow(Legion::Events).to receive(:emit)
     allow(Legion::Runner::Status).to receive(:generate_task_id).and_return({ task_id: 42 })
     allow(Legion::Runner::Status).to receive(:update)
+  end
+
+  %w[completed failed task.cancelled].each do |business_status|
+    it "keeps the function argument #{business_status} out of task creation and control fields" do
+      target = TestRunners::CheckSubtaskTest
+      expect(Legion::Runner::Status).to receive(:generate_task_id).with(hash_excluding(:status)).and_return({ task_id: 52 })
+      expect(Legion::Transport::Messages::CheckSubtask).to receive(:new) do |**fields|
+        expect(fields).not_to have_key(:status)
+        expect(fields).to include(required_parent_status: 'task.completed', task_id: 52)
+        expect(fields[:original_args]).to include(status: business_status)
+        double(publish: nil)
+      end
+      result = Legion::Runner.run(runner_class: target, function: :record_status, status: business_status)
+      expect(result).to include(success: true, status: 'task.completed', result: { requested_status: business_status })
+      expect(Legion::Events).to have_received(:emit).with('task.completed', hash_including(task_id: 52)).once
+    end
+  end
+
+  it 'publishes the runner name in a broker-encodable header for an untracked subscription' do
+    expect(Legion::Transport::Messages::CheckSubtask).to receive(:new).once.and_wrap_original do |constructor, **fields|
+      message = constructor.call(**fields)
+      expect(fields).not_to have_key(:exchange)
+      expect(fields).to include(runner_class: TestRunners::CheckSubtaskTest.name, task_id: nil,
+                                result: { result: 'done' }, original_args: { limit: 1 })
+      expect(AMQ::Protocol::Table.encode(message.headers)).not_to be_empty
+      expect(message).to receive(:publish).once
+      message
+    end
+
+    Legion::Runner.run(runner_class: TestRunners::CheckSubtaskTest, function: :do_work,
+                       exchange: 'lex.source', result: { previous: true }, original_args: { limit: 99 },
+                       args: { limit: 1 }, generate_task: false, check_subtask: true)
   end
 
   # When args: is provided explicitly, args != opts (no aliasing), so task_id/master_id

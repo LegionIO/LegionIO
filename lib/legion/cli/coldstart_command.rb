@@ -1,8 +1,15 @@
 # frozen_string_literal: true
 
+require 'legion/cli/output'
+require 'legion/cli/owner_request'
+require 'thor'
+
 module Legion
   module CLI
     class Coldstart < Thor
+      include Legion::Logging::Helper
+      include Legion::CLI::OwnerRequest
+
       def self.exit_on_failure?
         true
       end
@@ -11,85 +18,65 @@ module Legion
       class_option :no_color, type: :boolean, default: false, desc: 'Disable color output'
       class_option :verbose,  type: :boolean, default: false, aliases: ['-V'], desc: 'Verbose logging'
 
-      desc 'ingest [PATH...]', 'Ingest Claude memory/CLAUDE.md files into agentic memory traces'
+      desc 'ingest PATH...', 'Preview documents locally or approve or revoke one file for the current person'
       long_desc <<~DESC
-        Parse Claude Code MEMORY.md or CLAUDE.md files and convert them into
-        agentic memory traces for cold start bootstrapping.
+        Preview an explicit Markdown file or directory locally. Nothing is saved by default.
+        Use --approve with one Markdown or text file to authorize its current revision.
+        Use --purpose release_check with a JSON file to authorize only a release check.
+        Use --revoke with the same path and purpose to remove the approval.
 
-        Accepts any number of file or directory paths. When given a directory,
-        all CLAUDE.md and MEMORY.md files are discovered recursively.
-        When no path is given, defaults to the current working directory.
-
-        Use --dry-run to preview traces without storing them.
+        Approval and revocation require the local GAIA service and its current human identity.
+        Only the local command reads the selected file. No path or content travels over HTTP.
       DESC
-      option :dry_run, type: :boolean, default: false, desc: 'Preview traces without storing'
-      option :pattern, type: :string, default: '**/{CLAUDE,MEMORY}.md', desc: 'Glob pattern for directory mode'
+      option :dry_run, type: :boolean, default: false, desc: 'Preview without saving or contacting the daemon'
+      option :pattern, type: :string, desc: 'Glob for an explicit directory preview'
+      option :approve, type: :boolean, default: false, desc: 'Approve one exact file revision'
+      option :revoke, type: :boolean, default: false, desc: 'Remove a local approval for this path, even if the file was deleted'
+      option :purpose, type: :string, enum: %w[reference release_check], default: 'reference', desc: 'Permitted use of the document'
+      option :expires_at, type: :string, desc: 'Optional approval expiry in ISO 8601 with time zone'
+      option :host, type: :string, default: '127.0.0.1', enum: %w[127.0.0.1 ::1 localhost], desc: 'Local daemon address'
+      option :port, type: :numeric, default: 4567, desc: 'Local daemon API port'
+      option :tls, type: :boolean, default: false, desc: 'Use HTTPS'
+      option :identity_token_file, type: :string, desc: 'Owner-only file with a Legion human JWT'
+      option :project, type: :string, desc: 'Project name assigned by the daemon to this owner'
       def ingest(*paths)
-        out = formatter
-        paths = [Dir.pwd] if paths.empty?
+        prepare_output
+        raise Legion::CLI::Error, 'Specify a file or directory to preview' if paths.empty? || paths.any? { |path| path.strip.empty? }
 
-        paths.each do |path|
-          unless File.exist?(path)
-            out.error("Path not found: #{path}")
-            next
-          end
+        if options[:approve] || options[:revoke]
+          raise Legion::CLI::Error, 'Choose exactly one file and one action' unless paths.one? && options[:approve] != options[:revoke]
+          raise Legion::CLI::Error, 'Use --dry-run without --approve or --revoke' if options[:dry_run]
+          raise Legion::CLI::Error, 'Only an approval can have an expiry' if options[:expires_at] && options[:revoke]
 
-          if options[:dry_run]
-            require_coldstart!
-            run_local_ingest(out, path, dry_run: true)
-            next
-          end
-
-          result = try_api_ingest(path)
-          if result
-            out.success('Ingested via running daemon (traces stored in live memory)')
-            File.directory?(path) ? render_directory_result(out, result) : render_file_result(out, result)
-          else
-            out.warn('Daemon not running, ingesting locally (traces stored in-process only)')
-            require_coldstart!
-            run_local_ingest(out, path, dry_run: false)
-          end
+          change_approval!(path: File.expand_path(paths.first))
+        else
+          require_coldstart!
+          paths.each { |path| preview_document(path: File.expand_path(path)) }
         end
+      rescue Legion::CLI::Error => e
+        handle_exception(e, level: :warn, operation: :coldstart)
+        formatter.error(e.message)
+        raise SystemExit, 1, cause: nil
       end
       default_task :ingest
 
-      desc 'preview [PATH...]', 'Preview what traces would be created (alias for ingest --dry-run)'
+      desc 'preview PATH...', 'Preview explicit Markdown files or directories locally'
       def preview(*paths)
-        out = formatter
-        require_coldstart!
-        paths = [Dir.pwd] if paths.empty?
-
-        runner = build_runner(Legion::Extensions::Coldstart::Runners::Ingest)
-
-        paths.each do |path|
-          if File.file?(path)
-            result = runner.preview_ingest(file_path: File.expand_path(path))
-            render_file_result(out, result)
-          elsif File.directory?(path)
-            result = runner.ingest_directory(
-              dir_path:     File.expand_path(path),
-              pattern:      '**/{CLAUDE,MEMORY}.md',
-              store_traces: false
-            )
-            render_directory_result(out, result)
-          else
-            out.error("Path not found: #{path}")
-          end
-        end
+        ingest(*paths)
       end
 
-      desc 'status', 'Show cold start progress'
+      desc 'status', 'Show this standalone process. Use legionio ai gaia status --json for the active service.'
       def status
+        prepare_output
         out = formatter
         require_coldstart!
+        progress = Legion::Extensions::Coldstart::Runners::Coldstart.coldstart_progress
 
-        runner = build_runner(Legion::Extensions::Coldstart::Runners::Coldstart)
-        progress = runner.coldstart_progress
-
-        if options[:json]
-          out.json(progress)
+        if json_output?
+          out.json(progress.merge(runtime: 'standalone'))
         else
-          out.header('Cold Start Status')
+          out.header('Cold Start Status (standalone process)')
+          out.info('Use legionio ai gaia status --json for active service progress.')
           out.spacer
           out.detail({
                        'Firmware Loaded'   => progress[:firmware_loaded],
@@ -104,75 +91,77 @@ module Legion
 
       no_commands do # rubocop:disable Metrics/BlockLength
         def formatter
-          @formatter ||= Output::Formatter.new(
-            json:  options[:json],
-            color: !options[:no_color]
+          @formatter ||= Legion::CLI::Output::Formatter.new(
+            json:  json_output?,
+            color: !(options[:no_color] || parent_options&.[](:no_color))
           )
         end
 
-        def run_local_ingest(out, path, dry_run:)
-          runner = build_runner(Legion::Extensions::Coldstart::Runners::Ingest)
+        def json_output?
+          options[:json] || parent_options&.[](:json)
+        end
 
+        def preview_document(path:, **)
+          reader = Legion::Extensions::Coldstart::Ingest.new
           if File.file?(path)
-            result = dry_run ? runner.preview_ingest(file_path: File.expand_path(path)) : runner.ingest_file(file_path: File.expand_path(path))
-            render_file_result(out, result)
+            render_file_result(formatter, reader.preview_ingest(file_path: path))
           elsif File.directory?(path)
-            result = runner.ingest_directory(
-              dir_path:     File.expand_path(path),
-              pattern:      options[:pattern] || '**/{CLAUDE,MEMORY}.md',
-              store_traces: !dry_run
-            )
-            render_directory_result(out, result)
+            selection = { dir_path: path, store_traces: false }
+            selection[:pattern] = options[:pattern] if options[:pattern]
+            result = reader.ingest_directory(**selection)
+            render_directory_result(formatter, result)
+          else
+            raise Legion::CLI::Error, 'Path not found'
           end
         end
 
-        def try_api_ingest(path)
-          require 'net/http'
-          require 'json'
-          api_port = api_port_from_settings
-          uri = URI("http://localhost:#{api_port}/api/coldstart/ingest")
-          body = ::JSON.generate({ path: File.expand_path(path) })
-          response = Net::HTTP.post(uri, body, 'Content-Type' => 'application/json')
-          return nil unless response.is_a?(Net::HTTPSuccess)
+        def change_approval!(path:, **)
+          Legion::CLI::Connection.ensure_settings(resolve_secrets: false)
+          require 'legion/apollo/local/reference'
+          require 'legion/extensions/knowledge/helpers/approved_sources'
 
-          parsed = ::JSON.parse(response.body, symbolize_names: true)
-          parsed[:data]
-        rescue Errno::ECONNREFUSED, Errno::EADDRNOTAVAIL, SocketError, Net::OpenTimeout => e
-          Legion::Logging.debug("Coldstart#try_api_ingest daemon not reachable: #{e.message}") if defined?(Legion::Logging)
-          nil
+          context = source_binding(revoke: options[:revoke])
+          store = Legion::Extensions::Knowledge::Helpers::ApprovalFile.new
+          selected = { agent_id: context[:agent_id], scope: context[:scope], path: path, purpose: options[:purpose] }
+          if options[:revoke]
+            revision = store.revision(**selected, owner: context[:owner])
+            removed = revision && store.revoke!(**selected, owner: context[:owner], revision: revision)
+            raise Legion::CLI::Error, 'No matching approval could be removed' unless removed
+
+            message = 'Approval removed. The next decision will check the updated permissions.'
+          else
+            approve_source!(selected: selected, context: context, store: store)
+            message = 'Approved this revision. GAIA checks permission and freshness before use.'
+          end
+          json_output? ? formatter.json({ approved: !options[:revoke], purpose: options[:purpose] }) : formatter.success(message)
         end
 
-        def api_port_from_settings
-          require 'legion/settings'
-          Legion::Settings.load unless Legion::Settings.instance_variable_get(:@loader)
-          api_settings = Legion::Settings[:api]
-          (api_settings.is_a?(Hash) && api_settings[:port]) || 4567
-        rescue StandardError => e
-          Legion::Logging.warn("Coldstart#api_port_from_settings failed: #{e.message}") if defined?(Legion::Logging)
-          4567
+        def approve_source!(selected:, context:, store:, **)
+          row = Legion::Extensions::Knowledge::Helpers::ApprovedSources.approval(**selected, approved: true, expires_at: options[:expires_at])
+          raise Legion::CLI::Error, 'Cannot approve this revision. Check file type, size, permissions and expiry.' unless row
+          raise Legion::CLI::Error, 'Could not persist the approval in the local settings directory' unless store.grant!(row: row, owner: context[:owner])
+
+          # Consent may change while fingerprinting a document. Recheck after
+          # releasing the file lock and remove only this command's revision.
+          begin
+            confirmed = source_binding(revoke: false) == context
+            raise Legion::CLI::Error, 'The active owner or permissions changed. Check the current identity before retrying.' unless confirmed
+          ensure
+            store.revoke!(**selected, owner: context[:owner], revision: row[:revision]) unless confirmed
+          end
         end
 
-        def build_runner(mod)
-          obj = Object.new
-          obj.extend(mod)
-          obj.define_singleton_method(:log) { Legion::Logging } unless obj.respond_to?(:log)
-          obj
+        def source_binding(revoke:, **)
+          request = revoke ? { revoke: true } : { approved: true }
+          context = owner_request(path: '/api/coldstart/ingest', payload: request, conflict: 'A current GAIA owner binding is required')
+          digests = %i[owner scope].all? { |key| context[key].is_a?(String) && context[key].match?(/\A[0-9a-f]{64}\z/) }
+          return context if digests && context[:agent_id].is_a?(String) && !context[:agent_id].strip.empty?
+
+          raise Legion::CLI::Error, 'Missing or invalid GAIA owner binding'
         end
 
         def require_coldstart!
-          require 'legion/logging'
-          Legion::Logging.setup(level: options[:verbose] ? 'debug' : 'warn') unless Legion::Logging.instance_variable_get(:@log)
-
-          begin
-            require 'legion/extensions/agentic/memory/trace'
-          rescue LoadError
-            Legion::Logging.debug('lex-agentic-memory not available, traces will be parsed but not stored') if defined?(Legion::Logging)
-          end
-
           require 'legion/extensions/coldstart'
-        rescue LoadError => e
-          formatter.error("lex-coldstart not available: #{e.message}")
-          raise SystemExit, 1
         end
 
         def render_file_result(out, result)
@@ -181,12 +170,12 @@ module Legion
             raise SystemExit, 1
           end
 
-          if options[:json]
+          if json_output?
             out.json(result)
             return
           end
 
-          out.header("Ingested: #{File.basename(result[:file] || result[:file_path] || 'unknown')}")
+          out.header("Local preview of #{File.basename(result[:file] || result[:file_path] || 'unknown')}")
           out.spacer
           out.detail({
                        'File'          => result[:file],
@@ -212,12 +201,12 @@ module Legion
             raise SystemExit, 1
           end
 
-          if options[:json]
+          if json_output?
             out.json(result)
             return
           end
 
-          out.header("Directory Ingest: #{result[:directory]}")
+          out.header("Directory preview of #{result[:directory]}")
           out.spacer
           out.detail({
                        'Directory'    => result[:directory],

@@ -109,7 +109,7 @@ module Legion
           require 'legion/cli/chat/team_memory'
           Chat::TeamMemory.sync_add(text)
         rescue StandardError => e
-          Legion::Logging.debug("MemoryStore#sync_to_team failed: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.debug("MemoryStore#sync_to_team failed: #{e.message}")
         end
         private_class_method :sync_to_team
       end

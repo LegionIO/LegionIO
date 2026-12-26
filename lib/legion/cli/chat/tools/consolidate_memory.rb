@@ -61,7 +61,7 @@ module Legion
               "Consolidated #{scope} memory: #{entries.size} -> #{new_entries.size} entries (#{removed} removed/merged)"
             end
           rescue StandardError => e
-            Legion::Logging.warn("ConsolidateMemory#execute failed: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.warn("ConsolidateMemory#execute failed: #{e.message}")
             "Error consolidating memory: #{e.message}"
           end
 

@@ -8,13 +8,13 @@ module Legion
           name = begin
             Legion::Settings[:client][:name]
           rescue StandardError => e
-            Legion::Logging.debug "Acp#build_agent_card failed to read client name: #{e.message}" if defined?(Legion::Logging)
+            Legion::Logging.debug "Acp#build_agent_card failed to read client name: #{e.message}"
             'legion'
           end
           port = begin
             settings.port || 4567
           rescue StandardError => e
-            Legion::Logging.debug "Acp#build_agent_card failed to read port: #{e.message}" if defined?(Legion::Logging)
+            Legion::Logging.debug "Acp#build_agent_card failed to read port: #{e.message}"
             4567
           end
           {
@@ -31,14 +31,12 @@ module Legion
         end
 
         def discover_capabilities
-          if defined?(Legion::Extensions::Mesh::Helpers::Registry)
-            Legion::Extensions::Mesh::Helpers::Registry.new.capabilities.keys.map(&:to_s)
-          else
-            []
-          end
-        rescue StandardError => e
-          Legion::Logging.warn "Acp#discover_capabilities failed: #{e.message}" if defined?(Legion::Logging)
-          []
+          return [] unless defined?(Legion::Extensions::Mesh::Helpers::Registry.instance)
+
+          registry = Legion::Extensions::Mesh::Helpers::Registry.instance
+          return [] unless registry.respond_to?(:live_capabilities)
+
+          registry.live_capabilities.map(&:to_s)
         end
 
         def find_task(id)
@@ -46,7 +44,7 @@ module Legion
 
           Legion::Data::Model::Task[id.to_i]&.values
         rescue StandardError => e
-          Legion::Logging.warn "Acp#find_task failed for id=#{id}: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.warn "Acp#find_task failed for id=#{id}: #{e.message}"
           nil
         end
 
@@ -82,6 +80,8 @@ module Legion
               function:     body[:function],
               source:       'acp'
             )
+
+            halt 403, json_error('forbidden', 'Task blocked', status_code: 403) if result[:status] == 'task.blocked'
 
             json_response({ task_id: result[:task_id], status: 'queued' }, status_code: 202)
           end
