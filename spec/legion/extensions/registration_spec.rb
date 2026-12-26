@@ -173,9 +173,12 @@ RSpec.describe Legion::Extensions, 'runner registration' do
       queued.push({ first: {} }, { second: {} })
     end
 
-    it 'runs one local save without a transport copy or subtask' do
-      expect(Legion::Runner).to receive(:run).once.with(
-        runner_class: runner, function: 'save', args: { opts: queued.dup }, check_subtask: false, generate_task: false
+    it 'runs one local save per pending registration without a transport copy or subtask' do
+      expect(Legion::Runner).to receive(:run).ordered.with(
+        runner_class: runner, function: 'save', args: { opts: { first: {} } }, check_subtask: false, generate_task: false
+      ).and_return(success: true, result: { success: true })
+      expect(Legion::Runner).to receive(:run).ordered.with(
+        runner_class: runner, function: 'save', args: { opts: { second: {} } }, check_subtask: false, generate_task: false
       ).and_return(success: true, result: { success: true })
       2.times { expect(described_class.flush_pending_registrations!(transport: false)).to be(true) }
       expect(queued).to be_empty

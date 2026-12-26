@@ -77,6 +77,7 @@ module Legion
           task_id = task.fetch(:task_id)
           return { task_id: task_id, status: 'delayed', delay: task[:task_delay] } if delay.positive?
 
+          accepted = false
           begin
             result = Legion::Transport::Messages::Dynamic.new(
               task_id: task_id, function_id: function[:id], function: function[:name], args: args,

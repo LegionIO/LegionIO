@@ -587,8 +587,8 @@ module Legion
         until @pending_registrations.empty?
           if runner
             # A competing consumer cannot refresh this process's static cache.
-            count = @pending_registrations.size
-            result = Legion::Runner.run(runner_class: runner, function: 'save', args: { opts: @pending_registrations.first(count) },
+            # One group per save: reference lex-lex Register.save skips non-Hash batch elements.
+            result = Legion::Runner.run(runner_class: runner, function: 'save', args: { opts: @pending_registrations.first },
                                         check_subtask: false, generate_task: false)
             accepted = result[:success] == true && result.dig(:result, :success) == true
           elsif transport
@@ -605,7 +605,7 @@ module Legion
             log.warn "[Extensions] registration failed, retaining #{@pending_registrations.size} registrations"
             return false
           end
-          @pending_registrations.shift(count)
+          @pending_registrations.shift(runner ? 1 : count)
         end
         @pending_registrations = nil
         true
@@ -1213,7 +1213,7 @@ module Legion
 
       def categorize_and_order(gem_names)
         ext_settings = Legion::Settings[:extensions]
-        agentic = ext_settings[:agentic]
+        agentic = ext_settings[:agentic] || {}
         gem_names = gem_names.uniq.reject do |name|
           name.start_with?('lex-agentic-') && (agentic_blocked?(name, agentic) || !agentic_allowed?(name, agentic))
         end

@@ -227,9 +227,9 @@ module Legion
     def self.active_relationship?(saved:, chain_id:, **)
       return false unless saved.is_a?(Sequel::Model) && saved[:function_id]
 
-      scope = { allow_new_chains: true }
-      scope[:chain_id] = chain_id if chain_id
-      !Legion::Data::Model::Relationship.where(trigger_id: saved[:function_id], active: true).where(Sequel.or(scope)).empty?
+      scope = [{ allow_new_chains: true }]
+      scope << { chain_id: chain_id } if chain_id
+      !Legion::Data::Model::Relationship.where(trigger_id: saved[:function_id], active: true).where(Sequel.|(*scope)).empty?
     end
     private_class_method :active_relationship?
 
