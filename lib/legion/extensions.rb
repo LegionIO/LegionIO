@@ -123,6 +123,7 @@ module Legion
         transition_loaded_extensions(:stopped) { |name| unregister_capabilities(name) }
         @extensions = nil
         @packaged_extension_paths = nil
+        @packaged_extension_owner_by_path = nil
         duration = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - shutdown_start
         log.info "Successfully shut down all actors (#{duration.round(1)}s)"
       end
@@ -643,6 +644,55 @@ module Legion
         methods.each_slice((methods.size + 1) / 2).map { |slice| { name => runner.merge(class_methods: slice.to_h) } }
       end
 
+      # Depth-first collection of modules responding to `runner_modules`.
+      # Boundary namespaces (Runners, Actor, ...) are pruned, and constants
+      # whose canonical name does not match their position (aliases like
+      # LlmPlexus) are skipped so a module is collected exactly once.
+      def collect_loaded_extension_modules(mod, found)
+        mod.constants(false).each do |const_name|
+          next if SUBMODULE_SKIP.include?(const_name)
+
+          child = mod.const_get(const_name, false)
+          next unless child.is_a?(Module)
+          next unless child.name == "#{mod.name}::#{const_name}"
+
+          found << child if child.respond_to?(:runner_modules)
+          collect_loaded_extension_modules(child, found)
+        end
+      rescue StandardError => e
+        Legion::Logging.warn("[Extensions] loaded_extension_modules scan of #{mod}: #{e.message}")
+      end
+
+      # The lex gem owning a module's namespace: the deepest packaged const
+      # path that is a prefix of the module path (Agentic::Affect::Emotion ->
+      # lex-agentic-affect, Llm::Plexus -> lex-llm-plexus). Returns nil when
+      # no packaged gem owns the namespace.
+      def owner_lex_name(mod, owners: @packaged_extension_owner_by_path)
+        return nil unless owners
+
+        parts = mod.name.to_s.split('::')
+        idx = parts.index('Extensions')
+        return nil unless idx
+
+        (parts.length - 1).downto(idx + 1) do |i|
+          path = "Legion::Extensions::#{parts[(idx + 1)..i].join('::')}"
+          return owners[path] if owners.key?(path)
+        end
+        nil
+      end
+
+      def packaged_lex_names
+        gem_names_for_discovery.filter_map { |spec| spec[:name] if spec[:name].start_with?('lex-') }
+      end
+
+      def packaged_owners(names:, entries: [])
+        by_name = entries.to_h { |entry| [entry[:gem_name], entry] }
+        names.each_with_object({}) do |name, owners|
+          entry = by_name.fetch(name) { build_extension_entry(name, :default, {}, nesting: false) }
+          owners[entry[:const_path]] = name
+        end.freeze
+      end
+
       def autobuild_submodules(extension, has_logger, &)
         return unless extension.is_a?(Module)
 
@@ -1009,18 +1059,31 @@ module Legion
 
       public
 
+      # Every extension unit the framework has built: entry modules and
+      # submodules, at any nesting depth. A module qualifies when it responds
+      # to `runner_modules` (it was autobuilt as an extension/submodule) and an
+      # owning lex gem can be resolved for its namespace. Framework modules
+      # (Core, Builder, ...) have no owning gem and are never listed. The
+      # handle filter applies against the OWNER gem, so Agentic::Affect::Emotion
+      # is filtered against the lex-agentic-affect handle, not a synthesized
+      # lex-agentic-affect-emotion.
       def loaded_extension_modules
         handles = extension_handles
-        active_names = handles.select(&:dispatchable?).map(&:lex_name)
-        constants(false).filter_map do |const_name|
-          mod = const_get(const_name, false)
-          next nil unless mod.is_a?(Module) && mod.respond_to?(:runner_modules)
-          next nil if handles.any? && !active_names.include?(module_lex_name(mod))
+        active_owners = handles.select(&:dispatchable?).to_set { |handle| handle.lex_name.to_s }
+        return [] if handles.any? && active_owners.empty?
+
+        # MCP can inspect loaded modules while a reload is replacing settings.
+        # A reader needs package ownership only. It must never cache the
+        # extension list for the next boot using transient role defaults.
+        owners = @packaged_extension_owner_by_path || packaged_owners(names: packaged_lex_names)
+        found = []
+        collect_loaded_extension_modules(Legion::Extensions, found)
+        found.filter_map do |mod|
+          owner = owner_lex_name(mod, owners: owners)
+          next nil unless owner
+          next nil if handles.any? && !active_owners.include?(owner)
 
           mod
-        rescue StandardError => e
-          Legion::Logging.warn("[Extensions] loaded_extension_modules: #{e.message}")
-          nil
         end
       end
 
@@ -1220,20 +1283,19 @@ module Legion
         return [] if Legion::Readiness.status[:settings] == false
         return @extensions if @extensions && !refresh && !preview_role
 
-        lex_names = gem_names_for_discovery.filter_map { |spec| spec[:name] if spec[:name].start_with?('lex-') }
+        lex_names = packaged_lex_names
         entries = categorize_and_order(lex_names)
 
         # Filtering changes which gems may run, never which namespaces they own.
-        by_name = entries.to_h { |entry| [entry[:gem_name], entry] }
-        paths = lex_names.to_set do |name|
-          by_name.fetch(name) { build_extension_entry(name, :default, {}, nesting: false) }[:const_path]
-        end.freeze
+        owner_by_path = packaged_owners(names: lex_names, entries: entries)
+        paths = owner_by_path.keys.to_set.freeze
         apply_role_filter(entries: entries, role: preview_role || Legion::Settings[:role])
         return [] unless loader.equal?(Legion::Settings.get)
         return entries if preview_role
 
         # Finish filtering before publication. Only boot can replace a completed selection.
         @packaged_extension_paths = paths if refresh || !@extensions
+        @packaged_extension_owner_by_path = owner_by_path if refresh || !@extensions
         @extensions = entries if refresh || !@extensions
         @extensions
       end

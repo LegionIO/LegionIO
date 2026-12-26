@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/mcp/tool_result'
+
 module Legion
   module Tools
     module Discovery
@@ -211,7 +213,9 @@ module Legion
             define_singleton_method(:call) do |**params|
               if runner_ref.respond_to?(func_ref)
                 result = runner_ref.public_send(func_ref, **params)
-                text_response(result)
+                response = text_response(result)
+                response[:error] = true if Legion::MCP::ToolResult.failed?(result: result)
+                response
               else
                 error_response("function #{func_ref} not found on #{runner_ref}")
               end
@@ -227,12 +231,16 @@ module Legion
                         Legion::Settings::Extensions.respond_to?(:register_tool)
 
           ext_name = derive_extension_name(ext)
+          # Canonical key: the exact gem name (lex-llm-plexus, lex-foo_bar),
+          # not the underscore-joined lex_name. Falls back to the legacy form
+          # when the module cannot be mapped to a namespace under Extensions.
+          gem_name = extension_gem_name(ext)
           Legion::Settings::Extensions.register_tool(tool_class.tool_name, {
                                                        description:   tool_class.respond_to?(:description) ? tool_class.description : nil,
                                                        input_schema:  tool_class.respond_to?(:input_schema) ? tool_class.input_schema : {},
                                                        tool_class:    tool_class,
                                                        dispatch_type: :class_call,
-                                                       extension:     options[:owner] || "lex-#{ext_name}",
+                                                       extension:     options[:owner] || gem_name || "lex-#{ext_name}",
                                                        runner:        derive_runner_snake(runner_mod),
                                                        source:        :tools_discovery,
                                                        deferred:      options[:deferred],
@@ -247,8 +255,10 @@ module Legion
         def record_tool_owner(ext, tool_class, owner: nil)
           return unless defined?(Legion::Extensions) && Legion::Extensions.respond_to?(:record_extension_resource)
 
-          ext_name = derive_extension_name(ext)
-          Legion::Extensions.record_extension_resource(owner || "lex-#{ext_name.tr('_', '-')}", :tools, tool_class.tool_name)
+          # Key against the real owner gem so submodule tools attach to the
+          # gem's handle instead of minting a phantom handle per submodule.
+          gem_name = extension_gem_name(ext) || "lex-#{derive_extension_name(ext).tr('_', '-')}"
+          Legion::Extensions.record_extension_resource(owner || gem_name, :tools, tool_class.tool_name)
         rescue StandardError => e
           handle_exception(e, level: :warn, handled: true, operation: :record_tool_owner)
         end
@@ -285,6 +295,21 @@ module Legion
           schema[:type] ||= 'object'
           schema[:properties] ||= {}
           schema
+        end
+
+        # Canonical gem name for a loaded extension module. Prefers the
+        # packaged owner gem (Agentic::Affect::Mood -> lex-agentic-affect,
+        # Llm::Plexus -> lex-llm-plexus) so submodule tools key against a real
+        # gem and its handle; falls back to the namespace-derived name
+        # (lex-foo_bar for FooBar) when no packaged gem owns the namespace.
+        def extension_gem_name(ext)
+          return nil unless ext.name && defined?(Legion::Extensions) &&
+                            Legion::Extensions.respond_to?(:module_lex_name, true)
+
+          owner = (Legion::Extensions.send(:owner_lex_name, ext) if Legion::Extensions.respond_to?(:owner_lex_name, true))
+          owner || Legion::Extensions.send(:module_lex_name, ext)
+        rescue StandardError
+          nil
         end
 
         def derive_extension_name(ext)

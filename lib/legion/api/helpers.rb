@@ -112,17 +112,44 @@ module Legion
         halt 400, json_error('invalid_json', 'request body is not valid JSON', status_code: 400)
       end
 
+      # Resolves an extension name to its loaded module. Tiers, in order:
+      #   1. exact full sub-namespace path  (foo-bar, foo_bar, lex-foo-bar)
+      #   2. full path with dash/underscore relaxed
+      #   3. last segment only (legacy callers pass 'plexus', 'entra', ...)
+      # Full-path tiers take precedence so a flat lex-foo_bar and a nested
+      # lex-foo-bar resolve to their own modules when both are loaded.
       def find_extension_module(lex_name)
-        short = lex_name.delete_prefix('lex-')
+        short = lex_name.to_s.delete_prefix('lex-')
+        modules = Legion::Extensions.loaded_extension_modules
+
+        exact = modules.find { |mod| extension_full_name(mod) == short }
+        return exact if exact
+
+        relaxed = modules.find do |mod|
+          full = extension_full_name(mod)
+          full && full.tr('_', '-') == short.tr('_', '-')
+        end
+        return relaxed if relaxed
+
         short_no_sep = short.tr('-', '_').delete('_')
-        Legion::Extensions.loaded_extension_modules.find do |mod|
-          parts = mod.name&.split('::')
-          mod_short = parts&.last&.downcase
+        modules.find do |mod|
+          mod_short = mod.name.to_s.split('::').last.downcase
           mod_short == short.tr('-', '_') ||
             mod_short == short.delete('-') ||
             mod_short == short_no_sep
         end
       end
+
+      # Full sub-namespace below Legion::Extensions in gem form without the
+      # lex- prefix: Foo::Bar -> "foo-bar", FooBar -> "foo_bar". Nil when the
+      # module is not a Legion extension or the name is unknown.
+      def extension_full_name(mod)
+        return nil unless mod.name && defined?(Legion::Extensions) &&
+                          Legion::Extensions.respond_to?(:module_lex_name, true)
+
+        Legion::Extensions.send(:module_lex_name, mod)&.delete_prefix('lex-')
+      end
+      private :extension_full_name
 
       def find_runner_info(ext_mod, runner_name)
         return nil unless ext_mod.respond_to?(:runners)
