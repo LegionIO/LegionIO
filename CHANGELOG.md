@@ -3,6 +3,7 @@
 ## [1.9.82] - 2026-12-27
 
 ### Fixed
+- Normalize the outgoing CheckSubtask function metadata to a String accepted by the AMQP table encoder on Ruby 4.1, preserving the business arguments.
 - Use restored native settings in privacy and LLM validation fixtures so deferred diagnostic events can read client settings on their own thread. Verify a real asynchronous writer with native client metadata.
 - Declare the TSort dependency extracted from Ruby 4.1 defaults. Build the SQLite test adapter from source on Ruby 4.1 previews while retaining native platform gems on stable Rubies.
 - Exercise canonical nested module ownership in the runtime-handle fixture while retaining alias de-duplication.

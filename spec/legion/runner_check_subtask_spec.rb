@@ -41,11 +41,13 @@ RSpec.describe 'Runner.run CheckSubtask forwarding' do
   end
 
   it 'publishes the runner name in a broker-encodable header for an untracked subscription' do
+    business_args = { limit: 1, action: :sample }
     expect(Legion::Transport::Messages::CheckSubtask).to receive(:new).once.and_wrap_original do |constructor, **fields|
       message = constructor.call(**fields)
       expect(fields).not_to have_key(:exchange)
-      expect(fields).to include(runner_class: TestRunners::CheckSubtaskTest.name, task_id: nil,
-                                result: { result: 'done' }, original_args: { limit: 1 })
+      expect(fields).to include(runner_class: TestRunners::CheckSubtaskTest.name, task_id: nil, function: 'do_work',
+                                result: { result: 'done' }, original_args: { limit: 1, action: :sample })
+      expect(message.headers[:function]).to eq('do_work')
       expect(AMQ::Protocol::Table.encode(message.headers)).not_to be_empty
       expect(message).to receive(:publish).once
       message
@@ -53,7 +55,8 @@ RSpec.describe 'Runner.run CheckSubtask forwarding' do
 
     Legion::Runner.run(runner_class: TestRunners::CheckSubtaskTest, function: :do_work,
                        exchange: 'lex.source', result: { previous: true }, original_args: { limit: 99 },
-                       args: { limit: 1 }, generate_task: false, check_subtask: true)
+                       args: business_args, generate_task: false, check_subtask: true)
+    expect(business_args).to eq(limit: 1, action: :sample)
   end
 
   # When args: is provided explicitly, args != opts (no aliasing), so task_id/master_id

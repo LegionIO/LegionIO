@@ -237,6 +237,7 @@ module Legion
       # A function may take a business status such as "failed". Tasker reads
       # top-level status as the parent state. Keep business input in original_args.
       fields = task_context.except(:status, :exchange, :parent_id, :token, :publisher_confirm, :mandatory, :spool, :return_result, :publish_confirm_timeout_ms)
+      fields[:function] = fields[:function].to_s if fields[:function].is_a?(Symbol)
       fields[:required_parent_status] = 'task.completed' if task_context[:task_id]
       fields[:gaia_private] = true if restricted && task_context[:task_id]
       message = Legion::Transport::Messages::CheckSubtask.new(**fields, result: work.fetch(:result), original_args: work.fetch(:args))
