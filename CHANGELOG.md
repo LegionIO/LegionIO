@@ -1,5 +1,11 @@
 # Legion Changelog
 
+## [1.9.82] - 2026-12-27
+
+### Fixed
+- Exercise canonical nested module ownership in the runtime-handle fixture while retaining alias de-duplication.
+- Require MCP 0.9.13 for the structured tool-result helper used by discovery. Test and audit the same matching MCP and LLM revisions. The LLM companion uses bounded native PDF extraction without the pdf-reader dependency.
+
 ## [1.9.81] - 2026-12-25
 
 ### Added

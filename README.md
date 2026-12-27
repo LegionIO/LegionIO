@@ -35,7 +35,8 @@ together. Deployment settings decide which services start.
 
 Each gemspec describes the packages installed with that gem. For example,
 `legion-llm` depends on `legion-mcp`. MCP can serve tools without installing
-the LLM gateway. Similarly, `legion-gaia` depends on `lex-agentic-memory`.
+the LLM gateway. This host release requires MCP 0.9.13 for structured tool-result
+handling during discovery. Similarly, `legion-gaia` depends on `lex-agentic-memory`.
 Memory can store evidence without importing GAIA. At runtime the host
 connects these components. Tick submits eligible work to the job engine,
 and Executive advances the goal.

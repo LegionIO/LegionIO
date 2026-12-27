@@ -4,11 +4,16 @@ require 'spec_helper'
 
 RSpec.describe Legion::Extensions do
   before do
+    @original_packaged_owners = described_class.instance_variable_get(:@packaged_extension_owner_by_path)
+    described_class.instance_variable_set(:@packaged_extension_owner_by_path,
+                                          'Legion::Extensions::Example'     => 'lex-example',
+                                          'Legion::Extensions::Llm::Openai' => 'lex-llm-openai')
     described_class.reset_runtime_handles!
     described_class.instance_variable_set(:@loaded_extensions, %w[lex-example])
   end
 
   after do
+    described_class.instance_variable_set(:@packaged_extension_owner_by_path, @original_packaged_owners)
     described_class.reset_runtime_handles!
     described_class.instance_variable_set(:@loaded_extensions, nil)
     described_class.instance_variable_set(:@extensions, nil)
@@ -51,9 +56,9 @@ RSpec.describe Legion::Extensions do
 
   it 'matches multi-segment extension modules to hyphenated lex handles' do
     ext_mod = Module.new do
-      def self.name = 'Legion::Extensions::Llm::Openai'
       def self.runner_modules = []
     end
+    stub_const('Legion::Extensions::Llm::Openai', ext_mod)
     described_class.const_set(:OpenaiForSpec, ext_mod)
     described_class.register_extension_handle('lex-llm-openai', state: :running)
 
