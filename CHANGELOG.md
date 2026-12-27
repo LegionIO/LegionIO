@@ -3,6 +3,7 @@
 ## [1.9.82] - 2026-12-27
 
 ### Fixed
+- Declare the TSort dependency extracted from Ruby 4.1 defaults. Build the SQLite test adapter from source on Ruby 4.1 previews while retaining native platform gems on stable Rubies.
 - Exercise canonical nested module ownership in the runtime-handle fixture while retaining alias de-duplication.
 - Require MCP 0.9.13 for the structured tool-result helper used by discovery. Test and audit the same matching MCP and LLM revisions. The LLM companion uses bounded native PDF extraction without the pdf-reader dependency.
 

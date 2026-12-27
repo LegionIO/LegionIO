@@ -116,4 +116,6 @@ group :test do
   gem 'rubocop-legion'
   gem 'rubocop-rspec'
   gem 'simplecov'
+  # Preview interpreters need the adapter compiled for their native ABI.
+  gem 'sqlite3', '>= 2.0', force_ruby_platform: RUBY_VERSION.start_with?('4.1.') && RUBY_PATCHLEVEL.negative?
 end
