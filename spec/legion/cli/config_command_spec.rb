@@ -91,6 +91,15 @@ RSpec.describe Legion::CLI::Config do
   end
 
   describe 'LLM validation' do
+    around do |example|
+      settings = Legion::Settings.get.settings
+      keys = %i[transport data extensions llm]
+      previous = settings.slice(*keys)
+      example.run
+    ensure
+      keys.each { |key| previous.key?(key) ? settings[key] = previous[key] : settings.delete(key) }
+    end
+
     before do
       allow(Legion::CLI::Connection).to receive(:ensure_settings)
       allow(Legion::CLI::Connection).to receive(:settings?).and_return(true)
@@ -105,14 +114,14 @@ RSpec.describe Legion::CLI::Config do
 
     context 'when LLM is enabled with no default provider' do
       before do
-        allow(Legion::Settings).to receive(:[]).with(:transport).and_return({})
-        allow(Legion::Settings).to receive(:[]).with(:data).and_return({ adapter: 'sqlite' })
-        allow(Legion::Settings).to receive(:[]).with(:extensions).and_return({})
-        allow(Legion::Settings).to receive(:[]).with(:llm).and_return({
-                                                                        enabled:          true,
-                                                                        default_provider: nil,
-                                                                        providers:        {}
-                                                                      })
+        Legion::Settings.get.settings[:transport] = {}
+        Legion::Settings.get.settings[:data] = { adapter: 'sqlite' }
+        Legion::Settings.get.settings[:extensions] = {}
+        Legion::Settings.get.settings[:llm] = {
+          enabled:          true,
+          default_provider: nil,
+          providers:        {}
+        }
       end
 
       it 'warns about missing default provider' do
@@ -123,15 +132,15 @@ RSpec.describe Legion::CLI::Config do
 
     context 'when a provider is enabled without an API key' do
       before do
-        allow(Legion::Settings).to receive(:[]).with(:transport).and_return({})
-        allow(Legion::Settings).to receive(:[]).with(:data).and_return({ adapter: 'sqlite' })
-        allow(Legion::Settings).to receive(:[]).with(:extensions).and_return({})
-        allow(Legion::Settings).to receive(:[]).with(:llm).and_return({
-                                                                        enabled:   true,
-                                                                        providers: {
-                                                                          anthropic: { enabled: true, api_key: nil }
-                                                                        }
-                                                                      })
+        Legion::Settings.get.settings[:transport] = {}
+        Legion::Settings.get.settings[:data] = { adapter: 'sqlite' }
+        Legion::Settings.get.settings[:extensions] = {}
+        Legion::Settings.get.settings[:llm] = {
+          enabled:   true,
+          providers: {
+            anthropic: { enabled: true, api_key: nil }
+          }
+        }
       end
 
       it 'warns about missing API key' do
@@ -142,15 +151,15 @@ RSpec.describe Legion::CLI::Config do
 
     context 'when bedrock is enabled without an API key' do
       before do
-        allow(Legion::Settings).to receive(:[]).with(:transport).and_return({})
-        allow(Legion::Settings).to receive(:[]).with(:data).and_return({ adapter: 'sqlite' })
-        allow(Legion::Settings).to receive(:[]).with(:extensions).and_return({})
-        allow(Legion::Settings).to receive(:[]).with(:llm).and_return({
-                                                                        enabled:   true,
-                                                                        providers: {
-                                                                          bedrock: { enabled: true, region: 'us-east-2' }
-                                                                        }
-                                                                      })
+        Legion::Settings.get.settings[:transport] = {}
+        Legion::Settings.get.settings[:data] = { adapter: 'sqlite' }
+        Legion::Settings.get.settings[:extensions] = {}
+        Legion::Settings.get.settings[:llm] = {
+          enabled:   true,
+          providers: {
+            bedrock: { enabled: true, region: 'us-east-2' }
+          }
+        }
       end
 
       it 'does not warn (bedrock uses IAM, not API keys)' do
@@ -161,15 +170,15 @@ RSpec.describe Legion::CLI::Config do
 
     context 'when ollama is enabled without an API key' do
       before do
-        allow(Legion::Settings).to receive(:[]).with(:transport).and_return({})
-        allow(Legion::Settings).to receive(:[]).with(:data).and_return({ adapter: 'sqlite' })
-        allow(Legion::Settings).to receive(:[]).with(:extensions).and_return({})
-        allow(Legion::Settings).to receive(:[]).with(:llm).and_return({
-                                                                        enabled:   true,
-                                                                        providers: {
-                                                                          ollama: { enabled: true, base_url: 'http://localhost:11434' }
-                                                                        }
-                                                                      })
+        Legion::Settings.get.settings[:transport] = {}
+        Legion::Settings.get.settings[:data] = { adapter: 'sqlite' }
+        Legion::Settings.get.settings[:extensions] = {}
+        Legion::Settings.get.settings[:llm] = {
+          enabled:   true,
+          providers: {
+            ollama: { enabled: true, base_url: 'http://localhost:11434' }
+          }
+        }
       end
 
       it 'does not warn (ollama is local, no API key needed)' do
@@ -180,10 +189,10 @@ RSpec.describe Legion::CLI::Config do
 
     context 'when LLM is disabled' do
       before do
-        allow(Legion::Settings).to receive(:[]).with(:transport).and_return({})
-        allow(Legion::Settings).to receive(:[]).with(:data).and_return({ adapter: 'sqlite' })
-        allow(Legion::Settings).to receive(:[]).with(:extensions).and_return({})
-        allow(Legion::Settings).to receive(:[]).with(:llm).and_return({ enabled: false })
+        Legion::Settings.get.settings[:transport] = {}
+        Legion::Settings.get.settings[:data] = { adapter: 'sqlite' }
+        Legion::Settings.get.settings[:extensions] = {}
+        Legion::Settings.get.settings[:llm] = { enabled: false }
       end
 
       it 'produces no LLM warnings' do
