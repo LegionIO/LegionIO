@@ -129,6 +129,46 @@ RSpec.describe Legion::TaskOutcomeObserver do
       expect(state.processed_outcomes.size).to eq(4)
     end
 
+    it 'delivers the real Factory failure code and opaque task scope through learning' do
+      require 'tmpdir'
+      require 'legion/extensions/factory'
+
+      generator = Module.new do
+        def self.generate(**) = { success: false, reason: :llm_unavailable }
+      end
+      stub_const('Legion::Extensions::Codegen::Runners::FromGap', generator)
+      expect(generator).to receive(:generate).once.and_call_original
+      config[:write_to_apollo] = true
+      stored = []
+      stub_const('Legion::Apollo::Local', Module.new)
+      allow(Legion::Apollo::Local).to receive(:ingest) do |**fields|
+        stored << fields
+        { success: true, id: 1 }
+      end
+
+      Dir.mktmpdir('factory-outcome-') do |directory|
+        specification = File.join(directory, 'spec.md')
+        File.write(specification, "# Delivery\n\n## Requirements\n\n- Produce one artifact\n")
+        Legion::Settings.with_overlay(data: { adapter: 'sqlite', creds: { database: 'private-database' } }) do
+          result = Legion::Runner.run(
+            runner_class: Legion::Extensions::Factory::Runners::Factory, function: :run_pipeline,
+            task_id: 301, tenant_id: 'private-tenant', attempt_id: 'attempt-1',
+            args: { spec_path: specification, output_dir: directory }, generate_task: false, check_subtask: false
+          )
+          expect(result).to include(success: false, status: 'task.failed')
+          expect(result.dig(:result, :gate_result, :reason)).to eq(:generation_failed)
+        end
+        expect(stored.size).to eq(1)
+        lesson = Legion::JSON.load(stored.first.fetch(:content))
+        expect(stored.first).to include(source_channel: 'task_outcome', scope: :local, access_scope: 'private')
+        scope = Digest::SHA256.hexdigest(Legion::JSON.dump(%w[sqlite private-database private-tenant]))
+        reference = { task_id: 301, attempt_id: 'attempt-1', scope_sha256: scope }
+        expect(lesson).to include(outcome_code: 'generation_failed', task_reference: reference)
+        expect(lesson[:event_id]).to match(/\A[0-9a-f]{64}\z/)
+        expect(stored.first[:content]).not_to include(directory, 'private-database', 'private-tenant')
+      end
+    end
+
     it 'does not dispatch private, unlinked, recursive, or disabled outcomes' do
       fail_job(id: 1, gaia_private: true)
       fail_job(id: 2, metadata: { access_scope: 'private' })

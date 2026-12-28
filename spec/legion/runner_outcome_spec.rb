@@ -5,6 +5,14 @@ require 'legion/runner'
 
 module RunnerOutcomeSpec
   module Runner
+    extend Legion::Extensions::Definitions
+
+    definition :diagnosed_failure, outcome_code: { path: %i[gate_result reason], values: %w[generation_failed validation_failed] }
+
+    def self.diagnosed_failure(code:, private_result: false, **)
+      { success: false, gate_result: { reason: code }, gaia_private: private_result, error: 'private diagnostic body' }
+    end
+
     def self.success(**_args)
       { value: 'ok' }
     end
@@ -66,6 +74,38 @@ RSpec.describe Legion::Runner do
 
     expect(result).to include(success: false, status: 'task.failed')
     expect(Legion::Events).to have_received(:emit).with('task.failed', hash_including(status: 'task.failed'))
+  end
+
+  it 'carries only a declared result code to the local event and authoritative TaskUpdate' do
+    code = +'validation_failed'
+    result = described_class.run(runner_class: RunnerOutcomeSpec::Runner, function: :diagnosed_failure, task_id: 45,
+                                 args: { code: code, outcome_code: 'injected' }, generate_task: false, check_subtask: false)
+    expect(result.dig(:result, :error)).to eq('private diagnostic body')
+    code.replace('credential_data')
+    expect(Legion::Events).to have_received(:emit).with(
+      'task.failed', task_id: 45, runner_class: RunnerOutcomeSpec::Runner.name, function: :diagnosed_failure,
+                     status: 'task.failed', outcome_code: 'validation_failed'
+    )
+    expect(Legion::Runner::Status).to have_received(:update).with(
+      task_id: 45, status: 'task.failed',
+      runner_outcome: { runner_class: RunnerOutcomeSpec::Runner.name, function: 'diagnosed_failure',
+                        gaia_private: false, outcome_code: 'validation_failed' }
+    )
+  end
+
+  it 'withholds private or undeclared diagnostic values without losing the task failure' do
+    [{ code: 'validation_failed', private_result: true }, { code: 'validation_failed', gaia_private: true },
+     { code: 'credential_data' }, { code: { token: 'private' } }].each_with_index do |args, index|
+      id = index + 50
+      result = described_class.run(runner_class: RunnerOutcomeSpec::Runner, function: :diagnosed_failure,
+                                   task_id: id, args: args, generate_task: false, check_subtask: false)
+      expect(result).to include(success: false, status: 'task.failed')
+      expect(Legion::Events).to have_received(:emit).with('task.failed', hash_including(task_id: id))
+      expect(Legion::Events).not_to have_received(:emit).with('task.failed', hash_including(task_id: id, outcome_code: anything))
+      expect(Legion::Runner::Status).not_to have_received(:update).with(
+        hash_including(task_id: id, runner_outcome: hash_including(outcome_code: anything))
+      )
+    end
   end
 
   %w[task.skipped task.cancelled].each do |status|

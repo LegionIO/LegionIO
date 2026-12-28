@@ -112,7 +112,8 @@ module Legion
     def self.finish_task(task_context:, status:, result:, restricted:, **details)
       task_id = task_context[:task_id]
       duration_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - details.fetch(:started_at)) * 1000).round
-      event = outcome_event(task_context: task_context, status: status, restricted: restricted, result: result)
+      event = outcome_event(task_context: task_context, status: status, restricted: restricted, result: result,
+                            runner_class: details.fetch(:runner_class))
       saved = save_outcome(task_context: task_context, event: event, result: result, runner_class: details.fetch(:runner_class)) if task_id
       if saved.is_a?(Hash) && saved[:changed] == false
         details.fetch(:rlog).info "[Runner] superseded: task_id=#{task_id} status=#{saved.fetch(:status)}"
@@ -131,9 +132,15 @@ module Legion
     end
     private_class_method :finish_task
 
-    def self.outcome_event(task_context:, status:, restricted:, result:, **)
+    def self.outcome_event(task_context:, status:, restricted:, result:, runner_class:)
       event = task_context.slice(:task_id, :function, :tenant_id, :attempt_id).merge(runner_class: task_context[:runner_class].to_s, status: status)
-      event[:gaia_private] = true if restricted || (result.is_a?(Hash) && Legion::TaskOutcomeObserver.private_outcome?(payload: result))
+      if restricted || (result.is_a?(Hash) && Legion::TaskOutcomeObserver.private_outcome?(payload: result))
+        event[:gaia_private] = true
+      elsif status != 'task.exception' && runner_class.is_a?(Legion::Extensions::Definitions)
+        definition = runner_class.definition_for(task_context[:function].to_sym)
+        code = Legion::Runner::Outcome.observation_code(result: result, definition: definition)
+        event[:outcome_code] = code if code
+      end
       event
     end
     private_class_method :outcome_event
@@ -142,7 +149,8 @@ module Legion
       updates = event.slice(:task_id, :status, :tenant_id)
       updates[:token] = task_context[:execution_token] if task_context[:execution_token]
       if Legion::Transport::Task::Protocol::TERMINAL_STATUSES.include?(event[:status])
-        updates[:runner_outcome] = event.slice(:runner_class, :attempt_id).merge(function: event[:function].to_s, gaia_private: event[:gaia_private] == true)
+        updates[:runner_outcome] = event.slice(:runner_class, :attempt_id, :outcome_code)
+        updates[:runner_outcome].merge!(function: event[:function].to_s, gaia_private: event[:gaia_private] == true)
       elsif event[:attempt_id]
         updates[:attempt_id] = event[:attempt_id]
       end

@@ -99,7 +99,22 @@ module Legion
         id = Digest::SHA256.hexdigest(Legion::JSON.dump(key))
         receipt = { runner_class: runner.dup.freeze, function: function.dup.freeze, status: status.dup.freeze,
                     source_agent: 'system:task_observer', message_id: id.freeze }
+        reference = task_reference(key: key)
+        if reference
+          receipt[:task_reference] = reference
+          code = outcome_value(payload, :outcome_code)
+          receipt[:outcome_code] = code.dup.freeze if code.is_a?(String) && code.ascii_only? && code.match?(/\A[a-z][a-z0-9_]{0,63}\z/)
+        end
         submit_outcome(listener: listener, receipt: receipt, limit: policy[:history_limit])
+      end
+
+      def task_reference(key:)
+        id = key[3]
+        attempt = key[6]
+        return unless id.match?(/\A[1-9][0-9]{0,18}\z/) && attempt.ascii_only? && attempt.match?(/\A[A-Za-z0-9_.:-]{0,128}\z/)
+
+        { task_id: id.to_i, attempt_id: attempt.dup.freeze,
+          scope_sha256: Digest::SHA256.hexdigest(Legion::JSON.dump(key.first(3))).freeze }.freeze
       end
 
       # The LEX owns bounded delivery history across service reloads. Only

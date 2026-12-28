@@ -535,6 +535,14 @@ produce a proposed check and a challenge. The next independent completion
 grades that prediction. The review cannot score its own delivery. A
 technical failure does not change the person's preferences.
 
+A runner definition can opt into a bounded reason with
+`outcome_code: { path: %i[gate_result reason], values: %w[generation_failed validation_failed] }`.
+Only an enumerated code from the returned result is observed, never raw errors
+or task bodies. Tasker 0.4.11 and Learning 0.1.23 preserve the code with a task ID,
+attempt and opaque database/tenant scope. Upgrade those consumers before Core
+1.9.82 workers. Private tasks remain excluded; diagnostic metadata is not an
+independent verdict or a new repair authorization.
+
 Use `bundle exec ruby scripts/gaia_workflow_smoke.rb` for a disposable
 exercise of the installer, review, challenge and recovery. The example
 creates its own work history. Its task IDs and grades stay in the test

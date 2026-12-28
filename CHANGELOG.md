@@ -9,6 +9,11 @@
 - Exercise canonical nested module ownership in the runtime-handle fixture while retaining alias de-duplication.
 - Require MCP 0.9.13 for the structured tool-result helper used by discovery. Test and audit the same matching MCP and LLM revisions. The LLM companion uses bounded native PDF extraction without the pdf-reader dependency.
 
+### Added
+- Allow a runner definition to publish only explicitly enumerated outcome codes from its returned result, never raw errors or incoming task metadata.
+- Carry those codes through local and Tasker-owned completion and give Learning an execution reference with task ID, attempt and an opaque database/tenant scope.
+- Keep private tasks excluded and preserve the original delivery identity; verify the real Factory failure path through the native Learning consumer.
+
 ## [1.9.81] - 2026-12-25
 
 ### Added

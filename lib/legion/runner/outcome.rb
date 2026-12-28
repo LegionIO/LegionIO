@@ -38,6 +38,26 @@ module Legion
           'task.completed'
         end
 
+        # Only the executing function's definition may expose a bounded code.
+        # Never forward arbitrary errors, result bodies or incoming task fields.
+        def observation_code(result:, definition:, **)
+          return unless result.is_a?(Hash) && definition.is_a?(Hash)
+
+          declared = definition[:outcome_code]
+          return unless declared.is_a?(Hash) && declared[:values].is_a?(Array)
+
+          path = declared[:path]
+          return unless path.is_a?(Array) && path.size.between?(1, 8) && path.all?(Symbol)
+
+          value = path.reduce(result) { |row, key| row.is_a?(Hash) ? row[key] : nil }
+          return unless value.is_a?(String) || value.is_a?(Symbol)
+
+          code = value.to_s
+          return unless declared[:values].any? { |allowed| allowed.to_s == code } && code.ascii_only? && code.match?(/\A[a-z][a-z0-9_]{0,63}\z/)
+
+          code.dup.freeze
+        end
+
         def http_status(result:, success_status: 200, **)
           status = status(result: result)
           return success_status if status == 'task.completed'
