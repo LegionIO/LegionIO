@@ -1,5 +1,10 @@
 # Legion Changelog
 
+## [1.9.83] - 2026-12-28
+
+### Fixed
+- Load MCP and Codegen settings defaults before extension actors can admit work, so later MCP initialization cannot change an in-flight repair's frozen review policy.
+
 ## [1.9.82] - 2026-12-27
 
 ### Fixed

@@ -277,6 +277,8 @@ module Legion
 
     def setup_settings(**)
       require 'legion/settings'
+      # Complete review defaults before actors can freeze an in-flight policy.
+      require 'legion/mcp/settings'
       directories = Legion::Settings::Loader.default_directories
       existing = directories.select { |d| Dir.exist?(d) }
       log.info "Settings search directories: #{directories.inspect}"
