@@ -125,6 +125,11 @@ legion mcp                   # MCP server over stdio or streamable HTTP
 curl http://localhost:4567/api/v1/tasks   # REST API (OpenAPI 3.1 spec in legionio-spec)
 ```
 
+`legion start --daemonize --pidfile /tmp/legion.pid` detaches and starts the
+service in a fresh interpreter in the launch directory. Use it **instead of**
+the foreground command. Check `/api/ready` before relying on the service;
+the launcher exits before boot finishes. Stop it with `legion stop --pidfile /tmp/legion.pid`.
+
 MCP tools are discovered at runtime from installed extensions, so the tool
 list reflects what your deployment can actually do.
 
@@ -568,6 +573,16 @@ starting a model call or a build. An optional `--config-dir` selects the
 local configuration. A successful read can report a failed or unassessed
 candidate. Look at the candidate ID, assessment, remaining checks, effect
 and any held attempt. A static pass alone does not activate code.
+With a configured reactor, `reactor` includes the controller and its bound
+trial summaries. The CLI does not acquire leases. When the proposal cache
+requires unresolved credentials, `proposal_cache` is `unavailable` and
+`proposals` is null, not zero. Saved local receipts remain readable.
+`GET /api/stats` shows the running reactor under `mind_growth` without
+workspace paths, requests or proposal identities. `usage` lists the controller
+first, then each bound trial. `complete: false` means the observed token count
+is not a total. `waiting` identifies a scheduler with no runnable reservation.
+`comparisons.changed_inputs` counts observed changes within unassessed pairs,
+not improvements. `reported_gains` requires independently confirmed use.
 
 The CLI reads the same extension switches as discovery. Omit an optional
 switch to keep its default or set `enabled` to the Boolean `true`. The

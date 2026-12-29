@@ -2,6 +2,7 @@
 
 require 'legion/logging/helper'
 require 'fileutils'
+require 'rbconfig'
 require 'concurrent/atomic/atomic_boolean'
 
 module Legion
@@ -12,8 +13,8 @@ module Legion
       attr_accessor :quit_flag
     end
 
-    def self.run!(options)
-      Legion::Process.new(options).run!
+    def self.run!(options, &)
+      Legion::Process.new(options).run!(&)
     end
 
     attr_reader :options, :service
@@ -53,13 +54,14 @@ module Legion
     end
 
     def run!(**)
-      start_time = Time.now
       @options[:time_limit] = @options[:time_limit].to_i if @options.key? :time_limit
       @quit = Concurrent::AtomicBoolean.new(false)
       self.class.quit_flag = @quit
       check_pid
       daemonize if daemonize?
       write_pid
+      yield if block_given?
+      start_time = Time.now
       trap_signals
       retrap_after_puma
 
@@ -85,10 +87,14 @@ module Legion
     #==========================================================================
 
     def daemonize
-      exit if fork
-      ::Process.setsid
-      exit if fork
-      Dir.chdir '/'
+      return if ENV.delete('LEGION_DAEMONIZED_PID') == ::Process.pid.to_s
+
+      # Native libraries used during boot (notably CoreFoundation on macOS)
+      # cannot safely initialize in the forked interpreter. Keep the detached
+      # PID and working directory, but start the same CLI in a fresh VM.
+      argv = options[:daemon_argv]
+      ::Process.daemon(true)
+      ::Process.exec({ 'LEGION_DAEMONIZED_PID' => ::Process.pid.to_s }, RbConfig.ruby, *argv) if argv
     end
 
     def write_pid

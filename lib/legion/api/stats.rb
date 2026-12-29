@@ -10,6 +10,7 @@ module Legion
           app.get '/api/stats' do
             result = {}
             result[:extensions]  = Routes::Stats.collect_extensions
+            result[:mind_growth] = Routes::Stats.collect_mind_growth
             result[:gaia]        = Routes::Stats.collect_gaia
             result[:transport]   = Routes::Stats.collect_transport
             result[:cache]       = Routes::Stats.collect_cache
@@ -42,6 +43,43 @@ module Legion
           rescue StandardError => e
             { error: e.message }
           end
+
+          # Observe the running extension only. No discovery, operator canary,
+          # model dispatch or proposal payload belongs on this stats route.
+          def collect_mind_growth
+            return { available: false } unless defined?(Legion::Extensions::MindGrowth::Client)
+
+            growth = Legion::Settings.dig(:extensions, :mind_growth)
+            return { available: false } unless growth in { enabled: true, autonomous_build: true, canary: nil }
+            return { available: false } unless growth.dig(:local_verification, :enrollment, :job) || growth.dig(:contract_preparation, :route)
+
+            status = Legion::Extensions::MindGrowth::Client.new.growth_status[:reactor]
+            return { available: false } unless status in { available: true, controller: Hash, trials: Array => trials }
+
+            observations = [status[:controller], *trials]
+            report = { available: true, bound_trials: trials.size, reserved_trials: trials.count { |trial| trial[:reserved] == true },
+                       reported_gains: observations.count { |row| row.dig(:gain, :reported) == true },
+                       usage: observations.map { |row| growth_usage(row: row) } }
+            waiting = status.dig(:scheduler, :waiting)
+            if waiting.is_a?(Hash)
+              report[:waiting] = { reason: waiting[:reason], awaiting_preparation: Array(waiting[:awaiting_preparation]).size }
+            end
+            pairs = trials.filter_map { |trial| trial[:comparison] }
+            unless pairs.empty?
+              report[:comparisons] = { unassessed: pairs.count { |pair| pair[:status] == 'unassessed' },
+                                       changed_inputs: pairs.count { |pair| pair[:causal_input_change] == true } }
+            end
+            report
+          rescue StandardError => e
+            handle_exception(e, level: :warn, operation: :collect_mind_growth_stats)
+            { available: false }
+          end
+
+          def growth_usage(row:)
+            { requests: row.dig(:model_invocations, :count), observed_tokens: row.dig(:tokens, :observed_total_tokens),
+              complete: row.dig(:tokens, :coverage_complete) == true, reserved: row[:reserved] == true }
+          end
+          private :growth_usage
 
           def collect_gaia
             return { started: false } unless defined?(Legion::Gaia) && Legion::Gaia.respond_to?(:started?) && Legion::Gaia.started?

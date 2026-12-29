@@ -23,4 +23,32 @@ RSpec.describe Legion::API::Routes::Stats do
     expect(stats[:loaded]).to eq(2)
     expect(stats[:running]).to eq(1)
   end
+
+  it 'keeps reactor usage and confirmed gains while omitting all private selection and proposal identities' do
+    client = double('growth')
+    stub_const('Legion::Extensions::MindGrowth::Client', Class.new)
+    allow(Legion::Extensions::MindGrowth::Client).to receive(:new).and_return(client)
+    state = { model_invocations: { count: 1 }, tokens: { observed_total_tokens: 57, coverage_complete: true },
+              gain: { reported: true }, weakness_id: 'private' }
+    allow(client).to receive(:growth_status).and_return(
+      proposals: { draft: 'private' }, reactor: { available: true, controller: state, trials: [{ reserved: true, gain: { reported: false } }] }
+    )
+    policy = { enabled: true, autonomous_build: true, canary: nil, local_verification: { enrollment: { job: {} } } }
+    Legion::Settings.with_overlay(extensions: { mind_growth: policy }) do
+      result = described_class.collect_mind_growth
+      expect(result).to include(available: true, bound_trials: 1, reserved_trials: 1, reported_gains: 1)
+      expect(result[:usage]).to eq([{ requests: 1, observed_tokens: 57, complete: true, reserved: false },
+                                    { requests: nil, observed_tokens: nil, complete: false, reserved: true }])
+      expect(result.inspect).not_to include('private')
+    end
+  end
+
+  it 'does not run operator canaries when collecting service stats' do
+    stub_const('Legion::Extensions::MindGrowth::Client', Class.new)
+    expect(Legion::Extensions::MindGrowth::Client).not_to receive(:new)
+    policy = { enabled: true, autonomous_build: true, canary: { source: 'operator' }, contract_preparation: { route: {} } }
+    Legion::Settings.with_overlay(extensions: { mind_growth: policy }) do
+      expect(described_class.collect_mind_growth).to eq(available: false)
+    end
+  end
 end

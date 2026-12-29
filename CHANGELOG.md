@@ -1,5 +1,12 @@
 # Legion Changelog
 
+## [1.9.84] - 2026-12-28
+
+### Fixed
+- Detach `start --daemonize` and re-execute the CLI before loading configuration and starting service threads. This avoids macOS native-library aborts after fork and preserves the launch directory, PID and actor timers.
+- Keep saved Mind Growth receipts visible when the CLI cannot read the proposal cache. Never send an unresolved settings reference as a cache credential or authorize a decision from a missing cache.
+- Show bound and reserved trials, waiting reasons, unassessed input changes, confirmed gains and per-workspace usage coverage from a loaded reactor in `/api/stats`, without exposing proposal contents or local identities.
+
 ## [1.9.83] - 2026-12-28
 
 ### Fixed

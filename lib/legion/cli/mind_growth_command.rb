@@ -7,6 +7,7 @@ require 'legion/json'
 require 'legion/mode'
 require 'legion/readiness'
 require 'legion/settings'
+require 'legion/settings/resolver'
 require 'thor'
 require 'uri'
 
@@ -243,6 +244,11 @@ module Legion
       def read_growth_status(**)
         unavailable = load_growth_catalog(component: 'helpers/constants')
         report = with_proposal_cache { mind_growth_client.growth_status }
+        if report[:error] == :cache_unavailable
+          # A local receipt is independent of the proposal store. Do not
+          # present an empty in-process cache as the shared proposal count.
+          report = mind_growth_client.growth_status.merge(proposals: nil, proposal_cache: :unavailable)
+        end
         return report unless unavailable && report[:model_coverage]&.any?
 
         # An already loaded Self must still honor a later opt-out. Match Growth's empty inventory.
@@ -361,6 +367,8 @@ module Legion
 
         Legion::CLI::Connection.ensure_cache
         return yield if Legion::Cache.connected?
+        return { success: false, error: :cache_unavailable } if shared && unresolved_cache_identity?(config: cache)
+        return { success: false, error: :cache_unavailable } if local && unresolved_cache_identity?(config: Legion::Settings[:cache_local])
 
         opened = true
         Legion::Settings.with_overlay(cache: { enabled: shared, reconnect: { enabled: false } }, cache_local: { enabled: local }) do
@@ -370,6 +378,14 @@ module Legion
         end
       ensure
         Legion::Cache.shutdown if opened
+      end
+
+      # This CLI intentionally does not acquire leases. Never send a config
+      # reference to a backend in place of the credential it represents.
+      def unresolved_cache_identity?(config:)
+        config.values_at(:username, :password).flatten.any? do |value|
+          value.is_a?(String) && Legion::Settings::Resolver::URI_PATTERN.match?(value)
+        end
       end
 
       def configured_cache?(config:, **)

@@ -291,6 +291,18 @@ RSpec.describe Legion::CLI::MindGrowth do
       expect(read_proposals(%w[status]).dig(:proposals, :total)).to eq(1)
     end
 
+    it 'reports local reactor evidence without treating a lease URI as a cache credential or reporting zero proposals' do
+      cache.merge!(username: 'lease://cache#username', password: 'lease://cache#password')
+      allow(Legion::Cache).to receive(:connected?).and_return(false)
+      allow(client).to receive(:growth_status).and_return(success: true, proposals: { total: 0 }, reactor: { available: true, trials: [] })
+      expect(Legion::Cache).not_to receive(:setup)
+      expect(client).not_to receive(:approve_proposal)
+
+      status = read_proposals(%w[status])
+      expect(status).to include(success: true, proposal_cache: 'unavailable', proposals: nil, reactor: { available: true, trials: [] })
+      expect(read_proposals(%w[approve fixture])).to eq(success: false, error: 'cache_unavailable')
+    end
+
     it 'respects Lite selected by settings when the environment did not select a mode' do
       allow(ENV).to receive(:[]).with('LEGION_MODE').and_return(nil)
       Legion::Settings.with_overlay(mode: 'lite') do
