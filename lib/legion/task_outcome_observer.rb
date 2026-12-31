@@ -97,8 +97,8 @@ module Legion
         data = Legion::Settings[:data]
         key = [data[:adapter].to_s, data[:creds]&.[](:database).to_s, outcome_value(payload, :tenant_id).to_s,
                outcome_value(payload, :task_id).to_s, runner, function, outcome_value(payload, :attempt_id).to_s, success]
-        supplied_id = outcome_value(payload, :event_id) || outcome_value(payload, :message_id)
-        return observation_refusal(reason: :invalid_event_id) if supplied_id && !valid_event_identity?(identity: supplied_id)
+        supplied_id = supplied_outcome_identity(payload: payload)
+        return observation_refusal(reason: :invalid_event_id) unless supplied_id.nil? || valid_event_identity?(identity: supplied_id)
 
         id = supplied_id || Digest::SHA256.hexdigest(Legion::JSON.dump(key))
         receipt = { runner_class: runner.dup.freeze, function: function.dup.freeze, status: status.dup.freeze,
@@ -113,6 +113,11 @@ module Legion
           receipt[:outcome_code] = code.dup.freeze if code.is_a?(String) && code.ascii_only? && code.match?(/\A[a-z][a-z0-9_]{0,63}\z/)
         end
         submit_outcome(listener: listener, receipt: receipt, limit: policy[:history_limit])
+      end
+
+      def supplied_outcome_identity(payload:)
+        identities = [:event_id, 'event_id', :message_id, 'message_id'].map { |key| payload[key] }
+        identities.find { |value| !value.nil? }
       end
 
       def projected_task_reference(reference:, payload:)

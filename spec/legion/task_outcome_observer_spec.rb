@@ -132,6 +132,49 @@ RSpec.describe Legion::TaskOutcomeObserver do
       expect(described_class.send(:handle_outcome, empty, success: false)).to include(observed: false, reason: :invalid_task_reference)
     end
 
+    it 'refuses explicit false identity values before dispatch for symbol and string aliases' do
+      event = { task_id: 813, runner_class: job.name, function: 'water', status: 'task.failed' }
+      expect(Legion::Dispatch).not_to receive(:submit)
+      expect(learning::OutcomeListener::Runners::OutcomeListener).not_to receive(:process_outcome)
+      identities = [{ event_id: false }, { 'event_id' => false }, { message_id: false }, { 'message_id' => false },
+                    { event_id: false, 'event_id' => false, message_id: false, 'message_id' => false }]
+
+      identities.each do |identity|
+        result = described_class.send(:handle_outcome, event.merge(identity), success: false)
+        expect(result).to include(success: false, observed: false, reason: :invalid_event_id)
+      end
+    end
+
+    it 'refuses unequal identity aliases without dispatching or inventing a replacement' do
+      event = { task_id: 814, runner_class: job.name, function: 'water', status: 'task.failed' }
+      expect(Legion::Dispatch).not_to receive(:submit)
+      [{ event_id: false, 'event_id' => 'native-id' }, { 'message_id' => false, event_id: 'native-id' },
+       { event_id: nil, 'message_id' => 'native-id' }].each do |identity|
+        expect(described_class.send(:handle_outcome, event.merge(identity), success: false))
+          .to include(success: false, observed: false, reason: :identity_conflict)
+      end
+    end
+
+    it 'retains legacy identity for missing or nil fields and exact valid symbol or string aliases' do
+      listener = learning::OutcomeListener::Runners::OutcomeListener
+      received = []
+      allow(listener).to receive(:process_outcome) { |**fields| received << fields }
+      event = { task_id: 815, runner_class: job.name, function: 'water', status: 'task.failed' }
+
+      [{}, { event_id: nil }, { 'message_id' => nil }, { event_id: nil, 'event_id' => nil, message_id: nil }].each do |identity|
+        described_class.send(:handle_outcome, event.merge(identity), success: false)
+      end
+      expect(received.size).to eq(4)
+      expect(received.map { |receipt| receipt[:message_id] }.uniq).to contain_exactly(a_string_matching(/\A[0-9a-f]{64}\z/))
+      expect(received.any? { |receipt| receipt.key?(:task_reference) }).to be(false)
+
+      [{ event_id: 'native-id' }, { 'message_id' => 'native-id' },
+       { event_id: 'native-id', 'event_id' => 'native-id', message_id: 'native-id' }].each do |identity|
+        described_class.send(:handle_outcome, event.merge(identity), success: false)
+      end
+      expect(received.last(3).map { |receipt| receipt[:message_id] }).to eq(['native-id'] * 3)
+    end
+
     it 'recognizes a replay after the daemon ID changes without discarding a genuine retry or recovery' do
       kwargs = { runner_class: job, function: :water, task_id: 291, tenant_id: 'orchard', attempt_id: 1,
                  generate_task: false, check_subtask: false }

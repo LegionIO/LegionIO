@@ -72,6 +72,44 @@ RSpec.describe Legion::Workflow::Loader do
     expect(Legion::JSON.load(stored[:transformation])).to eq(answer: 'static-value')
   end
 
+  it 'rejects false relationship engines through either key spelling before opening a write transaction' do
+    installed = loader.install(manifest)
+    row = Legion::Data::Model::Relationship.where(id: installed[:relationship_ids].first).first
+    before = Legion::Data::Model::Relationship.all.map { |relationship| relationship.values.dup }
+    expect(@workflow_db).not_to receive(:transaction)
+
+    [{ engine: false }, { 'engine' => false }].each do |attributes|
+      updated = loader.update_relationship(relationship_id: row.id, attributes: attributes)
+      expect(updated).to include(success: false, error: :unsupported_engine)
+      created = loader.create_relationship(attributes: row.values.except(:id, :engine).merge(attributes))
+      expect(created).to include(success: false, error: :unsupported_engine)
+    end
+    ambiguous = loader.update_relationship(relationship_id: row.id, attributes: { engine: false, 'engine' => 'jsonpath' })
+    expect(ambiguous).to include(success: false, error: :invalid_definition, reason: :ambiguous_field)
+
+    expect(Legion::Data::Model::Relationship.all.map(&:values)).to eq(before)
+    expect(Legion::Data::Model::Chain.count).to eq(1)
+  end
+
+  it 'preserves missing engines, clears nil and accepts legacy symbolic or string engine names in generic writes' do
+    installed = loader.install(manifest)
+    id = installed[:relationship_ids].first
+    model = Legion::Data::Model::Relationship
+    model.where(id: id).update(engine: 'jsonpath')
+
+    unchanged = loader.update_relationship(relationship_id: id, attributes: {})
+    expect(unchanged).to include(success: true, record: include(engine: 'jsonpath'))
+    [{ engine: nil }, { 'engine' => nil }].each do |attributes|
+      cleared = loader.update_relationship(relationship_id: id, attributes: attributes)
+      expect(cleared).to include(success: true, record: include(engine: nil))
+    end
+    [{ engine: :jsonpath }, { 'engine' => 'jsonpath' }].each do |attributes|
+      accepted = loader.update_relationship(relationship_id: id, attributes: attributes)
+      expect(accepted).to include(success: true, record: include(engine: 'jsonpath'))
+    end
+    expect(model.where(id: id).first[:engine]).to eq('jsonpath')
+  end
+
   it 'does not mutate an existing graph when its final endpoint is unresolved' do
     original = loader.install(manifest)
     before = Legion::Data::Model::Relationship.all.map(&:values)

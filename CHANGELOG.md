@@ -1,5 +1,11 @@
 # Legion Changelog
 
+## [1.9.89] - 2026-12-31
+
+### Fixed
+- Reject unsupported relationship engines before graph mutation while preserving omitted and explicitly cleared engines.
+- Refuse explicitly false observer event identities before delivery without replacing them with a legacy digest.
+
 ## [1.9.88] - 2026-12-31
 
 ### Fixed

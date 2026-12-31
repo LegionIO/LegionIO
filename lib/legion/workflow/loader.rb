@@ -193,9 +193,9 @@ module Legion
 
       def mutate_relationship(relationship_id: nil, attributes: {}, expected_revision: nil, remove: false)
         values = portable_value(value: attributes)
-        if values[:engine]
-          validate_engine!(engine: values[:engine])
-          values[:engine] = values[:engine].to_s
+        if values.key?(:engine)
+          validate_engine!(engine: values[:engine]) unless values[:engine].nil?
+          values[:engine] = values[:engine]&.to_s
         end
         before = relationship_id ? Legion::Data::Model::Relationship.where(id: relationship_id).first : nil
         raise InvalidGraph, :not_found if relationship_id && !before
@@ -503,6 +503,8 @@ module Legion
       end
 
       def validate_engine!(engine:)
+        raise InvalidGraph, :unsupported_engine unless engine.is_a?(String) || engine.is_a?(Symbol)
+
         if Gem.loaded_specs.key?('lex-transformer')
           begin
             require 'legion/extensions/transformer'
