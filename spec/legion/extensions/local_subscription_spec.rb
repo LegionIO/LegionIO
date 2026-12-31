@@ -115,13 +115,15 @@ RSpec.describe Legion::Extensions, 'local subscription targets' do
     expect(entries).to all(satisfy { |entry| !entry.key?(:runner_module) })
   end
 
-  it 'preserves the queue before preparation for existing transport subscribers' do
+  it 'preserves the queue and checks the owner before every direct delivery' do
     session = Legion::Transport::InProcess::Session.new.start
     channel = session.create_channel
     exchange = channel.exchange("harvest-#{SecureRandom.uuid}")
     queue = Legion::Transport::InProcess::Queue.new(channel, "reports-#{SecureRandom.uuid}")
     queue.bind(exchange, routing_key: 'orchard.report')
     target = runner
+    allow(described_class).to receive(:extension_handle_registry).and_return(Legion::Extensions::HandleRegistry.new)
+    described_class.register_extension_handle('lex-orchard', state: :running)
     receiver = double(new: queue)
     subscriber = Class.new(Legion::Extensions::Actors::Subscription) do
       use_runner false
@@ -132,11 +134,30 @@ RSpec.describe Legion::Extensions, 'local subscription targets' do
     stub_const('Legion::Extensions::Orchard::Actor::Listen', subscriber)
     actor = subscriber.new
     expect(actor.instance_variable_get(:@queue)).to equal(queue)
+    expect(actor.lex_name).to eq('orchard')
     allow(target).to receive(:report).and_call_original
+    acknowledged = []
+    allow(queue).to receive(:acknowledge).and_wrap_original do |method, tag|
+      acknowledged << tag
+      method.call(tag)
+    end
+    expect(Legion::Runner).not_to receive(:run)
+    expect(Legion::Runner::Status).not_to receive(:update)
+    expect(Legion::Transport::Messages::TaskUpdate).not_to receive(:new)
+    expect(Legion::Transport::Messages::CheckSubtask).not_to receive(:new)
 
-    actor.subscribe
-    exchange.publish(Legion::JSON.dump({ count: 4 }), routing_key: 'orchard.report', content_type: 'application/json')
-    expect(target).to have_received(:report).with(hash_including(count: 4)).once
+    Legion::Settings.with_overlay(client: { shutting_down: false }) do
+      actor.subscribe
+      exchange.publish(Legion::JSON.dump({ task_id: 555, count: 4 }), routing_key: 'orchard.report', content_type: 'application/json')
+      expect(target).to have_received(:report).with(hash_including(task_id: 555, count: 4)).once
+      expect(acknowledged.size).to eq(1)
+
+      described_class.transition_extension_handle('lex-orchard', :stopping)
+      exchange.publish(Legion::JSON.dump({ task_id: 556, count: 5 }), routing_key: 'orchard.report', content_type: 'application/json')
+      expect(target).to have_received(:report).once
+      expect(acknowledged.size).to eq(2)
+      expect(acknowledged.uniq.size).to eq(2)
+    end
   ensure
     actor&.cancel
     session&.close

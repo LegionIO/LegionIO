@@ -21,20 +21,4 @@ RSpec.describe Legion::Extensions::Actors::Subscription, 'common delivery admiss
       end
     end
   end
-
-  it 'keeps direct stage ownership when admitted without a Runner completion wrapper' do
-    actor = described_class.allocate
-    target = Module.new { def self.check(**) = { success: true } }
-    queue = double('queue', acknowledge: true)
-    actor.instance_variable_set(:@queue, queue)
-    allow(actor).to receive_messages(process_message: { task_id: 555 }, find_function: :check, check_region_affinity: :local,
-                                     use_runner?: false, manual_ack: true, extension_dispatch_allowed?: true,
-                                     lex_name: 'conditioner', runner_class: target)
-    expect(target).to receive(:check).with(task_id: 555).once.and_call_original
-    expect(Legion::Runner).not_to receive(:run)
-    expect(Legion::Runner::Status).not_to receive(:update)
-    Legion::Settings.with_overlay(client: { shutting_down: false }) do
-      actor.send(:receive_delivery, delivery_info: double(delivery_tag: 71), metadata: {}, payload: '{}')
-    end
-  end
 end
