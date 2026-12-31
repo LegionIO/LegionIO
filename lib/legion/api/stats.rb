@@ -61,12 +61,10 @@ module Legion
                        reported_gains: observations.count { |row| row.dig(:gain, :reported) == true },
                        usage: observations.map { |row| growth_usage(row: row) } }
             waiting = status.dig(:scheduler, :waiting)
-            if waiting.is_a?(Hash)
-              report[:waiting] = { reason: waiting[:reason], awaiting_preparation: Array(waiting[:awaiting_preparation]).size }
-            end
+            report[:waiting] = { reason: waiting[:reason], awaiting_preparation: Array(waiting[:awaiting_preparation]).size } if waiting.is_a?(Hash)
             pairs = trials.filter_map { |trial| trial[:comparison] }
             unless pairs.empty?
-              report[:comparisons] = { unassessed: pairs.count { |pair| pair[:status] == 'unassessed' },
+              report[:comparisons] = { unassessed:     pairs.count { |pair| pair[:status] == 'unassessed' },
                                        changed_inputs: pairs.count { |pair| pair[:causal_input_change] == true } }
             end
             report
