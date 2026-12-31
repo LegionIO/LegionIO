@@ -4,7 +4,6 @@ require 'legion/exception'
 require 'timeout'
 require 'legion/logging'
 require 'legion/settings'
-require 'legion/gaia/settings'
 require 'legion/identity'
 require 'legion/process'
 require 'legion/readiness'
@@ -277,6 +276,7 @@ module Legion
 
     def setup_settings(**)
       require 'legion/settings'
+      require 'legion/gaia/settings' if @gaia_requested
       # Complete review defaults before actors can freeze an in-flight policy.
       require 'legion/mcp/settings'
       directories = Legion::Settings::Loader.default_directories
@@ -286,7 +286,7 @@ module Legion
       # The loader reuses existing CLI settings unless a reload explicitly forces a refresh.
       Legion::Settings.load(config_dirs: existing)
       Legion::Identity::Resolver.sync_mesh_client!
-      Legion::Settings.register_library(:gaia, Legion::Gaia::Settings.default)
+      Legion::Settings.register_library(:gaia, Legion::Gaia::Settings.default) if @gaia_requested
       Legion::Readiness.mark_ready(:settings)
       log.info('Legion::Settings Loaded')
       self.class.log_privacy_mode_status

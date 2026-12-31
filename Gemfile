@@ -59,7 +59,11 @@ framework = File.directory?(companions) ? [companions] : %w[../extensions-framew
 %w[lex-lex lex-tasker lex-scheduler lex-conditioner lex-transformer].each do |name|
   paths = framework.map { |directory| File.expand_path(File.join(directory, name), __dir__) }
   path = paths.find { |candidate| File.directory?(candidate) && File.file?(File.join(candidate, "#{name}.gemspec")) }
-  gem name, path: path if path
+  if path
+    gem name, path: path
+  elsif name == 'lex-lex'
+    gem name, '>= 0.3.8', group: :test
+  end
 end
 
 if File.directory?(File.expand_path('../extensions-identity/lex-identity-entra', __dir__))

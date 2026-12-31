@@ -3,12 +3,15 @@
 require 'spec_helper'
 require 'legion/service'
 require 'legion/llm'
+require 'legion/gaia/settings'
 
 RSpec.describe Legion::Service do
   describe '#setup_settings' do
     let(:service) { described_class.allocate }
 
     before do
+      service.instance_variable_set(:@gaia_requested, true)
+      allow(service).to receive(:require).and_call_original
       # Keep the real load implementation and isolate this suite's loader.
       stub_const('Legion::Settings', Legion::Settings.clone)
       allow(Legion::Settings::Loader).to receive(:default_directories).and_return(
@@ -53,6 +56,36 @@ RSpec.describe Legion::Service do
       expect(Legion::Settings).to receive(:register_library).with(:gaia, Legion::Gaia::Settings.default).ordered
       expect(Legion::Readiness).to receive(:mark_ready).with(:settings).ordered
       service.send(:setup_settings)
+    end
+
+    it 'loads selected owner defaults before operator settings and retains the post-load reset registration' do
+      allow(Dir).to receive(:exist?).and_return(false)
+      expect(service).to receive(:require).with('legion/gaia/settings').ordered.and_call_original
+      expect(Legion::Settings).to receive(:load).with(config_dirs: []).ordered
+      expect(Legion::Settings).to receive(:register_library).with(:gaia, Legion::Gaia::Settings.default).ordered
+
+      service.setup_settings
+    end
+
+    it 'does not import or register an owner when selection is absent or false' do
+      allow(Dir).to receive(:exist?).and_return(false)
+      allow(Legion::Settings).to receive(:load)
+      expect(service).not_to receive(:require).with('legion/gaia/settings')
+      expect(Legion::Settings).not_to receive(:register_library).with(:gaia, anything)
+
+      [nil, false].each do |selected|
+        service.instance_variable_set(:@gaia_requested, selected)
+        service.setup_settings
+      end
+    end
+
+    it 'propagates a selected installed owner settings failure instead of marking settings ready' do
+      error = LoadError.new('selected owner settings failed')
+      allow(service).to receive(:require).with('legion/gaia/settings').and_raise(error)
+      expect(Legion::Settings).not_to receive(:load)
+      expect(Legion::Readiness).not_to receive(:mark_ready)
+
+      expect { service.setup_settings }.to(raise_error { |raised| expect(raised).to equal(error) })
     end
 
     it 'leaves extension configuration to the owning gems on startup' do

@@ -1,5 +1,15 @@
 # Legion Changelog
 
+## [1.9.90] - 2026-12-31
+
+### Fixed
+- Load GAIA settings only for selected service bootstrap while retaining native default registration order and disabled-role isolation.
+- Initialize Host defaults after the existing mandatory settings-only MCP declaration, retaining project configuration parsing at the normal settings stage.
+
+### Added
+- Verify published Lex registration identities and Host entry eligibility across a replacement disposable Data connection.
+- Resolve the published Lex test fixture when no explicit source path is selected, and exercise that registry fallback in hosted tests and audit.
+
 ## [1.9.89] - 2026-12-31
 
 ### Fixed

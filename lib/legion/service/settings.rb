@@ -2,6 +2,7 @@
 
 require 'legion/logging/helper'
 require 'legion/settings'
+require 'legion/mcp/settings'
 require 'legion/fleet/settings'
 
 module Legion
