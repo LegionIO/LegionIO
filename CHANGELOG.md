@@ -1,5 +1,19 @@
 # Legion Changelog
 
+## [1.9.86] - 2026-12-31
+
+### Added
+- Preserve immutable native entry bindings through validated task context and payload updates, with declared managed roots held before creation or dispatch until their native admission consumer is deployed.
+- Preview and reconcile stored workflows transactionally with configuration revisions, original IDs, literal mappings, explicit activation and history-preserving withdrawal.
+
+### Fixed
+- Forward the selected dream identity-token file, load the standalone formatter JSON dependency, preserve mapping-engine inventory revisions and apply the existing whole-container configuration redaction policy to tool and diagnostic reads.
+- Apply the existing Subscription lifecycle admission check to both Runner-wrapped and direct stage delivery without changing stage completion ownership.
+- Forward supplied outcome identities without synthesizing durable references from caller attempts; current ordinary model learning remains available when verified native attempt evidence is absent.
+
+### Changed
+- Resolve published companions through existing dependency requirements in CI and audit, retaining source-only fixtures at their published commits and preserving unqualified inputs.
+
 ## [1.9.85] - 2026-12-31
 
 ### Added

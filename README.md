@@ -15,7 +15,7 @@
 
 ```bash
 gem install legionio
-LEGION_MODE=lite legion start   # no RabbitMQ, no Redis, no database required
+LEGION_MODE=lite legionio start # no RabbitMQ, no Redis, no database required
 ```
 
 ## What this is
@@ -118,17 +118,17 @@ to check what the enabled components have recorded on a running node.
 ## Interfaces
 
 ```bash
-legion start                 # the engine
+legionio start               # the engine
 legion chat                  # agentic REPL with tools, memory, subagents
 legion task run http.request.get url:https://example.com
 legion mcp                   # MCP server over stdio or streamable HTTP
 curl http://localhost:4567/api/v1/tasks   # REST API (OpenAPI 3.1 spec in legionio-spec)
 ```
 
-`legion start --daemonize --pidfile /tmp/legion.pid` detaches and starts the
+`legionio start --daemonize --pidfile /tmp/legion.pid` detaches and starts the
 service in a fresh interpreter in the launch directory. Use it **instead of**
 the foreground command. Check `/api/ready` before relying on the service;
-the launcher exits before boot finishes. Stop it with `legion stop --pidfile /tmp/legion.pid`.
+the launcher exits before boot finishes. Stop it with `legionio stop --pidfile /tmp/legion.pid`.
 
 MCP tools are discovered at runtime from installed extensions, so the tool
 list reflects what your deployment can actually do.

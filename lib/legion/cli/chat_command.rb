@@ -1417,7 +1417,8 @@ module Legion
           return unless uri.is_a?(::URI::HTTP) && Legion::Identity::Middleware::LOOPBACK_BINDS.include?(uri.hostname)
           return if uri.userinfo || uri.query || uri.fragment || !['', '/'].include?(uri.path)
 
-          @dream_client = Legion::CLI::Gaia.new([], { host: uri.hostname, port: uri.port, tls: uri.scheme == 'https' })
+          @dream_client = Legion::CLI::Gaia.new([], { host: uri.hostname, port: uri.port, tls: uri.scheme == 'https',
+                                                   identity_token_file: options[:identity_token_file] }.compact)
         rescue ::URI::InvalidURIError
           raise Legion::CLI::Error, 'The configured daemon address is invalid', cause: nil
         end

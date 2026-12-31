@@ -22,6 +22,8 @@ RSpec.describe 'Extension HTTP invocation policy' do
 
   policies = [
     { name: 'permits an unrestricted runner', status: 200 },
+    { name: 'holds a declared managed remote route before sync or async publication', remote: true, status: 503,
+      definition: { entry_binding: { required: true, chain_name: 'selected', scope_kind: :application } } },
     { name: 'denies an extension-level prohibition', extension: false, status: 403 },
     { name: 'honors a runner prohibition over its extension', runner: false, extension: true, status: 403 },
     { name: 'honors a runner allowance over its extension', runner: true, extension: false, status: 200 },
@@ -90,6 +92,12 @@ RSpec.describe 'Extension HTTP invocation policy' do
             extension.build_routes
           end
 
+          if policy[:remote]
+            allow(Legion::API::Routes::LexDispatch).to receive(:extension_loaded_locally?).and_return(false)
+            expect(Legion::API::SyncDispatch).not_to receive(:dispatch)
+            expect(Legion::API::Routes::LexDispatch).not_to receive(:dispatch_async_amqp)
+          end
+
           post '/api/extensions/policy_spec/runners/fetcher/fetch', Legion::JSON.dump({}),
                'CONTENT_TYPE' => 'application/json'
 
@@ -97,6 +105,9 @@ RSpec.describe 'Extension HTTP invocation policy' do
           if policy.fetch(:status) == 403
             expect(Legion::Ingress).not_to have_received(:run)
             expect(Legion::JSON.load(last_response.body)[:error][:code]).to eq(403)
+          elsif policy.fetch(:status) == 503
+            expect(Legion::Ingress).not_to have_received(:run)
+            expect(Legion::JSON.load(last_response.body).dig(:error, :reason)).to eq('managed_admission_unavailable')
           else
             expect(Legion::JSON.load(last_response.body)[:result]).to eq(completed: true)
           end

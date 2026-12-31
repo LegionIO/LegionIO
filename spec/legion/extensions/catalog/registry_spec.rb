@@ -1,8 +1,11 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require_relative '../../../support/native_workflow_fixture'
 
 RSpec.describe Legion::Extensions::Catalog::Registry do
+  include NativeWorkflowFixture
+
   before { described_class.reset! }
 
   describe '.register' do
@@ -236,6 +239,7 @@ RSpec.describe Legion::Extensions::Catalog::Registry do
     end
 
     it 'retains native disagreement facts without adopting a same-name foreign Function' do
+      build_native_workflow_database
       extension = { id: 81, name: 'inventory_example', namespace: 'ForeignOwner', active: true }
       registered_runner = { id: 82, name: 'checks', namespace: 'ForeignOwner::Runners::Checks', active: true }
       function = { id: 83, name: 'plain', active: true, remote_invocable: true }
@@ -253,6 +257,23 @@ RSpec.describe Legion::Extensions::Catalog::Registry do
       expect(operation[:function_id]).to be_nil
       expect(operation.dig(:native_destination, :function, :id)).to eq(83)
       expect(operation[:availability]).to include(registered: false, dispatchable: false)
+    ensure
+      close_native_workflow_database
+    end
+
+    it 'commits the native mapping engine in workflow inventory and its revision' do
+      build_native_workflow_database
+      chain = Legion::Data::Model::Chain.create(name: 'engine-source')
+      source, target = Legion::Data::Model::Function.order(:id).all
+      relationship = Legion::Data::Model::Relationship.create(chain_id: chain.id, trigger_id: source.id, action_id: target.id, engine: 'static')
+      first = Legion::Settings.with_overlay(data: { connected: true }) { described_class.operation_snapshot(scope: { kind: :local }) }
+      Legion::Data::Model::Relationship.where(id: relationship.id).update(engine: 'jsonpath')
+      second = Legion::Settings.with_overlay(data: { connected: true }) { described_class.operation_snapshot(scope: { kind: :local }) }
+      expect(first[:workflows].first[:relationships].first[:engine]).to eq('static')
+      expect(second[:workflows].first[:relationships].first[:engine]).to eq('jsonpath')
+      expect(second[:catalog_revision]).not_to eq(first[:catalog_revision])
+    ensure
+      close_native_workflow_database
     end
   end
 end

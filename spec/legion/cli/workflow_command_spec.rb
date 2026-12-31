@@ -24,6 +24,14 @@ RSpec.describe Legion::CLI::Workflow do
     expect(described_class.all_commands).to have_key('status')
   end
 
+  it 'keeps preview and withdrawal separate from installation' do
+    expect(described_class.all_commands).to have_key('preview')
+    expect(described_class.all_commands).to have_key('withdraw')
+    revision = described_class.all_commands['withdraw'].options.values.find { |option| option.name.to_s.tr('-', '_') == 'expected_revision' }
+    expect(revision).not_to be_nil
+    expect(revision.required?).to be(true)
+  end
+
   it 'defaults to list' do
     expect(described_class.default_command).to eq('list')
   end

@@ -1,11 +1,20 @@
 # frozen_string_literal: true
 
 require 'legion/runner/outcome'
+require 'legion/identity/request'
+require 'legion/context'
+require 'legion/tenant_context'
 
 module Legion
   class API < Sinatra::Base
     module Routes
       module Tasks
+        BOUND_CONTROL_FIELDS = %i[
+          task_id parent_id master_id relationship_id function_id runner_id chain_id chain_name entry_binding
+          attempt_id execution_token token exchange routing_key runner_routing_key route message_type message_id
+          tenant_id principal_id principal_type originating_principal_id originating_principal_type requested_by worker_id
+        ].freeze
+
         def self.registered(app)
           register_collection(app)
           register_member(app)
@@ -35,11 +44,24 @@ module Legion
               halt 422, json_error('missing_field', 'function is required', status_code: 422)
             end
 
-            result = Legion::Ingress.run(
-              payload: body, runner_class: runner_class, function: function.to_sym,
-              source: 'api', check_subtask: body.fetch(:check_subtask, true),
-              generate_task: body.fetch(:generate_task, true)
-            )
+            invoke = lambda do |metadata = {}|
+              Legion::Ingress.run(
+                payload: body, runner_class: runner_class, function: function.to_sym,
+                source: 'api', check_subtask: body.fetch(:check_subtask, true),
+                generate_task: body.fetch(:generate_task, true), **metadata
+              )
+            end
+            declaration = Legion::Runner.declared_entry_binding(runner_class: runner_class, function: function)
+            if declaration.is_a?(Hash) && declaration[:required] == true
+              overridden = body.keys.map(&:to_sym) & Legion::API::Routes::Tasks::BOUND_CONTROL_FIELDS
+              payload_binding = body[:payload].is_a?(Hash) && body[:payload][:entry_binding].is_a?(Hash)
+              unless overridden.empty? && !payload_binding
+                halt 422, json_error('invalid_task_metadata', 'Bound task metadata is supplied by the platform', status_code: 422)
+              end
+              result = Legion::API::Routes::Tasks.with_request_context(env: request.env) { |metadata| invoke.call(metadata) }
+            else
+              result = invoke.call
+            end
             Legion::Logging.info "API: task invocation #{runner_class}##{function} status=#{result[:status]} task_id=#{result[:task_id]}"
             status_code = Legion::Runner::Outcome.http_status(result: result, success_status: 201)
             json_response(result, status_code: status_code)
@@ -50,6 +72,18 @@ module Legion
             Legion::Logging.error "API POST /api/tasks: #{e.class} — #{e.message}"
             json_error('execution_error', e.message, status_code: 500)
           end
+        end
+
+        def self.with_request_context(env:)
+          identity = Legion::Identity::Request.from_env(env)
+          return yield({}) unless identity
+
+          caller = identity.to_caller_hash.fetch(:requested_by)
+          principal = caller[:principal_id] || caller[:id]
+          session = Legion::Context::SessionContext.new(user_id: principal, metadata: { project: caller[:project] }.compact)
+          metadata = { principal_id: principal, principal_type: caller[:type], originating_principal_id: principal,
+                       originating_principal_type: caller[:type], tenant_id: Legion::TenantContext.current }.compact
+          Legion::Context.with_session(session) { yield metadata }
         end
 
         def self.register_member(app)

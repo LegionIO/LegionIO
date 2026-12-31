@@ -33,6 +33,83 @@ module Legion
       end
       private_class_method :stop_reason
 
+      def self.verified_entry_binding(task_context:)
+        return unless task_context.is_a?(Hash) && task_context[:entry_binding].is_a?(Hash)
+        return unless Legion::Settings[:data][:connected] && defined?(Legion::TenantContext) && defined?(Legion::Data::Model::Chain)
+
+        tenant = Legion::TenantContext.current
+        return if tenant.nil? || task_context[:tenant_id] != tenant
+
+        task = Legion::Data::Model::Task.where(id: task_context[:task_id], tenant_id: tenant).first
+        return unless task
+        return unless task[:idempotency_key].is_a?(String) && !task[:idempotency_key].empty?
+
+        payload = task_payload(value: task[:payload])
+        return unless payload.is_a?(Hash) && payload[:options].is_a?(Hash) && payload[:message_type]
+
+        binding = payload[:entry_binding]
+        return unless binding.is_a?(Hash) && binding == task_payload(value: task_context[:entry_binding])
+        return unless valid_binding_identity?(binding: binding, task: task, task_context: task_context, options: payload[:options])
+
+        freeze_task_metadata(value: binding)
+      rescue Legion::JSON::ParseError
+        nil
+      end
+
+      def self.valid_binding_identity?(binding:, task:, task_context:, options:)
+        fields = %i[chain_id chain_name root_function_id scope_kind scope_ref tenant_id graph_revision]
+        return false unless fields.all? { |field| binding.key?(field) && !binding[field].nil? }
+        return false unless binding[:tenant_id] == task[:tenant_id] && options[:tenant_id] == task[:tenant_id]
+        return false unless options[:chain_id] == binding[:chain_id]
+        return false if task_context[:chain_id] && task_context[:chain_id] != binding[:chain_id]
+        return false if task_context[:function_id] && task_context[:function_id] != task[:function_id]
+        return false if options[:function_id] && options[:function_id] != task[:function_id]
+        return false unless binding[:chain_name].is_a?(String) && !binding[:chain_name].empty?
+        return false unless binding[:graph_revision].is_a?(String) && !binding[:graph_revision].empty?
+
+        return false unless matching_task_lineage?(task: task, task_context: task_context, options: options)
+
+        function = Legion::Data::Model::Function.where(id: task[:function_id]).first
+        return false unless function && function[:name] == task_context[:function].to_s
+
+        runner = Legion::Data::Model::Runner.where(id: function[:runner_id]).first
+        return false unless runner && runner[:namespace] == task_context[:runner_class].to_s
+
+        chains = Legion::Data::Model::Chain.where(id: binding[:chain_id], name: binding[:chain_name]).all
+        chains.one? && Legion::Data::Model::Function.where(id: binding[:root_function_id]).any?
+      end
+      private_class_method :valid_binding_identity?
+
+      def self.matching_task_lineage?(task:, task_context:, options:)
+        %i[task_id parent_id master_id relationship_id].each do |field|
+          actual = field == :task_id ? task[:id] : task[field]
+          return false if options.key?(field) && options[field] != actual
+          return false if task_context.key?(field) && task_context[field] != actual
+        end
+        return false if task[:execution_token] && task[:execution_token] != task_context[:execution_token]
+        return false if task[:attempt_id] && task[:attempt_id].to_s != task_context[:attempt_id].to_s
+
+        true
+      end
+      private_class_method :matching_task_lineage?
+
+      def self.task_payload(value:)
+        return Legion::JSON.load(value) if value.is_a?(String)
+
+        Legion::JSON.load(Legion::JSON.dump(value)) if value.is_a?(Hash)
+      end
+      private_class_method :task_payload
+
+      def self.freeze_task_metadata(value:)
+        case value
+        when Hash then value.to_h { |key, item| [key, freeze_task_metadata(value: item)] }.freeze
+        when Array then value.map { |item| freeze_task_metadata(value: item) }.freeze
+        when String then value.dup.freeze
+        else value
+        end
+      end
+      private_class_method :freeze_task_metadata
+
       def self.update(task_id:, status: 'task.completed', **)
         log.debug "[Status] transition task_id=#{task_id} -> #{status}"
         return if status.nil?
@@ -98,11 +175,14 @@ module Legion
         end
 
         changes = opts.slice(:payload, :function_args)
+        bound_payload = bound_task_payload(task: task) if changes.key?(:payload)
+        changes[:payload] = preserved_binding_payload(saved: bound_payload, value: changes[:payload]) if bound_payload
         result = opts[:results]
         changes[:results] = result if result.is_a?(Hash) && !Legion::TaskOutcomeObserver.private_outcome?(payload: result)
         changes.transform_values! { |value| value.is_a?(String) ? value : Legion::JSON.dump(value) }
         changes[:status] = status
         selected = task.values.slice(:id, :status, :cancelled_at, :execution_token, :attempt_id, :tenant_id, :function_id)
+        selected[:payload] = task[:payload] if bound_payload
         unless Legion::Data::Model::Task.where(selected).update(changes).positive?
           current = Legion::Data::Model::Task[task[:id]]
           reason = current ? stop_reason(task: current, **scope) : nil
@@ -114,9 +194,37 @@ module Legion
       end
       private_class_method :write_status
 
+      def self.bound_task_payload(task:)
+        saved = task_payload(value: task[:payload])
+        saved if saved.is_a?(Hash) && saved[:entry_binding].is_a?(Hash) && saved[:options].is_a?(Hash) && saved[:message_type]
+      rescue Legion::JSON::ParseError
+        nil
+      end
+      private_class_method :bound_task_payload
+
+      def self.preserved_binding_payload(saved:, value:)
+        replacement = task_payload(value: value)
+        raise ArgumentError, 'bound task payload must remain an object' unless replacement.is_a?(Hash)
+
+        %i[entry_binding message_type options publication].each do |field|
+          next unless replacement.key?(field)
+          next if replacement[field] == saved[field]
+
+          raise ArgumentError, "bound task #{field} cannot be replaced by a status update"
+        end
+        saved.merge(replacement)
+      end
+      private_class_method :preserved_binding_payload
+
       def self.generate_task_id(runner_class:, function:, status: 'task.queued', **opts)
         log.debug "[Status] generate_task_id: #{runner_class}##{function} status=#{status}"
         return nil unless Legion::Settings[:data][:connected]
+
+        payload = opts[:payload]
+        if (opts[:entry_binding] || opts['entry_binding']).is_a?(Hash) ||
+           (payload.is_a?(Hash) && (payload[:entry_binding] || payload['entry_binding']).is_a?(Hash))
+          raise ArgumentError, 'bound task creation requires native admission custody'
+        end
 
         runner = Legion::Data::Model::Runner.where(namespace: runner_class.to_s).first
         return nil if runner.nil?

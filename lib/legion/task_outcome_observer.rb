@@ -53,6 +53,7 @@ module Legion
       end
 
       def handle_outcome(payload, success:)
+        return observation_refusal(reason: :identity_conflict) if conflicting_outcome_aliases?(payload: payload)
         return if private_outcome?(payload: payload)
         return unless observable_outcome?(payload)
 
@@ -96,10 +97,16 @@ module Legion
         data = Legion::Settings[:data]
         key = [data[:adapter].to_s, data[:creds]&.[](:database).to_s, outcome_value(payload, :tenant_id).to_s,
                outcome_value(payload, :task_id).to_s, runner, function, outcome_value(payload, :attempt_id).to_s, success]
-        id = Digest::SHA256.hexdigest(Legion::JSON.dump(key))
+        supplied_id = outcome_value(payload, :event_id) || outcome_value(payload, :message_id)
+        return observation_refusal(reason: :invalid_event_id) if supplied_id && !valid_event_identity?(identity: supplied_id)
+
+        id = supplied_id || Digest::SHA256.hexdigest(Legion::JSON.dump(key))
         receipt = { runner_class: runner.dup.freeze, function: function.dup.freeze, status: status.dup.freeze,
-                    source_agent: 'system:task_observer', message_id: id.freeze }
-        reference = task_reference(key: key)
+                    source_agent: 'system:task_observer', message_id: id.dup.freeze }
+        supplied_reference = outcome_value(payload, :task_reference)
+        reference = projected_task_reference(reference: supplied_reference, payload: payload) if supplied_id && supplied_reference
+        return observation_refusal(reason: :invalid_task_reference) if supplied_id && supplied_reference && !reference
+
         if reference
           receipt[:task_reference] = reference
           code = outcome_value(payload, :outcome_code)
@@ -108,13 +115,52 @@ module Legion
         submit_outcome(listener: listener, receipt: receipt, limit: policy[:history_limit])
       end
 
-      def task_reference(key:)
-        id = key[3]
-        attempt = key[6]
-        return unless id.match?(/\A[1-9][0-9]{0,18}\z/) && attempt.ascii_only? && attempt.match?(/\A[A-Za-z0-9_.:-]{0,128}\z/)
+      def projected_task_reference(reference:, payload:)
+        return unless reference.is_a?(Hash)
+        return unless reference.keys.map(&:to_s).uniq.sort == %w[attempt_id scope_sha256 task_id]
 
-        { task_id: id.to_i, attempt_id: attempt.dup.freeze,
-          scope_sha256: Digest::SHA256.hexdigest(Legion::JSON.dump(key.first(3))).freeze }.freeze
+        values = %i[task_id attempt_id scope_sha256].to_h do |key|
+          candidates = [key, key.to_s].select { |field| reference.key?(field) }.map { |field| reference[field] }
+          return nil unless candidates.uniq.one?
+
+          [key, candidates.first]
+        end
+        id, attempt, scope = values.values_at(:task_id, :attempt_id, :scope_sha256)
+        return unless id.is_a?(Integer) && id.between?(1, 9_223_372_036_854_775_807) && id.to_s == outcome_value(payload, :task_id).to_s
+        return unless attempt.is_a?(String) && attempt.ascii_only? && attempt.match?(/\A[A-Za-z0-9_.:-]{1,128}\z/)
+        return unless scope.is_a?(String) && scope.ascii_only? && scope.match?(/\A[0-9a-f]{64}\z/)
+        return if outcome_value(payload, :attempt_id) && outcome_value(payload, :attempt_id).to_s != attempt
+
+        { task_id: id, attempt_id: attempt.dup.freeze, scope_sha256: scope.dup.freeze }.freeze
+      end
+
+      def valid_event_identity?(identity:)
+        identity.is_a?(String) && identity.ascii_only? && identity.match?(/\A[A-Za-z0-9_.:-]{1,128}\z/)
+      end
+
+      def conflicting_outcome_aliases?(payload:)
+        return false unless payload.is_a?(Hash)
+
+        fields = %i[event_id message_id task_reference task_id attempt_id tenant_id runner_class function status]
+        return true if fields.any? do |key|
+          payload.key?(key) && payload.key?(key.to_s) && normalized_identity(value: payload[key]) != normalized_identity(value: payload[key.to_s])
+        end
+
+        aliases = [:event_id, 'event_id', :message_id, 'message_id'].select { |key| payload.key?(key) }.map { |key| payload[key] }
+        aliases.uniq.size > 1
+      end
+
+      def normalized_identity(value:)
+        case value
+        when Hash then value.map { |key, item| [key.to_s, normalized_identity(value: item)] }.uniq.sort_by(&:first)
+        when Array then value.map { |item| normalized_identity(value: item) }
+        when Symbol then value.to_s
+        else value
+        end
+      end
+
+      def observation_refusal(reason:)
+        { success: false, observed: false, reason: reason }
       end
 
       # The LEX owns bounded delivery history across service reloads. Only

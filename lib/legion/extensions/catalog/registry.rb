@@ -192,7 +192,7 @@ module Legion
           Legion::Data::Model::Chain.order(:id).all.map do |chain|
             { chain:         chain.values.slice(:id, :name, :active),
               relationships: Legion::Data::Model::Relationship.where(chain_id: chain.values[:id]).order(:id).all.map do |relationship|
-                relationship.values.slice(:id, :chain_id, :name, :trigger_id, :action_id, :conditions, :transformation, :delay,
+                relationship.values.slice(:id, :chain_id, :name, :trigger_id, :action_id, :conditions, :transformation, :engine, :delay,
                                           :allow_new_chains, :active, :status, :relationship_type, :options)
               end }
           end

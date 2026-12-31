@@ -270,17 +270,16 @@ module Legion
           end
 
           record_cross_region_metric(message) if affinity == :remote
+          return unless admit_delivery?(delivery_info: delivery_info, function: fn)
+
           if use_runner?
-            dispatch = dispatch_runner(message, runner_class, fn, check_subtask?, generate_task?) do |error:, task_id:|
+            dispatch_runner(message, runner_class, fn, check_subtask?, generate_task?) do |error:, task_id:|
               executed = error.nil?
               next if executed || !manual_ack || !delivery_info || terminal_delivery_error?(error: error)
 
               settled = true
               reject_or_retry(delivery_info, metadata, payload, task_id: task_id)
             end
-            # A callback may enter before shutdown closes admission. Leave an
-            # unstarted delivery on its channel for the existing drain to return.
-            return cancel if dispatch == :draining
           else
             runner_class.send(fn, **message)
           end
@@ -327,14 +326,19 @@ module Legion
           Legion::Region.affinity_for(region, affinity)
         end
 
-        def dispatch_runner(message, runner_cls, function, check_subtask, generate_task, &)
-          unless extension_dispatch_allowed?
-            log.warn "[Subscription] rejecting #{lex_name}/#{function}: extension is not accepting new work"
-            return :draining if manual_ack && Legion::Settings[:client][:shutting_down]
+        def admit_delivery?(delivery_info:, function:)
+          return true if extension_dispatch_allowed?
 
-            return { success: false, status: 'task.blocked', error: { code: 'extension_quiescing' } }
+          log.warn "[Subscription] rejecting #{lex_name}/#{function}: extension is not accepting new work"
+          if manual_ack && Legion::Settings[:client][:shutting_down]
+            cancel
+          elsif manual_ack
+            @queue.acknowledge(delivery_info.delivery_tag)
           end
+          false
+        end
 
+        def dispatch_runner(message, runner_cls, function, check_subtask, generate_task, &)
           run_block = lambda {
             ctx = message.merge(runner_class: runner_cls.to_s, function: function.to_s)
             Legion::Context.with_task_context(ctx) do

@@ -108,6 +108,8 @@ module Legion
                                                 })
           end
 
+          hold_managed_entry!(context: context, entry: entry, envelope: envelope)
+
           # Remote dispatch: when the runner class is not loaded locally, forward via AMQP
           unless extension_loaded_locally?(entry)
             exchange_name = entry[:amqp_prefix].to_s.then { |p| p.empty? ? "lex.#{entry[:lex_name]}" : p }
@@ -164,6 +166,17 @@ module Legion
                               status:          'failed',
                               error:           { code: 500, message: e.message }
                             })
+        end
+
+        def self.hold_managed_entry!(context:, entry:, envelope:)
+          binding = entry[:definition]&.[](:entry_binding)
+          return unless binding.is_a?(Hash) && binding[:required] == true
+
+          context.halt 503, Legion::JSON.dump({
+                                                task_id: nil, conversation_id: envelope[:conversation_id], status: 'task.blocked',
+                                              error: { code: 503, reason: 'managed_admission_unavailable',
+                                                       message: 'Native managed submission is unavailable' }
+                                              })
         end
 
         def self.parse_header_integer(value)

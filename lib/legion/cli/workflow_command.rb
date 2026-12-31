@@ -60,7 +60,9 @@ module Legion
       end
 
       desc 'install FILE', 'Install a workflow from a YAML manifest'
-      def install(file)
+      option :expected_revision, type: :string, desc: 'Compare the current stored graph revision before writing'
+      option :activate, type: :boolean, desc: 'Explicitly activate or deactivate the reconciled graph'
+      def install(file, **)
         out = formatter
         with_data do
           require 'legion/workflow/manifest'
@@ -77,7 +79,8 @@ module Legion
             raise SystemExit, 1
           end
 
-          result = Legion::Workflow::Loader.new.install(manifest)
+          kwargs = { expected_revision: options[:expected_revision], activate: options[:activate] }.compact
+          result = Legion::Workflow::Loader.new.install(manifest, **kwargs)
 
           if result[:success]
             if options[:json]
@@ -90,6 +93,37 @@ module Legion
             out.error("Install failed: #{result[:error]}")
             raise SystemExit, 1
           end
+        end
+      end
+
+      desc 'preview FILE', 'Preview a workflow without changing stored graph configuration'
+      option :expected_revision, type: :string, desc: 'Compare the current stored graph revision'
+      option :activate, type: :boolean, desc: 'Preview explicit graph activation or deactivation'
+      def preview(file, **)
+        out = formatter
+        with_data do
+          require 'legion/workflow/manifest'
+          require 'legion/workflow/loader'
+
+          raise Legion::CLI::Error, "File not found: #{file}" unless File.file?(file)
+
+          manifest = Legion::Workflow::Manifest.new(path: file)
+          result = Legion::Workflow::Loader.new.preview(manifest: manifest, expected_revision: options[:expected_revision], activate: options[:activate])
+          options[:json] ? out.json(result) : out.detail(result)
+          raise SystemExit, 1 unless result[:success]
+        end
+      end
+
+      desc 'withdraw NAME', 'Deactivate the existing workflow identities and retain history'
+      option :expected_revision, type: :string, required: true, desc: 'Current stored graph revision from status or preview'
+      def withdraw(name, **)
+        out = formatter
+        with_data do
+          require 'legion/workflow/loader'
+
+          result = Legion::Workflow::Loader.new.withdraw(name: name, expected_revision: options[:expected_revision])
+          options[:json] ? out.json(result) : out.detail(result)
+          raise SystemExit, 1 unless result[:success]
         end
       end
 

@@ -3,162 +3,241 @@
 require 'spec_helper'
 require 'legion/workflow/manifest'
 require 'legion/workflow/loader'
-
-module Legion
-  module Data
-    module Model
-      Extension = Class.new unless const_defined?(:Extension, false)
-      Runner = Class.new unless const_defined?(:Runner, false)
-      Function = Class.new unless const_defined?(:Function, false)
-      Relationship = Class.new unless const_defined?(:Relationship, false)
-      Chain = Class.new unless const_defined?(:Chain, false)
-    end
-  end
-end
+require_relative '../../support/native_workflow_fixture'
 
 RSpec.describe Legion::Workflow::Loader do
+  include NativeWorkflowFixture
+
   subject(:loader) { described_class.new }
+  let(:definition) { native_workflow_definition }
+  let(:manifest) { Legion::Workflow::Manifest.new(definition: definition) }
 
   before do
-    allow(Gem::Specification).to receive(:find_all_by_name).and_return([double])
+    build_native_workflow_database
+    allow(Gem::Specification).to receive(:find_all_by_name).and_call_original
+  end
+  after { close_native_workflow_database }
+
+  it 'reports invalid definitions and missing requirements before mutation' do
+    invalid = Legion::Workflow::Manifest.new(definition: { relationships: [] })
+    expect(loader.install(invalid)).to include(success: false, errors: include('name is required'))
+    needed = Legion::Workflow::Manifest.new(definition: definition.merge(requires: ['missing-gem']))
+    allow(Gem::Specification).to receive(:find_all_by_name).with('missing-gem').and_return([])
+    expect(loader.install(needed)).to include(success: false, error: :missing_gems, gems: ['missing-gem'])
+    expect(Legion::Data::Model::Chain.count).to eq(0)
   end
 
-  describe '#install' do
-    let(:manifest) do
-      instance_double(
-        Legion::Workflow::Manifest,
-        valid?:        true,
-        name:          'test-workflow',
-        requires:      ['lex-codegen'],
-        relationships: [
-          {
-            name:             'step-one',
-            trigger:          { extension: 'codegen', runner: 'from_gap', function: 'generate' },
-            action:           { extension: 'eval', runner: 'code_review', function: 'review_generated' },
-            conditions:       { all: [{ fact: 'success', operator: 'equal', value: true }] },
-            transformation:   nil,
-            delay:            0,
-            allow_new_chains: false
-          }
-        ]
-      )
-    end
-
-    context 'when manifest is invalid' do
-      let(:manifest) { instance_double(Legion::Workflow::Manifest, valid?: false, errors: ['name is required']) }
-
-      it 'returns errors' do
-        result = loader.install(manifest)
-        expect(result[:success]).to be false
-        expect(result[:errors]).to include('name is required')
-      end
-    end
-
-    context 'when gems are missing' do
-      before { allow(Gem::Specification).to receive(:find_all_by_name).with('lex-codegen').and_return([]) }
-
-      it 'returns missing_gems error' do
-        result = loader.install(manifest)
-        expect(result[:success]).to be false
-        expect(result[:error]).to eq(:missing_gems)
-      end
-    end
-
-    context 'when trigger function not found' do
-      before do
-        allow(Legion::Data::Model::Extension).to receive(:where).and_return(double(first: nil))
-        allow(Legion::Data::Model::Chain).to receive(:where).and_return(double(first: nil))
-        allow(Legion::Data::Model::Chain).to receive(:insert).and_return(1)
-      end
-
-      it 'returns trigger_not_found error' do
-        result = loader.install(manifest)
-        expect(result[:success]).to be false
-        expect(result[:error]).to eq(:trigger_not_found)
-      end
-    end
-
-    context 'when all functions resolve' do
-      let(:ext_codegen) { double(values: { id: 1 }) }
-      let(:ext_eval) { double(values: { id: 2 }) }
-      let(:runner_from_gap) { double(values: { id: 10 }) }
-      let(:runner_code_review) { double(values: { id: 20 }) }
-      let(:func_generate) { double(values: { id: 100 }) }
-      let(:func_review) { double(values: { id: 200 }) }
-
-      before do
-        allow(Legion::Data::Model::Chain).to receive(:where).and_return(double(first: nil))
-        allow(Legion::Data::Model::Chain).to receive(:insert).and_return(5)
-
-        allow(Legion::Data::Model::Extension).to receive(:where).with(name: 'codegen').and_return(double(first: ext_codegen))
-        allow(Legion::Data::Model::Extension).to receive(:where).with(name: 'eval').and_return(double(first: ext_eval))
-
-        allow(Legion::Data::Model::Runner).to receive(:where).with(extension_id: 1, name: 'from_gap').and_return(double(first: runner_from_gap))
-        allow(Legion::Data::Model::Runner).to receive(:where).with(extension_id: 2, name: 'code_review').and_return(double(first: runner_code_review))
-
-        allow(Legion::Data::Model::Function).to receive(:where).with(runner_id: 10, name: 'generate').and_return(double(first: func_generate))
-        allow(Legion::Data::Model::Function).to receive(:where).with(runner_id: 20, name: 'review_generated').and_return(double(first: func_review))
-
-        allow(Legion::Data::Model::Relationship).to receive(:insert).and_return(42)
-      end
-
-      it 'creates chain and relationships' do
-        result = loader.install(manifest)
-        expect(result[:success]).to be true
-        expect(result[:chain_id]).to eq(5)
-        expect(result[:relationship_ids]).to eq([42])
-      end
-
-      it 'sets allow_new_chains on first relationship' do
-        expect(Legion::Data::Model::Relationship).to receive(:insert).with(
-          hash_including(allow_new_chains: true, chain_id: 5)
-        ).and_return(42)
-        loader.install(manifest)
-      end
-    end
+  it 'previews without mutation and replays the exact definition under the same identities' do
+    preview = loader.preview(manifest: manifest)
+    expect(preview).to include(success: true, chain_id: nil, prior_revision: nil, errors: [])
+    expect(preview[:definition_digest]).to match(/\A[0-9a-f]{64}\z/)
+    expect(Legion::Data::Model::Chain.count).to eq(0)
+    first = loader.install(manifest)
+    second = loader.install(manifest, expected_revision: first[:revision])
+    expect(second).to include(success: true, chain_id: first[:chain_id], relationship_ids: first[:relationship_ids],
+                              revision: first[:revision], definition_digest: first[:definition_digest])
+    expect(Legion::Data::Model::Relationship.count).to eq(1)
   end
 
-  describe '#uninstall' do
-    context 'when workflow not found' do
-      before { allow(Legion::Data::Model::Chain).to receive(:where).with(name: 'missing').and_return(double(first: nil)) }
-
-      it 'returns not_found' do
-        result = loader.uninstall('missing')
-        expect(result[:success]).to be false
-        expect(result[:error]).to eq(:not_found)
-      end
-    end
-
-    context 'when workflow exists' do
-      let(:chain) { double(values: { id: 5 }, delete: true) }
-
-      before do
-        allow(Legion::Data::Model::Chain).to receive(:where).with(name: 'test').and_return(double(first: chain))
-        allow(Legion::Data::Model::Relationship).to receive(:where).with(chain_id: 5).and_return(double(delete: 3))
-      end
-
-      it 'deletes relationships and chain' do
-        result = loader.uninstall('test')
-        expect(result[:success]).to be true
-        expect(result[:deleted_relationships]).to eq(3)
-      end
-    end
+  it 'stores literal JSONPath once and preserves explicit first-edge false' do
+    definition[:relationships].first.merge!(transformation: '$.answer', delay: 3, options: { units: 'bytes' })
+    result = loader.install(manifest)
+    row = Legion::Data::Model::Relationship.where(id: result[:relationship_ids].first).first
+    expect(result[:success]).to be(true)
+    expect(row[:transformation]).to eq('$.answer')
+    expect(row[:allow_new_chains]).to be(false)
+    expect(row[:delay]).to eq(3)
+    expect(Legion::JSON.load(row[:options])).to eq(units: 'bytes')
   end
 
-  describe '#list' do
-    before do
-      allow(Legion::Data::Model::Chain).to receive(:all).and_return([
-                                                                      double(values: { id: 1, name: 'wf-one' }),
-                                                                      double(values: { id: 2, name: 'wf-two' })
-                                                                    ])
-      allow(Legion::Data::Model::Relationship).to receive(:where).and_return(double(count: 3))
-    end
+  it 'does not mutate an existing graph when its final endpoint is unresolved' do
+    original = loader.install(manifest)
+    before = Legion::Data::Model::Relationship.all.map(&:values)
+    altered = native_workflow_definition
+    altered[:relationships].first[:transformation] = '$.changed'
+    altered[:relationships] << altered[:relationships].first.merge(name: 'bad-final', action: { extension: 'target', runner: 'jobs', function: 'missing' })
+    result = loader.install(Legion::Workflow::Manifest.new(definition: altered), expected_revision: original[:revision])
+    expect(result).to include(success: false, error: :action_not_found)
+    expect(Legion::Data::Model::Relationship.all.map(&:values)).to eq(before)
+    expect(Legion::Data::Model::Chain.count).to eq(1)
+  end
 
-    it 'returns workflow summaries' do
-      result = loader.list
-      expect(result.size).to eq(2)
-      expect(result.first[:name]).to eq('wf-one')
-      expect(result.first[:relationships]).to eq(3)
+  it 'rolls back earlier writes after a real final SQL constraint failure' do
+    original = loader.install(manifest)
+    before = Legion::Data::Model::Relationship.all.map(&:values)
+    altered = native_workflow_definition
+    altered[:relationships].first[:transformation] = '$.changed'
+    altered[:relationships] << altered[:relationships].first.merge(name: 'storage-failure')
+    result = loader.install(Legion::Workflow::Manifest.new(definition: altered), expected_revision: original[:revision])
+    expect(result).to include(success: false, error: :storage_failure)
+    expect(Legion::Data::Model::Relationship.all.map(&:values)).to eq(before)
+    expect(loader.status('native-workflow')[:revision]).to eq(original[:revision])
+  end
+
+  it 'includes inactive membership and controls in stored configuration CAS' do
+    original = loader.install(manifest)
+    row = Legion::Data::Model::Relationship.first
+    archived = Legion::Data::Model::Relationship.create(chain_id: original[:chain_id], name: 'archived', trigger_id: row[:trigger_id],
+                                                        action_id: row[:action_id], active: false, status: 'held',
+                                                        options: Legion::JSON.dump({ correlation_id: 'retain-me' }))
+    expect(loader.install(manifest, expected_revision: original[:revision])).to include(success: false, error: :revision_conflict)
+    current = loader.status('native-workflow')[:revision]
+    updated = loader.install(manifest, expected_revision: current)
+    expect(updated[:success]).to be(true)
+    saved = Legion::Data::Model::Relationship.where(id: archived.id).first
+    expect(saved).not_to be_nil
+    expect(saved[:active]).to be(false)
+    expect(saved[:status]).to eq('held')
+    expect(Legion::JSON.load(saved[:options])).to eq(correlation_id: 'retain-me')
+    Legion::Data::Model::Relationship.where(id: archived.id).update(debug: true)
+    expect(loader.status('native-workflow')[:revision]).not_to eq(updated[:revision])
+  end
+
+  it 'rejects retargeting an adopted named edge without an explicit relationship ID' do
+    original = loader.install(manifest)
+    runner = Legion::Data::Model::Runner.where(name: 'jobs').order(:id).last
+    Legion::Data::Model::Function.create(runner_id: runner.id, name: 'other')
+    altered = native_workflow_definition
+    altered[:relationships].first[:action][:function] = 'other'
+    expect(loader.install(Legion::Workflow::Manifest.new(definition: altered), expected_revision: original[:revision]))
+      .to include(success: false, error: :endpoint_identity_conflict)
+    expect(loader.status('native-workflow')[:revision]).to eq(original[:revision])
+  end
+
+  it 'preserves unknown options and refuses adoption under another scope' do
+    definition[:relationships].first[:options] = { tenant_id: 'one', enrollment: { cutoff: 17, correlation: 'original' } }
+    original = loader.install(manifest)
+    altered = native_workflow_definition
+    altered[:relationships].first[:options] = { enrollment: { another: 'value' } }
+    updated = loader.install(Legion::Workflow::Manifest.new(definition: altered), expected_revision: original[:revision])
+    expect(updated[:success]).to be(true)
+    options = Legion::JSON.load(Legion::Data::Model::Relationship.first[:options])
+    expect(options).to eq(tenant_id: 'one', enrollment: { cutoff: 17, correlation: 'original', another: 'value' })
+    altered[:relationships].first[:options][:tenant_id] = 'two'
+    expect(loader.install(Legion::Workflow::Manifest.new(definition: altered), expected_revision: updated[:revision]))
+      .to include(success: false, error: :scope_identity_conflict)
+  end
+
+  it 'preserves disabled state unless activation is explicitly requested' do
+    original = loader.install(manifest, activate: false)
+    expect(original).to include(success: true, active: false)
+    expect(loader.install(manifest)[:active]).to be(false)
+    expect(Legion::Data::Model::Relationship.first[:active]).to be(false)
+    enabled = loader.install(manifest, activate: true)
+    expect(enabled).to include(success: true, active: true, relationship_ids: original[:relationship_ids])
+    expect(Legion::Data::Model::Relationship.first[:active]).to be(true)
+  end
+
+  it 'withdraws original identities and retains task history without sending work' do
+    original = loader.install(manifest)
+    id = original[:relationship_ids].first
+    task = Legion::Data::Model::Task.create(function_id: Legion::Data::Model::Function.first.id, relationship_id: id)
+    expect(Legion::Runner).not_to receive(:run)
+    expect(loader.withdraw(name: 'native-workflow', expected_revision: 'stale')).to include(success: false, error: :revision_conflict)
+    result = loader.withdraw(name: 'native-workflow', expected_revision: original[:revision])
+    expect(result).to include(success: true, active: false, relationship_ids: [id])
+    expect(Legion::Data::Model::Relationship.where(id: id).first[:active]).to be(false)
+    expect(Legion::Data::Model::Task.where(id: task.id).first[:relationship_id]).to eq(id)
+    expect(Legion::Data::Model::Chain.where(id: original[:chain_id]).first[:active]).to be(false)
+  end
+
+  it 'refuses ambiguous global names and unsupported engines before mutation' do
+    2.times { Legion::Data::Model::Chain.create(name: 'native-workflow') }
+    expect(loader.install(manifest)).to include(success: false, error: :chain_ambiguous)
+    definition[:relationships].first[:engine] = 'unknown-engine'
+    unsupported = Legion::Workflow::Manifest.new(definition: definition)
+    expect(loader.install(unsupported)).to include(success: false, error: :unsupported_engine)
+    expect(Legion::Data::Model::Relationship.count).to eq(0)
+  end
+
+  it 'declines unsupported delay precision instead of silently truncating it' do
+    definition[:relationships].first[:delay] = 0.5
+    expect(loader.install(manifest)).to include(success: false, error: :storage_limitation, reason: :delay_precision_unsupported)
+    expect(Legion::Data::Model::Chain.count).to eq(0)
+  end
+
+  it 'serializes concurrent absent-name installs on real separate SQLite connections' do
+    prepared = manifest
+    ready = Queue.new
+    start = Queue.new
+    workers = 2.times.map do
+      Thread.new do
+        ready << true
+        start.pop
+        described_class.new.install(prepared)
+      end
     end
+    2.times { ready.pop }
+    2.times { start << true }
+    results = workers.map(&:value)
+    expect(results).to all(include(success: true))
+    expect(results.map { |result| result[:chain_id] }.uniq.size).to eq(1)
+    expect(results.map { |result| result[:relationship_ids] }.uniq.size).to eq(1)
+    expect(Legion::Data::Model::Chain.count).to eq(1)
+  end
+
+  it 'retains legacy status, list and explicit uninstall return contracts' do
+    installed = loader.install(manifest)
+    expect(loader.list).to include(include(name: 'native-workflow', relationships: 1))
+    expect(loader.status('native-workflow')).to include(success: true, chain_id: installed[:chain_id])
+    expect(loader.status('missing')).to include(success: false, error: :not_found)
+    expect(loader.uninstall('native-workflow')).to include(success: true, deleted_relationships: 1)
+    expect(Legion::Data::Model::Chain.count).to eq(0)
+    expect(Legion::Data::Model::Relationship.count).to eq(0)
+  end
+
+  it 'refuses an outer transaction whose required isolation it cannot establish' do
+    result = @workflow_db.transaction { loader.install(manifest) }
+    expect(result).to include(success: false, error: :storage_limitation)
+    expect(Legion::Data::Model::Chain.count).to eq(0)
+  end
+
+  it 'invalidates the actual optional PK cache only after commit and never on rollback' do
+    entries = {}
+    deletions = []
+    store = double('native cache store')
+    allow(store).to receive(:get) { |key| entries[key] }
+    allow(store).to receive(:set) { |key, value, _ttl| entries[key] = value }
+    allow(store).to receive(:delete) { |key|
+      deletions << [key, @workflow_db.in_transaction?]
+      entries.delete(key)
+    }
+    model = Legion::Data::Model::Relationship
+    model.plugin :caching, store
+    first = loader.install(manifest)
+    id = first[:relationship_ids].first
+    expect(model[id][:transformation]).to be_nil
+    deletions.clear
+    changed = native_workflow_definition
+    changed[:relationships].first[:transformation] = '$.new'
+    updated = loader.install(Legion::Workflow::Manifest.new(definition: changed), expected_revision: first[:revision])
+    expect(updated[:success]).to be(true)
+    expect(deletions).not_to be_empty
+    expect(deletions.map(&:last)).to all(be(false))
+    expect(model[id][:transformation]).to eq('$.new')
+    deletions.clear
+    changed[:relationships].first[:transformation] = '$.rollback'
+    changed[:relationships] << changed[:relationships].first.merge(name: 'storage-failure')
+    failed = loader.install(Legion::Workflow::Manifest.new(definition: changed), expected_revision: updated[:revision])
+    expect(failed).to include(success: false, error: :storage_failure)
+    expect(deletions).to be_empty
+    expect(model[id][:transformation]).to eq('$.new')
+  end
+
+  it 'routes generic writes through the same identity, scope and inactive-chain controls' do
+    definition[:relationships].first[:options] = { tenant_id: 'new-scope' }
+    installed = loader.install(manifest)
+    row = Legion::Data::Model::Relationship.first
+    current = loader.update_relationship(relationship_id: row.id, attributes: { options: { tenant_id: 'new-scope' } },
+                                         expected_revision: installed[:revision])
+    expect(current[:success]).to be(true)
+    conflict = loader.update_relationship(relationship_id: row.id, attributes: { options: { tenant_id: 'replacement' } })
+    expect(conflict).to include(success: false, error: :scope_identity_conflict)
+    disabled = loader.update_chain(chain_id: installed[:chain_id], attributes: { active: false })
+    expect(disabled[:success]).to be(true)
+    extra = loader.create_relationship(attributes: row.values.except(:id).merge(name: 'new-edge', active: true))
+    expect(extra[:success]).to be(true)
+    expect(extra[:record][:active]).to be(false)
+    expect(loader.delete_relationship(relationship_id: extra[:record][:id])).to include(success: true, deleted: true)
   end
 end

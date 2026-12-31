@@ -63,9 +63,15 @@ module Legion
         private
 
         def enqueue_registered_task(target:, args:, delay:, **)
+          require 'legion/runner'
+
           extension = target.fetch(:extension).values
           runner = target.fetch(:runner).values
           function = target.fetch(:function).values
+          binding = Legion::Runner.declared_entry_binding(runner_class: runner[:namespace], function: function[:name])
+          if binding.is_a?(Hash) && binding[:required] == true
+            return { error: 'Native managed submission is unavailable', reason: :managed_admission_unavailable }
+          end
           return { error: 'Task target is inactive' } unless extension[:active] && runner[:active] && function[:active]
           return { error: 'Function is local only' } unless function[:remote_invocable]
           return { error: 'Task delay must be finite and nonnegative' } unless delay.finite? && delay >= 0

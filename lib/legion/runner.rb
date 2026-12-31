@@ -26,15 +26,22 @@ module Legion
         rlog.info "[Runner] skipped: #{runner_class}##{function} task_id=#{task_id} status=#{stopped}"
         return { success: false, status: stopped, result: nil, task_id: task_id }
       end
+      return managed_entry_hold(task_id: task_id) if managed_entry?(runner_class: runner_class, function: function, options: opts)
+
       status = 'task.exception'
       result = nil
       unhandled = nil
+      admission_held = false
       task_context = opts.merge(task_id: task_id, parent_id: parent_id, master_id: master_id, function: function, runner_class: runner_class)
       restricted = [opts, args].any? { |input| input.is_a?(Hash) && Legion::TaskOutcomeObserver.private_outcome?(payload: input) }
       begin
         rlog.info "[Runner] start: #{runner_class}##{function} task_id=#{task_id}"
         runner_class = Kernel.const_get(runner_class) if runner_class.is_a? String
         task_context[:runner_class] = runner_class.to_s
+        if managed_entry?(runner_class: runner_class, function: function, options: opts)
+          admission_held = true
+          return managed_entry_hold(task_id: task_id)
+        end
 
         if task_id.nil? && generate_task
           task_id = Legion::Runner::Status.generate_task_id(
@@ -81,21 +88,59 @@ module Legion
           raise
         end
       ensure
-        # Only a subscription knows if it actually published a retry. Leave
-        # its tracked task eligible for the next attempt in that case.
-        begin
-          delivery = block_given? ? yield(error: unhandled, task_id: task_id) : nil
-          unless unhandled && delivery == :retried
-            status, result = finish_task(task_context: task_context, status: status, result: result, restricted: restricted, runner_class: runner_class,
-                                         started_at: started_at, check_subtask: check_subtask, args: args, rlog: rlog)
-          end
-        rescue StandardError => e
-          raise unless unhandled
+        unless admission_held
+          # Only a subscription knows if it actually published a retry. Leave
+          # its tracked task eligible for the next attempt in that case.
+          begin
+            delivery = block_given? ? yield(error: unhandled, task_id: task_id) : nil
+            unless unhandled && delivery == :retried
+              status, result = finish_task(task_context: task_context, status: status, result: result, restricted: restricted, runner_class: runner_class,
+                                           started_at: started_at, check_subtask: check_subtask, args: args, rlog: rlog)
+            end
+          rescue StandardError => e
+            raise unless unhandled
 
-          handle_exception(e, level: :error, operation: :report_task_outcome, task_id: task_id)
+            handle_exception(e, level: :error, operation: :report_task_outcome, task_id: task_id)
+          end
         end
       end
       { success: status == 'task.completed', status: status, result: result, task_id: task_id }
+    end
+
+    def self.managed_entry?(runner_class:, function:, options:)
+      return true if (options[:entry_binding] || options['entry_binding']).is_a?(Hash)
+
+      declared_entry_binding(runner_class: runner_class, function: function)&.[](:required) == true
+    end
+    private_class_method :managed_entry?
+
+    def self.managed_entry_hold(task_id:)
+      { success: false, status: 'task.blocked', task_id: task_id,
+        result: { success: false, reason: :managed_admission_unavailable } }
+    end
+    private_class_method :managed_entry_hold
+
+    def self.declared_entry_binding(runner_class:, function:, **)
+      return unless function.is_a?(String) || function.is_a?(Symbol)
+
+      target = runner_class
+      if runner_class.is_a?(String)
+        return unless runner_class.match?(/\A(?:::)?[A-Z][A-Za-z0-9_]*(?:::[A-Z][A-Za-z0-9_]*)*\z/)
+
+        target = Object
+        runner_class.split('::').reject(&:empty?).each do |part|
+          return nil unless target.is_a?(Module) && target.const_defined?(part, false) && !target.autoload?(part, false)
+
+          target = target.const_get(part, false)
+        end
+      end
+      return unless target.is_a?(Legion::Extensions::Definitions)
+
+      declaration = target.definition_for(function.to_sym)&.[](:entry_binding)
+      return if declaration.nil? || declaration == false
+      raise ArgumentError, 'entry_binding declaration must be a Hash' unless declaration.is_a?(Hash)
+
+      declaration
     end
 
     def self.invoke_function(runner_class:, function:, args:, task_context:, **)

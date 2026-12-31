@@ -49,4 +49,20 @@ RSpec.describe Legion::Extensions::Helpers::Task do
       end
     end
   end
+
+  it 'holds a known declared root before CLI immediate or delayed insertion and publication' do
+    runner = stub_const('CliBoundRootFixture', Module.new do
+      extend Legion::Extensions::Definitions
+
+      definition :start, entry_binding: { required: true, chain_name: 'selected', scope_kind: :application }
+    end)
+    target = { extension: double(values: { active: true }), runner: double(values: { namespace: runner.name, active: true }),
+               function: double(values: { id: 11, name: 'start', active: true, remote_invocable: true }) }
+    expect(task_model).not_to receive(:insert)
+    expect(Legion::Transport::Messages::Dynamic).not_to receive(:new)
+    [0.0, 3.0].each do |delay|
+      expect(helper.send(:enqueue_registered_task, target: target, args: {}, delay: delay))
+        .to include(reason: :managed_admission_unavailable)
+    end
+  end
 end

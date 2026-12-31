@@ -91,6 +91,11 @@ module Legion
           Legion::Rbac.authorize_execution!(principal: principal, runner_class: rc.to_s, function: fn.to_s)
         end
 
+        if (reason = bound_entry_unavailable_reason(runner_class: rc, function: fn, message: message))
+          return { success: false, status: 'task.blocked',
+                   error: { code: reason.to_s, message: 'Native managed submission is unavailable' } }
+        end
+
         Legion::Events.emit('ingress.received', runner_class: rc.to_s, function: fn, source: source)
 
         resolved_rc = begin
@@ -180,6 +185,56 @@ module Legion
       end
 
       private
+
+      def bound_entry_unavailable_reason(runner_class:, function:, message:)
+        declaration = Legion::Runner.declared_entry_binding(runner_class: runner_class, function: function)
+        return unless declaration.is_a?(Hash) && declaration[:required] == true
+        return :binding_declaration_invalid if declaration[:scope_kind].to_s.empty?
+
+        if declaration[:scope_kind].to_s == 'project'
+          metadata = Legion::Context.current_session&.metadata
+          project = metadata[:project] if metadata.is_a?(Hash)
+          return :project_scope_unavailable unless project.is_a?(String) && !project.strip.empty?
+        end
+        return selector_entry_unavailable_reason(declaration: declaration, message: message) if declaration[:selector] || declaration[:chains]
+
+        name = declaration[:chain_name]
+        return :chain_unavailable unless name.is_a?(String) && !name.empty?
+        return :managed_admission_unavailable unless Legion::Settings[:data][:connected] && defined?(Legion::Data::Model::Chain)
+        return :tenant_unavailable if Legion::TenantContext.current.nil?
+
+        return :root_function_unavailable unless registered_bound_function?(runner_class: runner_class, function: function)
+
+        chains = Legion::Data::Model::Chain.where(name: name).all
+        return :chain_unavailable if chains.empty?
+        return :chain_ambiguous unless chains.one?
+        return :chain_inactive unless chains.first[:active] == true
+        return :chain_override if message[:chain_id] && message[:chain_id] != chains.first[:id]
+        return :chain_override if message[:chain_name] && message[:chain_name] != name
+
+        :managed_admission_unavailable
+      end
+
+      def registered_bound_function?(runner_class:, function:)
+        runners = Legion::Data::Model::Runner.where(namespace: runner_class.to_s).all
+        return false unless runners.one? && runners.first[:active] == true
+
+        functions = Legion::Data::Model::Function.where(runner_id: runners.first[:id], name: function.to_s).all
+        extensions = Legion::Data::Model::Extension.where(id: runners.first[:extension_id]).all
+        functions.one? && functions.first[:active] == true && extensions.one? && extensions.first[:active] == true
+      end
+
+      def selector_entry_unavailable_reason(declaration:, message:)
+        selector = declaration[:selector]
+        chains = declaration[:chains]
+        return :binding_declaration_invalid unless (selector.is_a?(Symbol) || selector.is_a?(String)) &&
+                                                   !selector.to_s.empty? && chains.is_a?(Hash) && !chains.empty?
+
+        key = selector.to_sym
+        return :selector_override if message.key?(key) || (message[:args].is_a?(Hash) && message[:args].key?(key))
+
+        :managed_admission_unavailable
+      end
 
       # Generic task endpoints do not pass through the typed route registry.
       # Respect native module and function opt-outs before any task or span

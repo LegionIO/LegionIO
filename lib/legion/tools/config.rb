@@ -13,6 +13,7 @@ module Legion
       )
 
       SENSITIVE_KEYS = %i[password secret token key cert private_key api_key].freeze
+      SENSITIVE_CONTAINERS = %w[approved_sources project_bindings].freeze
 
       class << self
         include Legion::Logging::Helper
@@ -25,7 +26,7 @@ module Legion
             return error_response("Setting '#{section}' not found") unless settings.key?(key)
 
             value = settings[key]
-            value = redact_hash(value) if value.is_a?(Hash)
+            value = redact_value(key, value)
             text_response({ key: key, value: value })
           else
             text_response(redact_hash(settings))
@@ -39,6 +40,8 @@ module Legion
 
         def redact_value(key, value)
           normalized_key = key.to_s.downcase
+          return '[REDACTED]' if SENSITIVE_CONTAINERS.include?(normalized_key)
+
           if value.is_a?(Hash)
             redact_hash(value)
           elsif value.is_a?(Array)

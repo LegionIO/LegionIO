@@ -112,6 +112,26 @@ RSpec.describe Legion::TaskOutcomeObserver do
       expect(state.processed_outcomes.values.first).to include(outcome: false, evidence: :technical_execution)
     end
 
+    it 'copies the supplied producer identity and refuses conflicting aliases without replacing it' do
+      listener = learning::OutcomeListener::Runners::OutcomeListener
+      received = []
+      allow(listener).to receive(:process_outcome) { |**fields|
+        received << fields
+        { success: true }
+      }
+      event = { task_id: 812, runner_class: job.name, function: 'water', status: 'task.failed', attempt_id: 'owner-attempt',
+                event_id: 'c' * 64, task_reference: { task_id: 812, attempt_id: 'owner-attempt', scope_sha256: 'd' * 64 } }
+      described_class.send(:handle_outcome, event.merge('event_id' => event[:event_id], message_id: event[:event_id]), success: false)
+      expect(received.size).to eq(1)
+      expect(received.first).to include(message_id: event[:event_id], task_reference: event[:task_reference])
+      expect(received.first).not_to have_key(:event_id)
+      rejected = described_class.send(:handle_outcome, event.merge('message_id' => 'f' * 64), success: false)
+      expect(rejected).to include(observed: false, reason: :identity_conflict)
+      expect(received.size).to eq(1)
+      empty = event.merge(task_reference: event[:task_reference].merge(attempt_id: ''), attempt_id: '')
+      expect(described_class.send(:handle_outcome, empty, success: false)).to include(observed: false, reason: :invalid_task_reference)
+    end
+
     it 'recognizes a replay after the daemon ID changes without discarding a genuine retry or recovery' do
       kwargs = { runner_class: job, function: :water, task_id: 291, tenant_id: 'orchard', attempt_id: 1,
                  generate_task: false, check_subtask: false }
@@ -129,7 +149,7 @@ RSpec.describe Legion::TaskOutcomeObserver do
       expect(state.processed_outcomes.size).to eq(4)
     end
 
-    it 'delivers the real Factory failure code and opaque task scope through learning' do
+    it 'conditionally projects a committed-owner Factory failure receipt without claiming a current attempt issuer' do
       require 'tmpdir'
       require 'legion/extensions/factory'
 
@@ -139,6 +159,14 @@ RSpec.describe Legion::TaskOutcomeObserver do
       stub_const('Legion::Extensions::Codegen::Runners::FromGap', generator)
       expect(generator).to receive(:generate).once.and_call_original
       config[:write_to_apollo] = true
+      ordinary_event = nil
+      allow(Legion::Events).to receive(:emit).and_wrap_original do |original, name, **event|
+        if name == 'task.failed' && event[:runner_class] == Legion::Extensions::Factory::Runners::Factory.name && !event[:event_id]
+          ordinary_event = event
+        else
+          original.call(name, **event)
+        end
+      end
       stored = []
       stub_const('Legion::Apollo::Local', Module.new)
       allow(Legion::Apollo::Local).to receive_messages(
@@ -165,6 +193,13 @@ RSpec.describe Legion::TaskOutcomeObserver do
           )
           expect(result).to include(success: false, status: 'task.failed')
           expect(result.dig(:result, :gate_result, :reason)).to eq(:generation_failed)
+          expect(ordinary_event).not_to have_key(:event_id)
+          expect(ordinary_event).not_to have_key(:task_reference)
+          # Conditional consumer fixture at the real post-commit event seam.
+          # Current released Task/Tasker does not create this native claim.
+          scope = Digest::SHA256.hexdigest(Legion::JSON.dump(%w[sqlite private-database private-tenant]))
+          reference = { task_id: 301, attempt_id: 'attempt-1', scope_sha256: scope }
+          Legion::Events.emit('task.failed', **ordinary_event, event_id: 'e' * 64, task_reference: reference)
         end
         expect(stored.size).to eq(1)
         lesson = Legion::JSON.load(stored.first.fetch(:content))
@@ -175,6 +210,37 @@ RSpec.describe Legion::TaskOutcomeObserver do
         expect(lesson[:event_id]).to match(/\A[0-9a-f]{64}\z/)
         expect(stored.first[:content]).not_to include(directory, 'private-database', 'private-tenant')
       end
+    end
+
+    it 'keeps current ordinary model learning without upgrading caller attempt fields to durable proof' do
+      config[:write_to_apollo] = true
+      stub_const('Legion::Apollo::Local', Module.new)
+      allow(Legion::Apollo::Local).to receive(:ingest)
+      listener = learning::OutcomeListener::Runners::OutcomeListener
+      responses = []
+      observed = []
+      allow(listener).to receive(:process_outcome).and_wrap_original do |original, **fields|
+        observed << fields
+        responses << original.call(**fields)
+        responses.last
+      end
+      events = []
+      Legion::Events.on('task.failed') { |event| events << event }
+      result = Legion::Settings.with_overlay(data: { connected: false }) do
+        Legion::Runner.run(runner_class: job, function: :water, task_id: 911, args: {}, attempt_id: 'parent-attempt',
+                           execution_token: 'publish-token', event_id: 'b' * 64,
+                           task_reference: { task_id: 911, attempt_id: 'parent-attempt', scope_sha256: 'a' * 64 },
+                           generate_task: false, check_subtask: false)
+      end
+
+      expect(result).to include(success: false, status: 'task.failed', task_id: 911)
+      expect(events.last).not_to have_key(:event_id)
+      expect(events.last).not_to have_key(:task_reference)
+      expect(observed.last).not_to have_key(:task_reference)
+      expect(observed.last).not_to have_key(:outcome_code)
+      expect(responses.last).to include(success: true, lesson_status: :unavailable)
+      expect(state.processed_outcomes.values.first).to include(outcome: false, evidence: :technical_execution)
+      expect(Legion::Apollo::Local).not_to have_received(:ingest)
     end
 
     it 'does not dispatch private, unlinked, recursive, or disabled outcomes' do
