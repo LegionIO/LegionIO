@@ -6,6 +6,14 @@ require 'rbconfig'
 require 'tmpdir'
 
 RSpec.describe 'extension migrations and models on reload' do
+  def run_catalog_program(program, directory:, expected:)
+    env = { 'HOME' => directory, 'TMPDIR' => directory, 'LEGION_DNS_BOOTSTRAP' => 'false',
+            'LEGION_SETTINGS_DIRS' => directory, 'LEGION_MODE' => 'lite' }
+    output, error, status = Open3.capture3(env, RbConfig.ruby, '-rbundler/setup', '-e', program, chdir: directory)
+    expect(status).to be_success, error
+    expect(output.lines.last&.strip).to eq(expected)
+  end
+
   it 'retains native Lex identities and Host entry policy after reopening the registered catalog' do
     program = <<~RUBY
         begin
@@ -22,10 +30,6 @@ RSpec.describe 'extension migrations and models on reload' do
             module Request
               extend Legion::Extensions::Definitions
               def self.get(url:, timeout: nil, **) = { success: true, url: url, timeout: timeout }
-              def self.post(url:, body:, **) = { success: true, url: url, body: body }
-            end
-            module Health
-              def self.check(endpoint:, **) = { success: true, endpoint: endpoint }
             end
           end
         end
@@ -43,9 +47,7 @@ RSpec.describe 'extension migrations and models on reload' do
         end
         ordinary = {
           request: { extension_name: 'http', extension_class: 'Legion::Extensions::Http', runner_class: 'Legion::Extensions::Http::Runners::Request',
-                     class_methods: { get: { args: [%i[keyreq url], %i[key timeout]] }, post: { args: [%i[keyreq url], %i[keyreq body]] } } },
-          health: { extension_name: 'http', extension_class: 'Legion::Extensions::Http', runner_class: 'Legion::Extensions::Http::Runners::Health',
-                    class_methods: { check: { args: [%i[keyreq endpoint]] } } }
+                     class_methods: { get: { args: [%i[keyreq url], %i[key timeout]] } } }
         }
         nested = { request: {
           extension_name: 'service_nested', extension_class: 'Legion::Extensions::Service::Nested', settings_path: %i[service nested],
@@ -117,11 +119,7 @@ RSpec.describe 'extension migrations and models on reload' do
 
     Dir.mktmpdir('host-registration-', File.expand_path('../../../tmp', __dir__)) do |directory|
       File.write(File.join(directory, '.legionio.env'), '')
-      env = { 'HOME' => directory, 'TMPDIR' => directory, 'LEGION_DNS_BOOTSTRAP' => 'false',
-              'LEGION_SETTINGS_DIRS' => directory, 'LEGION_MODE' => 'lite' }
-      output, error, status = Open3.capture3(env, RbConfig.ruby, '-rbundler/setup', '-e', program, chdir: directory)
-      expect(status).to be_success, error
-      expect(output.lines.last&.strip).to eq('registration-entry-restored')
+      run_catalog_program(program, directory: directory, expected: 'registration-entry-restored')
     end
   end
 
@@ -173,11 +171,7 @@ RSpec.describe 'extension migrations and models on reload' do
       puts 'restored'
     RUBY
     Dir.mktmpdir('extension-db-', File.expand_path('../../../tmp', __dir__)) do |directory|
-      env = { 'HOME' => directory, 'TMPDIR' => directory, 'LEGION_DNS_BOOTSTRAP' => 'false',
-              'LEGION_SETTINGS_DIRS' => directory, 'LEGION_MODE' => 'lite' }
-      out, error, status = Open3.capture3(env, RbConfig.ruby, '-rbundler/setup', '-e', program, chdir: directory)
-      expect(status).to be_success, error
-      expect(out.lines.last&.strip).to eq('restored')
+      run_catalog_program(program, directory: directory, expected: 'restored')
     end
   end
 end

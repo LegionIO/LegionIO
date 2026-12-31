@@ -6,6 +6,13 @@ require 'rbconfig'
 require 'tmpdir'
 
 RSpec.describe 'Legion service loading' do
+  def run_service_program(source, *, home:)
+    env = { 'HOME' => home, 'TMPDIR' => home, 'LEGION_SETTINGS_DIRS' => home, 'LEGION_DNS_BOOTSTRAP' => 'false', 'LEGION_MODE' => 'lite' }
+    output, error, status = Open3.capture3(env, RbConfig.ruby, '-rbundler/setup', '-e', source, *, chdir: home)
+    expect(status).to be_success, error
+    output
+  end
+
   it 'initializes Host defaults without parsing project configuration until the native settings stage' do
     source = <<~RUBY
       baseline = ARGV.fetch(0) == 'selected-baseline'
@@ -46,10 +53,8 @@ RSpec.describe 'Legion service loading' do
         transport: { subscription_pool_size: 3 }, fleet: { transport: { retry_base_delay_seconds: 2 } }
       }
       File.write(File.join(home, 'operator.json'), Legion::JSON.dump(operator))
-      env = { 'HOME' => home, 'TMPDIR' => home, 'LEGION_SETTINGS_DIRS' => home, 'LEGION_DNS_BOOTSTRAP' => 'false', 'LEGION_MODE' => 'lite' }
       reports = %w[selected-baseline unselected-candidate].map do |mode|
-        output, error, status = Open3.capture3(env, RbConfig.ruby, '-rbundler/setup', '-e', source, mode, chdir: home)
-        expect(status).to be_success, error
+        output = run_service_program(source, mode, home: home)
         Legion::JSON.load(output.lines.last)
       end
       expect(reports.last).to eq(reports.first)
@@ -86,9 +91,7 @@ RSpec.describe 'Legion service loading' do
 
     Dir.mktmpdir('legion-unselected-') do |home|
       File.write(File.join(home, '.legionio.env'), '')
-      env = { 'HOME' => home, 'TMPDIR' => home, 'LEGION_SETTINGS_DIRS' => home, 'LEGION_DNS_BOOTSTRAP' => 'false', 'LEGION_MODE' => 'lite' }
-      output, error, status = Open3.capture3(env, RbConfig.ruby, '-rbundler/setup', '-e', source, chdir: home)
-      expect(status).to be_success, error
+      output = run_service_program(source, home: home)
       expect(output.lines.last&.strip).to eq('disabled-owner-isolated')
     end
   end
@@ -126,9 +129,7 @@ RSpec.describe 'Legion service loading' do
 
     Dir.mktmpdir('legion-selected-') do |home|
       File.write(File.join(home, '.legionio.env'), '')
-      env = { 'HOME' => home, 'TMPDIR' => home, 'LEGION_SETTINGS_DIRS' => home, 'LEGION_DNS_BOOTSTRAP' => 'false', 'LEGION_MODE' => 'lite' }
-      output, error, status = Open3.capture3(env, RbConfig.ruby, '-rbundler/setup', '-e', source, chdir: home)
-      expect(status).to be_success, error
+      output = run_service_program(source, home: home)
       expect(output.lines.last&.strip).to eq('selected-owner-preserved')
     end
   end
@@ -145,9 +146,7 @@ RSpec.describe 'Legion service loading' do
     RUBY
 
     Dir.mktmpdir('legion-service') do |home|
-      env = { 'HOME' => home, 'TMPDIR' => home, 'LEGION_SETTINGS_DIRS' => home, 'LEGION_DNS_BOOTSTRAP' => 'false', 'LEGION_MODE' => 'lite' }
-      _out, err, status = Open3.capture3(env, RbConfig.ruby, '-rbundler/setup', '-e', source, chdir: home)
-      expect(status).to be_success, err
+      run_service_program(source, home: home)
     end
   end
 
