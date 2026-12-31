@@ -290,8 +290,8 @@ module Legion
 
         definition = portable_value(value: manifest.definition)
         manifest.relationships.each do |relationship|
-          engine = relationship[:engine] || definition[:engine]
-          validate_engine!(engine: engine) if engine
+          engine = relationship.key?(:engine) ? relationship[:engine] : definition[:engine]
+          validate_engine!(engine: engine) unless engine.nil?
         end
         { definition: definition }
       end
@@ -372,7 +372,7 @@ module Legion
         scope = prepared[:definition].slice(*SCOPE_FIELDS).compact
         seen = []
         planned = manifest.relationships.each_with_index.map do |relationship, index|
-          relationship = relationship.merge(engine: prepared[:definition][:engine]) unless relationship.key?(:engine)
+          relationship = relationship.merge(engine: prepared[:definition][:engine]) if !relationship.key?(:engine) && prepared[:definition].key?(:engine)
           defaults = prepared[:definition][:options] || {}
           relationship = relationship.merge(options: deep_merge_options(previous: defaults, changes: relationship[:options] || {}))
           trigger = resolve_endpoint!(reference: relationship[:trigger], kind: :trigger, index: index)
@@ -443,7 +443,7 @@ module Legion
                    status: relationship.fetch(:status, row ? row[:status] : 'active'),
                    relationship_type: relationship.fetch(:relationship_type, row ? row[:relationship_type] : 'chain') }
         engine = relationship[:engine]
-        values[:engine] = engine.to_s if engine
+        values[:engine] = engine&.to_s if relationship.key?(:engine)
         values[:options] = merged_relationship_options(row: row, supplied: relationship[:options], scope: scope)
         values
       end
@@ -503,6 +503,13 @@ module Legion
       end
 
       def validate_engine!(engine:)
+        if Gem.loaded_specs.key?('lex-transformer')
+          begin
+            require 'legion/extensions/transformer'
+          rescue LoadError
+            raise InvalidGraph, :unsupported_engine
+          end
+        end
         unless Legion::Data::Model::Relationship.columns.include?(:engine) && defined?(Legion::Extensions::Transformer::Engines::Registry)
           raise InvalidGraph, :unsupported_engine
         end

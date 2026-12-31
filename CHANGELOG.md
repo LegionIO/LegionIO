@@ -1,5 +1,12 @@
 # Legion Changelog
 
+## [1.9.87] - 2026-12-31
+
+### Fixed
+- Keep CLI workflow preview on the existing read-only catalog connection without running global or local migrations.
+- Preserve omitted mapping engines while applying explicit engine clearing, and load the selected optional engine owner before validation.
+- Qualify released Tick with the compatible GAIA consumer instead of the retired callback setter.
+
 ## [1.9.86] - 2026-12-31
 
 ### Added

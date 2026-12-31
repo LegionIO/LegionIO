@@ -2,6 +2,8 @@
 
 require 'spec_helper'
 require 'legion/cli/workflow_command'
+require 'legion/workflow/manifest'
+require 'legion/workflow/loader'
 
 RSpec.describe Legion::CLI::Workflow do
   it 'is a Thor subcommand' do
@@ -30,6 +32,24 @@ RSpec.describe Legion::CLI::Workflow do
     revision = described_class.all_commands['withdraw'].options.values.find { |option| option.name.to_s.tr('-', '_') == 'expected_revision' }
     expect(revision).not_to be_nil
     expect(revision.required?).to be(true)
+  end
+
+  it 'routes preview through the existing read-only catalog connection without data setup' do
+    require 'tempfile'
+    cli = described_class.new([], { json: true })
+    output = double('formatter', json: nil)
+    loader = instance_double(Legion::Workflow::Loader, preview: { success: true, relationships: [] })
+    allow(cli).to receive(:formatter).and_return(output)
+    expect(cli).not_to receive(:with_data)
+    expect(cli).to receive(:with_review_data).with(read_only: true, include_chain: true).and_yield
+    expect(Legion::Data).not_to receive(:setup)
+    allow(Legion::Workflow::Loader).to receive(:new).and_return(loader)
+    Tempfile.create(['preview', '.yml']) do |file|
+      file.write("name: readonly\nrelationships: []\n")
+      file.flush
+      cli.preview(file.path)
+    end
+    expect(loader).to have_received(:preview).with(manifest: a_kind_of(Legion::Workflow::Manifest), expected_revision: nil, activate: nil)
   end
 
   it 'defaults to list' do

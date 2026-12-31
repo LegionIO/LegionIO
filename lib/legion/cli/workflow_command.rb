@@ -101,7 +101,7 @@ module Legion
       option :activate, type: :boolean, desc: 'Preview explicit graph activation or deactivation'
       def preview(file, **)
         out = formatter
-        with_data do
+        with_review_data(read_only: true, include_chain: true) do
           require 'legion/workflow/manifest'
           require 'legion/workflow/loader'
 
@@ -224,7 +224,7 @@ module Legion
 
         # Enrollment operates on an existing shared catalog. The broader
         # ensure_data path also migrates and opens the private local store.
-        def with_review_data(read_only:)
+        def with_review_data(read_only:, include_chain: false)
           directory = options[:config_dir] || parent_options&.[](:config_dir)
           if directory && (directory.strip.empty? || !Dir.exist?(File.expand_path(directory)))
             raise Legion::CLI::Error, 'The selected config directory does not exist'
@@ -244,6 +244,7 @@ module Legion
             require 'legion/data/models/runner'
             require 'legion/data/models/relationship'
             require 'legion/data/models/task'
+            require 'legion/data/models/chain' if include_chain
             yield
           ensure
             Legion::Data::Connection.shutdown if opened

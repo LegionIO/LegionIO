@@ -50,6 +50,28 @@ RSpec.describe Legion::Workflow::Loader do
     expect(Legion::JSON.load(row[:options])).to eq(units: 'bytes')
   end
 
+  it 'preserves an omitted engine and applies explicit nil instead of retaining an old policy' do
+    original = loader.install(manifest)
+    id = original[:relationship_ids].first
+    Legion::Data::Model::Relationship.where(id: id).update(engine: 'jsonpath')
+    previous = loader.status('native-workflow')[:revision]
+    unchanged = loader.install(manifest, expected_revision: previous)
+    expect(unchanged[:success]).to be(true)
+    expect(Legion::Data::Model::Relationship.where(id: id).first[:engine]).to eq('jsonpath')
+
+    definition = native_workflow_definition
+    definition[:relationships].first.merge!(engine: nil, transformation: { answer: 'static-value' })
+    replacement = Legion::Workflow::Manifest.new(definition: definition)
+    preview = loader.preview(manifest: replacement, expected_revision: unchanged[:revision])
+    expect(preview[:success]).to be(true)
+    expect(preview[:relationships].first).to include(engine: nil)
+    installed = loader.install(replacement, expected_revision: unchanged[:revision])
+    expect(installed).to include(success: true, relationship_ids: [id])
+    stored = Legion::Data::Model::Relationship.where(id: id).first
+    expect(stored[:engine]).to be_nil
+    expect(Legion::JSON.load(stored[:transformation])).to eq(answer: 'static-value')
+  end
+
   it 'does not mutate an existing graph when its final endpoint is unresolved' do
     original = loader.install(manifest)
     before = Legion::Data::Model::Relationship.all.map(&:values)
