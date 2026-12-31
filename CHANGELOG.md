@@ -1,5 +1,11 @@
 # Legion Changelog
 
+## [1.9.88] - 2026-12-31
+
+### Fixed
+- Restore explicit local Coldstart ingestion through its instance API while keeping previews, dry runs and source approvals separate from memory writes.
+- Preserve the local-only storage boundary without daemon fallback, shared storage or host-owned identity and database initialization.
+
 ## [1.9.87] - 2026-12-31
 
 ### Fixed

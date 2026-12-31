@@ -255,8 +255,12 @@ an identifier. It omits client and query details on those routes.
 Run the local service and the CLI as the same operating-system user with
 the same settings directory. Start with a document you selected. Previewing
 an explicit Markdown file or directory stays in the CLI and stores nothing.
-Both `legionio coldstart ingest PATH` and `legionio coldstart ingest PATH --dry-run`
-now preview locally. Omitting the path never searches the current directory.
+`legionio coldstart ingest PATH` seeds the configured local agent's memory through
+Coldstart's local instance API. It requires a valid nondefault Memory agent ID
+in the existing extension settings and never falls back to shared storage or
+a daemon request. `preview PATH` and `ingest PATH --dry-run` store nothing.
+Omitting the path never searches the current directory. Approval and revocation
+manage source permissions separately and never seed memory.
 
 ```shell
 legionio coldstart preview ./guide.md

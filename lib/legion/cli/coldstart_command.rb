@@ -18,9 +18,11 @@ module Legion
       class_option :no_color, type: :boolean, default: false, desc: 'Disable color output'
       class_option :verbose,  type: :boolean, default: false, aliases: ['-V'], desc: 'Verbose logging'
 
-      desc 'ingest PATH...', 'Preview documents locally or approve or revoke one file for the current person'
+      desc 'ingest PATH...', 'Seed local agent memory or approve or revoke one file for the current person'
       long_desc <<~DESC
-        Preview an explicit Markdown file or directory locally. Nothing is saved by default.
+        Seed local agent memory from explicit Markdown files or directories.
+        Storage requires an existing configured, nondefault local agent identity.
+        Use --dry-run to preview without opening local storage.
         Use --approve with one Markdown or text file to authorize its current revision.
         Use --purpose release_check with a JSON file to authorize only a release check.
         Use --revoke with the same path and purpose to remove the approval.
@@ -41,7 +43,7 @@ module Legion
       option :project, type: :string, desc: 'Project name assigned by the daemon to this owner'
       def ingest(*paths)
         prepare_output
-        raise Legion::CLI::Error, 'Specify a file or directory to preview' if paths.empty? || paths.any? { |path| path.strip.empty? }
+        require_paths!(paths)
 
         if options[:approve] || options[:revoke]
           raise Legion::CLI::Error, 'Choose exactly one file and one action' unless paths.one? && options[:approve] != options[:revoke]
@@ -50,8 +52,9 @@ module Legion
 
           change_approval!(path: File.expand_path(paths.first))
         else
+          Legion::CLI::Connection.ensure_settings(resolve_secrets: false) unless options[:dry_run]
           require_coldstart!
-          paths.each { |path| preview_document(path: File.expand_path(path)) }
+          paths.each { |path| ingest_document(path: File.expand_path(path), store_traces: !options[:dry_run]) }
         end
       rescue Legion::CLI::Error => e
         handle_exception(e, level: :warn, operation: :coldstart)
@@ -62,7 +65,14 @@ module Legion
 
       desc 'preview PATH...', 'Preview explicit Markdown files or directories locally'
       def preview(*paths)
-        ingest(*paths)
+        prepare_output
+        require_paths!(paths)
+        require_coldstart!
+        paths.each { |path| ingest_document(path: File.expand_path(path), store_traces: false) }
+      rescue Legion::CLI::Error => e
+        handle_exception(e, level: :warn, operation: :coldstart)
+        formatter.error(e.message)
+        raise SystemExit, 1, cause: nil
       end
 
       desc 'status', 'Show this standalone process. Use legionio ai gaia status --json for the active service.'
@@ -101,15 +111,20 @@ module Legion
           options[:json] || parent_options&.[](:json)
         end
 
-        def preview_document(path:, **)
+        def require_paths!(paths)
+          raise Legion::CLI::Error, 'Specify a file or directory' if paths.empty? || paths.any? { |path| path.strip.empty? }
+        end
+
+        def ingest_document(path:, store_traces:, **)
           reader = Legion::Extensions::Coldstart::Ingest.new
           if File.file?(path)
-            render_file_result(formatter, reader.preview_ingest(file_path: path))
+            result = store_traces ? reader.ingest_file(file_path: path, store_traces: true) : reader.preview_ingest(file_path: path)
+            render_file_result(formatter, result, store_traces: store_traces)
           elsif File.directory?(path)
-            selection = { dir_path: path, store_traces: false }
+            selection = { dir_path: path, store_traces: store_traces }
             selection[:pattern] = options[:pattern] if options[:pattern]
             result = reader.ingest_directory(**selection)
-            render_directory_result(formatter, result)
+            render_directory_result(formatter, result, store_traces: store_traces)
           else
             raise Legion::CLI::Error, 'Path not found'
           end
@@ -164,7 +179,7 @@ module Legion
           require 'legion/extensions/coldstart'
         end
 
-        def render_file_result(out, result)
+        def render_file_result(out, result, store_traces: false)
           if result[:error]
             out.error(result[:error])
             raise SystemExit, 1
@@ -175,7 +190,8 @@ module Legion
             return
           end
 
-          out.header("Local preview of #{File.basename(result[:file] || result[:file_path] || 'unknown')}")
+          label = store_traces ? 'Local ingestion of' : 'Local preview of'
+          out.header("#{label} #{File.basename(result[:file] || result[:file_path] || 'unknown')}")
           out.spacer
           out.detail({
                        'File'          => result[:file],
@@ -195,7 +211,7 @@ module Legion
           end
         end
 
-        def render_directory_result(out, result)
+        def render_directory_result(out, result, store_traces: false)
           if result[:error]
             out.error(result[:error])
             raise SystemExit, 1
@@ -206,7 +222,8 @@ module Legion
             return
           end
 
-          out.header("Directory preview of #{result[:directory]}")
+          label = store_traces ? 'Local directory ingestion of' : 'Directory preview of'
+          out.header("#{label} #{result[:directory]}")
           out.spacer
           out.detail({
                        'Directory'    => result[:directory],

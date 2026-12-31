@@ -1,8 +1,10 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'fileutils'
 require 'open3'
 require 'rbconfig'
+require 'sequel'
 require 'tmpdir'
 require 'legion/cli/coldstart_command'
 require 'legion/extensions/coldstart'
@@ -21,6 +23,7 @@ RSpec.describe Legion::CLI::Coldstart do
   around do |example|
     Dir.mktmpdir('cli-approval-', File.expand_path('../../../tmp', __dir__)) do |dir|
       @directory = dir
+      File.write(File.join(dir, '.legionio.env'), '')
       example.run
     end
   end
@@ -50,6 +53,7 @@ RSpec.describe Legion::CLI::Coldstart do
   describe 'local previews' do
     after do
       expect(Net::HTTP).not_to have_received(:new)
+      expect(Legion::CLI::Connection).not_to have_received(:ensure_settings)
       expect(File).not_to exist(settings)
     end
 
@@ -57,7 +61,7 @@ RSpec.describe Legion::CLI::Coldstart do
       env = { 'HOME' => @directory, 'TMPDIR' => @directory, 'LEGION_SETTINGS_DIRS' => settings, 'LEGION_DNS_BOOTSTRAP' => 'false' }
       executable = File.expand_path('../../../exe/legionio', __dir__)
       [['preview', file], ['ingest']].each do |args|
-        out, err, status = Open3.capture3(env, RbConfig.ruby, executable, 'coldstart', *args, '--json')
+        out, err, status = Open3.capture3(env, RbConfig.ruby, executable, 'coldstart', *args, '--json', chdir: @directory)
         expect(out.lines.size).to eq(1)
         expect(err).not_to include(content, file)
         body = Legion::JSON.load(out)
@@ -77,8 +81,8 @@ RSpec.describe Legion::CLI::Coldstart do
       expect { invoke('preview') }.to raise_error(SystemExit)
     end
 
-    it 'reports the local file, parsed count, type and zero stored traces by default' do
-      output = invoke('ingest', file)
+    it 'reports the local file, parsed count, type and zero stored traces for a preview' do
+      output = invoke('preview', file)
       expect(output).to include('Local preview of CLAUDE.md', 'Trace Types', 'semantic')
       expect(output).to match(/Traces Parsed\s*: 1/)
       expect(output).to match(/Traces Stored\s*: 0/)
@@ -95,17 +99,17 @@ RSpec.describe Legion::CLI::Coldstart do
 
     it 'previews only matching files inside an explicitly selected directory' do
       File.write(File.join(@directory, 'ignored.md'), content)
-      output = invoke('ingest', @directory)
+      output = invoke('ingest', @directory, '--dry-run')
       expect(output).to include('Directory preview', 'CLAUDE.md')
       expect(output).to match(/Files Found\s+: 1/)
       expect(output).not_to include('ignored.md')
-      custom = invoke('ingest', @directory, '--pattern', 'ignored.md')
+      custom = invoke('ingest', @directory, '--dry-run', '--pattern', 'ignored.md')
       expect(custom).to include('ignored.md')
       expect(custom).not_to include('CLAUDE.md')
     end
 
     it 'fails on absent files and unusable input' do
-      expect { invoke('ingest', File.join(@directory, 'absent.md')) }.to raise_error(SystemExit)
+      expect { invoke('ingest', File.join(@directory, 'absent.md'), '--dry-run') }.to raise_error(SystemExit)
       File.write(file, "\x00")
       expect { invoke('preview', file) }.to raise_error(SystemExit)
     end
@@ -115,12 +119,115 @@ RSpec.describe Legion::CLI::Coldstart do
         expect { invoke('ingest', file, *args) }.to raise_error(SystemExit)
       end
     end
+
+    it 'never selects storage for either explicit preview command' do
+      reader = Legion::Extensions::Coldstart::Ingest.new
+      allow(Legion::Extensions::Coldstart::Ingest).to receive(:new).and_return(reader)
+      expect(reader).not_to receive(:ingest_file)
+      expect(reader).to receive(:ingest_directory).with(dir_path: @directory, store_traces: false).twice.and_call_original
+
+      invoke('preview', file)
+      invoke('ingest', file, '--dry-run')
+      invoke('preview', @directory)
+      invoke('ingest', @directory, '--dry-run')
+    end
+  end
+
+  describe 'explicit local ingestion' do
+    let(:reader) { instance_double(Legion::Extensions::Coldstart::Ingest) }
+
+    before do
+      allow(Legion::Extensions::Coldstart::Ingest).to receive(:new).and_return(reader)
+    end
+
+    after do
+      expect(Net::HTTP).not_to have_received(:new)
+      expect(Legion::CLI::Connection).to have_received(:ensure_settings).with(resolve_secrets: false).once
+      expect(File).not_to exist(settings)
+    end
+
+    it 'delegates an explicit file to the instance writer and reports its actual counts' do
+      expect(reader).to receive(:ingest_file).with(file_path: file, store_traces: true).and_return(
+        success: true, file: file, file_type: :claude, traces_parsed: 3, traces_stored: 3, traces: []
+      )
+      output = invoke('ingest', file)
+      expect(output).to include('Local ingestion of CLAUDE.md')
+      expect(output).to match(/Traces Parsed\s*: 3/)
+      expect(output).to match(/Traces Stored\s*: 3/)
+    end
+
+    it 'preserves explicit directory patterns and the owner result without a daemon request' do
+      expect(reader).to receive(:ingest_directory).with(dir_path: @directory, pattern: 'selected.md', store_traces: true).and_return(
+        success: true, directory: @directory, files_found: 2, total_parsed: 4, total_stored: 4, files: []
+      )
+      data = Legion::JSON.load(invoke('ingest', @directory, '--pattern', 'selected.md', '--json'))
+      expect(data).to include(success: true, files_found: 2, total_parsed: 4, total_stored: 4)
+    end
+
+    it 'reports a refused local seed without falling back to preview or shared storage' do
+      expect(reader).to receive(:ingest_file).with(file_path: file, store_traces: true).and_return(
+        success: false, error: :invalid_scope, traces_parsed: 0, traces_stored: 0, traces: []
+      )
+      expect(reader).not_to receive(:preview_ingest)
+      expect { invoke('ingest', file, '--json') }.to raise_error(SystemExit)
+    end
+
+    it 'rejects a missing explicit path without invoking the local writer' do
+      expect(reader).not_to receive(:ingest_file)
+      expect(reader).not_to receive(:ingest_directory)
+      expect { invoke('ingest', File.join(@directory, 'absent.md')) }.to raise_error(SystemExit)
+    end
+  end
+
+  describe 'native local storage' do
+    it 'refuses an unconfigured agent without opening a default database' do
+      database = File.join(@directory, 'unconfigured.db')
+      FileUtils.mkdir_p(settings)
+      File.write(File.join(settings, 'local.json'), Legion::JSON.dump({
+                                                                        extensions: { agentic: { memory: { agent_id: 'default', trace_store: 'local' } } },
+                                                                        data:       { local: { database: database, query_log: false } }
+                                                                      }))
+      env = { 'HOME' => @directory, 'TMPDIR' => @directory, 'LEGION_SETTINGS_DIRS' => settings, 'LEGION_DNS_BOOTSTRAP' => 'false' }
+      executable = File.expand_path('../../../exe/legionio', __dir__)
+
+      output, errors, status = Open3.capture3(env, RbConfig.ruby, executable, 'coldstart', 'ingest', file, '--json', chdir: @directory)
+      expect(status.exitstatus).to eq(1)
+      expect(Legion::JSON.load(output)).to include(error: true)
+      expect(errors).not_to include(content, file)
+      expect(File).not_to exist(database)
+    end
+
+    it 'keeps preview storage-free and persists explicit ingestion in the configured local partition' do
+      database = File.join(@directory, 'memory.db')
+      FileUtils.mkdir_p(settings)
+      File.write(File.join(settings, 'local.json'), Legion::JSON.dump({
+                                                                        extensions: { agentic: { memory: { agent_id: 'orchard', trace_store: 'local' } } },
+                                                                        data:       { local: { database: database, query_log: false } }
+                                                                      }))
+      env = { 'HOME' => @directory, 'TMPDIR' => @directory, 'LEGION_SETTINGS_DIRS' => settings, 'LEGION_DNS_BOOTSTRAP' => 'false' }
+      executable = File.expand_path('../../../exe/legionio', __dir__)
+
+      preview, = Open3.capture3(env, RbConfig.ruby, executable, 'coldstart', 'preview', file, '--json', chdir: @directory)
+      expect(Legion::JSON.load(preview)).to include(success: true, traces_parsed: 1, traces_stored: 0)
+      expect(File).not_to exist(database)
+
+      output, errors, status = Open3.capture3(env, RbConfig.ruby, executable, 'coldstart', 'ingest', file, '--json', chdir: @directory)
+      expect(status).to be_success
+      expect(errors).not_to include(content, file)
+      expect(Legion::JSON.load(output)).to include(success: true, traces_parsed: 1, traces_stored: 1)
+      db = Sequel.connect(adapter: :sqlite, database: database, readonly: true)
+      expect(db[:memory_traces].all).to contain_exactly(include(partition_id: 'orchard', origin: 'imprint'))
+      expect(db.table_exists?(:tasks)).to be(false)
+    ensure
+      db&.disconnect
+    end
   end
 
   describe 'explicit owner decisions' do
     let(:calls) { [] }
 
     before do
+      expect(Legion::Extensions::Coldstart::Ingest).not_to receive(:new)
       allow(http).to receive(:request) do |request|
         calls << request
         instance_double(Net::HTTPOK, code: '200', body: Legion::JSON.dump({ data: context }))

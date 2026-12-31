@@ -367,7 +367,7 @@ module Legion
       desc 'schedule SUBCOMMAND', 'Manage schedules'
       subcommand 'schedule', Legion::CLI::Schedule
 
-      desc 'coldstart SUBCOMMAND', 'Preview local documents or manage personal source approvals'
+      desc 'coldstart SUBCOMMAND', 'Seed local agent memory, preview documents or manage personal source approvals'
       subcommand 'coldstart', Legion::CLI::Coldstart
 
       # --- Health & maintenance ---
