@@ -2,6 +2,7 @@
 
 require_relative 'base'
 require_relative '../definitions'
+require 'digest'
 
 module Legion
   module Extensions
@@ -56,14 +57,18 @@ module Legion
         def populate_runner_methods(runner_name, loaded_runner)
           loaded_runner.public_instance_methods(false).each do |runner_method|
             @runners[runner_name.to_sym][:class_methods][runner_method] = {
-              args: loaded_runner.instance_method(runner_method).parameters
+              args:       loaded_runner.instance_method(runner_method).parameters,
+              definition: loaded_runner.definition_for(runner_method),
+              source:     operation_source(callable: loaded_runner.instance_method(runner_method))
             }
           end
           loaded_runner.methods(false).each do |runner_method|
             next if %i[scheduled_tasks runner_description].include?(runner_method)
 
             @runners[runner_name.to_sym][:class_methods][runner_method] = {
-              args: loaded_runner.method(runner_method).parameters
+              args:       loaded_runner.method(runner_method).parameters,
+              definition: loaded_runner.definition_for(runner_method),
+              source:     operation_source(callable: loaded_runner.method(runner_method))
             }
           end
         end
@@ -79,6 +84,13 @@ module Legion
         end
 
         private
+
+        def operation_source(callable:)
+          path, line = callable.source_location
+          return unless path && File.file?(path)
+
+          { path: File.expand_path(path), line: line, digest: Digest::SHA256.file(path).hexdigest }
+        end
 
         def ensure_lex_helpers(runner_module, runner_class)
           return unless Legion::Extensions.const_defined?(:Helpers, false) &&

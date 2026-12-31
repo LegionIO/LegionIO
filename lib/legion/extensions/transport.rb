@@ -98,6 +98,10 @@ module Legion
                   def default_type
                     'fanout'
                   end
+
+                  def exchange_options
+                    super.except(:type)
+                  end
                 end)
               end
 

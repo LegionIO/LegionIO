@@ -10,9 +10,11 @@ RSpec.describe Legion::Extensions, 'runner registration' do
   let(:queued) { Concurrent::Array.new }
 
   around do |example|
-    keys = %i[@pending_registrations @extensions @extension_handle_registry]
+    keys = %i[@pending_registrations @extensions @extension_handle_registry @registration_flush_started @registration_draining]
     previous = keys.to_h { |key| [key, described_class.instance_variable_get(key)] }
     described_class.instance_variable_set(:@pending_registrations, queued)
+    described_class.instance_variable_set(:@registration_flush_started, false)
+    described_class.instance_variable_set(:@registration_draining, Concurrent::AtomicBoolean.new(false))
     described_class.instance_variable_set(:@extension_handle_registry, Legion::Extensions::HandleRegistry.new)
     transport = Legion::Transport::Settings.default.merge(messages: { encrypt: false })
     Legion::Settings.with_overlay(transport: transport) { example.run }
@@ -171,6 +173,11 @@ RSpec.describe Legion::Extensions, 'runner registration' do
       described_class.instance_variable_set(:@extensions, [{ gem_name: 'lex-lex', tool_components: [owner] }])
       described_class.register_extension_handle('lex-lex', state: :running)
       queued.push({ first: {} }, { second: {} })
+      spec = Gem::Specification.new do |item|
+        item.name = 'lex-lex'
+        item.version = '0.3.6'
+      end
+      allow(Gem).to receive(:loaded_specs).and_return(Gem.loaded_specs.merge('lex-lex' => spec))
     end
 
     it 'runs one local save per pending registration without a transport copy or subtask' do
@@ -213,6 +220,86 @@ RSpec.describe Legion::Extensions, 'runner registration' do
       expect { described_class.flush_pending_registrations! }.to raise_error(RuntimeError, 'Local extension registration failed')
       expect(queued.size).to eq(2)
       expect(deliveries).to be_empty
+    end
+
+    context 'with the activated native batch API' do
+      before { Gem.loaded_specs.fetch('lex-lex').version = '0.3.7' }
+
+      it 'saves the exact queued groups together and preserves later appends' do
+        calls = []
+        allow(Legion::Runner).to receive(:run) do |**args|
+          calls << args
+          queued << { third: {} } if calls.size == 1
+          { success: true, result: { success: true } }
+        end
+
+        expect(described_class.flush_pending_registrations!(transport: false)).to be(true)
+        expect(calls.map { |args| args.fetch(:args).fetch(:opts) }).to eq([[{ first: {} }, { second: {} }], [{ third: {} }]])
+        expect(calls).to all(include(runner_class: runner, function: 'save', check_subtask: false, generate_task: false))
+        expect(queued).to be_empty
+        expect(deliveries).to be_empty
+      end
+
+      it 'retains every group on an inner refusal without a scalar retry' do
+        expect(Legion::Runner).to receive(:run).once.with(
+          runner_class: runner, function: 'save', args: { opts: [{ first: {} }, { second: {} }] },
+          check_subtask: false, generate_task: false
+        ).and_return(success: true, result: { success: false })
+
+        expect { described_class.flush_pending_registrations! }.to raise_error(RuntimeError, 'Local extension registration failed')
+        expect(queued.to_a).to eq([{ first: {} }, { second: {} }])
+        expect(deliveries).to be_empty
+      end
+
+      it 'retains the exact batch if persistence or cache refresh raises' do
+        expect(Legion::Runner).to receive(:run).once.and_raise(IOError, 'cache refresh failed')
+
+        expect { described_class.flush_pending_registrations! }.to raise_error(IOError, 'cache refresh failed')
+        expect(queued.to_a).to eq([{ first: {} }, { second: {} }])
+        expect(deliveries).to be_empty
+      end
+
+      it 'retains the same queue and drains a producer append at the final empty observation' do
+        late = component(name: 'LateRegistration')
+        closing = Queue.new
+        resume = Queue.new
+        start = Queue.new
+        announced = false
+        worker = nil
+        calls = []
+        allow(Legion::Runner).to receive(:run) do |**args|
+          calls << args
+          { success: true, result: { success: true } }
+        end
+        allow(queued).to receive(:empty?).and_wrap_original do |original|
+          empty = original.call
+          if empty && Thread.current == worker && !announced
+            announced = true
+            closing << true
+            resume.pop
+          end
+          empty
+        end
+        worker = Thread.new do
+          start.pop
+          Legion::Settings.with_overlay(data: { connected: true }) do
+            described_class.flush_pending_registrations!(transport: false)
+          end
+        end
+        start << true
+        Timeout.timeout(2) { closing.pop }
+        described_class.send(:queue_registrations, components: [late])
+        resume << true
+        expect(worker.join(2)).to equal(worker)
+        expect(worker.value).to be(true)
+        expect(calls.size).to eq(2)
+        expect(calls.last.dig(:args, :opts).first.dig(:report, :extension_name)).to eq('late_registration')
+        expect(described_class.instance_variable_get(:@pending_registrations)).to equal(queued)
+        expect(queued).to be_empty
+      ensure
+        resume << true
+        worker&.join(2)
+      end
     end
   end
 

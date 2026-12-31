@@ -2,7 +2,13 @@
 
 ## [1.9.85] - 2026-12-31
 
+### Added
+- Add dormant native owner-module and library-command registration, preserving current host ownership and legacy provider calls.
+- Publish immutable lifecycle generations and read-only operation, descriptor and workflow inventory with explicit coverage and source-change reasons.
+
 ### Fixed
+- Keep automatically generated dead-letter exchanges fanout when the primary exchange declares an explicit type, preserving explicit dead-letter classes and other options.
+- Batch local extension registration through the activated Lex 0.3.7+ transactional API, preserving older scalar calls and retaining unacknowledged groups.
 - Detect optional RBAC through its loaded execution API so version-only imports cannot raise missing-constant errors before queued work starts.
 - Publish flat runner input declarations as valid MCP object schemas while preserving explicit JSON Schema, business argument names and required keywords.
 - Keep verified historical Growth trial statistics readable when new enrollment is held, reporting enrollment status separately without activating work.

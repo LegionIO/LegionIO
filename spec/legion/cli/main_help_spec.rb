@@ -44,3 +44,91 @@ RSpec.describe Legion::CLI::Main do
     end
   end
 end
+
+RSpec.describe Legion::CLI, '.register_library_commands' do
+  let(:root) { stub_const('Legion::CLI::Main', Class.new(Thor)) }
+  let(:commands) do
+    stub_const('LibraryCommands', Class.new(Thor) do
+      desc 'status', 'Read library status'
+      def status(**) = { success: true }
+    end)
+  end
+  let(:descriptor) { { path: [+'example'], command_class: commands, description: 'Example library' } }
+
+  before do
+    specs = %w[example another].to_h do |name|
+      [name, Gem::Specification.new do |spec|
+        spec.name = name
+        spec.version = '1.0.0'
+      end]
+    end
+    allow(Gem).to receive(:loaded_specs).and_return(Gem.loaded_specs.merge(specs))
+  end
+
+  around do |example|
+    previous = %i[@library_commands @library_command_bindings].to_h { |key| [key, described_class.instance_variable_get(key)] }
+    previous.each_key { |key| described_class.instance_variable_set(key, {}) }
+    example.run
+  ensure
+    previous.each { |key, value| described_class.instance_variable_set(key, value) }
+  end
+
+  it 'copies fixed descriptors, registers once and leaves help independent of provider boot' do
+    root
+    expect(Legion::Provider::Registry).not_to receive(:boot!)
+    result = described_class.register_library_commands(gem_name: 'example', commands: [descriptor])
+    expect(result).to include(success: true, dormant: [], unavailable: [])
+    descriptor[:path].first.replace('changed')
+    described_class.register_library_commands(gem_name: 'example', commands: [{ path: ['example'], command_class: commands,
+                                                                              description: 'Example library' }])
+    expect(root.subcommands.count('example')).to eq(1)
+    expect(root.subcommand_classes['example']).to equal(commands)
+    expect { root.start(%w[example help]) }.to output(/Read library status/).to_stdout
+  end
+
+  it 'keeps an exact host command authoritative until its retirement and rejects competing owners' do
+    root.desc('example', 'Legacy host operation')
+    root.class_eval { def example(**) = { success: true } }
+    expect(described_class.register_library_commands(gem_name: 'example', commands: [descriptor])).to include(dormant: [['example']])
+    expect(root.subcommand_classes).not_to have_key('example')
+    expect { described_class.register_library_commands(gem_name: 'another', commands: [descriptor]) }
+      .to raise_error(Legion::CLI::LibraryCommandConflict)
+
+    root.remove_command(:example)
+    expect(described_class.register_library_commands(gem_name: 'example', commands: [descriptor])).to include(dormant: [])
+    expect(root.subcommand_classes['example']).to equal(commands)
+  end
+
+  it 'reports a missing parent without loading a path or booting a service' do
+    root
+    descriptor[:path] = %w[absent example]
+    expect(described_class.register_library_commands(gem_name: 'example', commands: [descriptor]))
+      .to include(success: false, unavailable: [%w[absent example]])
+  end
+
+  it 'refuses another library claiming the same native target through a Thor alias' do
+    root.map('alias' => 'example')
+    described_class.register_library_commands(gem_name: 'example', commands: [descriptor])
+    descriptor[:path] = ['alias']
+    expect { described_class.register_library_commands(gem_name: 'another', commands: [descriptor]) }
+      .to raise_error(Legion::CLI::LibraryCommandConflict)
+    expect(root.subcommands.count('example')).to eq(1)
+  end
+
+  it 'registers parent descriptors before children regardless of batch order' do
+    root
+    child = stub_const('LibraryDetailCommands', Class.new(Thor))
+    nested = { path: %w[example detail], command_class: child, description: 'Read details' }
+    expect(described_class.register_library_commands(gem_name: 'example', commands: [nested, descriptor]))
+      .to include(success: true, unavailable: [])
+    expect(root.subcommand_classes['example']).to equal(commands)
+    expect(commands.subcommand_classes['detail']).to equal(child)
+  end
+
+  it 'reports a missing selected gem owner without installing its command' do
+    root
+    expect(described_class.register_library_commands(gem_name: 'missing-library', commands: [descriptor]))
+      .to include(success: false, unavailable: [%w[example]])
+    expect(root.subcommand_classes).not_to have_key('example')
+  end
+end

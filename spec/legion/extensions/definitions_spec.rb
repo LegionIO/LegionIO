@@ -82,6 +82,19 @@ RSpec.describe Legion::Extensions::Definitions do
   end
 
   describe '.definition_for' do
+    it 'copies nested declarations and retains actual owner modules' do
+      owner = Module.new
+      inputs = { unit: { values: [+'metres'] } }
+      returned = klass.definition(:measure, inputs: inputs, descriptor_source: owner,
+                                           entry_binding: { origin_resolver: owner })
+      inputs[:unit][:values].first.replace('seconds')
+      returned[:inputs].clear
+      read = klass.definition_for(:measure)
+      expect(read[:inputs][:unit][:values]).to eq(['metres'])
+      expect(read[:descriptor_source]).to equal(owner)
+      expect(read[:entry_binding][:origin_resolver]).to equal(owner)
+    end
+
     it 'returns a single definition' do
       klass.definition :create, desc: 'Create'
       expect(klass.definition_for(:create)[:desc]).to eq('Create')

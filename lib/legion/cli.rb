@@ -16,6 +16,104 @@ require 'legion/cli/error_forwarder'
 
 module Legion
   module CLI
+    class LibraryCommandConflict < StandardError; end
+
+    class << self
+      include Legion::Logging::Helper
+
+      def register_library_commands(gem_name:, commands:, **)
+        owner = gem_name.to_s.dup.freeze
+        raise ArgumentError, 'gem_name must not be empty' if owner.empty?
+
+        declarations = commands.map { |command| library_command_descriptor(owner: owner, command: command) }
+        planned = (@library_commands || {}).dup
+        declarations.each do |descriptor|
+          path = descriptor.fetch(:path)
+          existing = planned[path]
+          if existing && existing != descriptor
+            raise Legion::CLI::LibraryCommandConflict, "command #{path.join(' ')} already has a different owner or declaration"
+          end
+
+          planned[path] = descriptor
+          parent = library_command_parent(path: descriptor[:path])
+          verify_library_target!(descriptor: descriptor, parent: parent, leaf: library_command_key(parent: parent, part: descriptor[:path].last)) if parent
+        end
+        @library_commands = planned
+        materialize_library_commands(declarations: declarations)
+      end
+
+      private
+
+      def library_command_descriptor(owner:, command:)
+        path, command_class, description = command.values_at(:path, :command_class, :description)
+        unless path.is_a?(Array) && !path.empty? && path.all? { |part| part.is_a?(String) && part.match?(/\A[a-z][a-z0-9_-]*\z/) } &&
+               command_class.is_a?(Class) && command_class < Thor && description.is_a?(String)
+          raise ArgumentError, 'command requires a string path, Thor command class and description'
+        end
+
+        { gem_name: owner, path: path.map { |part| part.tr('-', '_').freeze }.freeze,
+          command_class: command_class, description: description.dup.freeze }.freeze
+      end
+
+      def materialize_library_commands(declarations:)
+        dormant = []
+        unavailable = []
+        @library_command_bindings ||= {}
+        declarations.sort_by { |descriptor| descriptor[:path].length }.each do |descriptor|
+          path = descriptor.fetch(:path)
+          unless Gem.loaded_specs.key?(descriptor.fetch(:gem_name))
+            unavailable << path
+            next
+          end
+          parent = library_command_parent(path: path)
+          unless parent
+            unavailable << path
+            next
+          end
+          leaf = library_command_key(parent: parent, part: path.last)
+          binding = verify_library_target!(descriptor: descriptor, parent: parent, leaf: leaf)
+          if binding && parent.subcommand_classes[leaf] == descriptor[:command_class]
+            @library_command_bindings[path] = binding
+            next
+          end
+
+          if parent.all_commands.key?(leaf) || parent.map.key?(path.last)
+            dormant << path
+            next
+          end
+          parent.desc("#{leaf.tr('_', '-')} SUBCOMMAND", descriptor.fetch(:description))
+          parent.subcommand(leaf, descriptor.fetch(:command_class))
+          @library_command_bindings[path] = [parent, leaf, descriptor[:command_class]].freeze
+        end
+        { success: unavailable.empty?, registered: declarations.size, dormant: dormant.freeze, unavailable: unavailable.freeze }
+      end
+
+      def library_command_parent(path:)
+        path[0...-1].reduce(Legion::CLI::Main) do |parent, part|
+          break unless parent
+
+          parent.subcommand_classes[library_command_key(parent: parent, part: part)]
+        end
+      end
+
+      def library_command_key(parent:, part:)
+        parent.map.fetch(part) { parent.map.fetch(part.tr('_', '-'), part) }.to_s.tr('-', '_')
+      end
+
+      def verify_library_target!(descriptor:, parent:, leaf:)
+        registered = (@library_command_bindings || {}).find { |_, binding| binding[0].equal?(parent) && binding[1] == leaf }
+        return unless registered
+
+        existing = @library_commands.fetch(registered.first)
+        keys = %i[gem_name command_class description]
+        unless existing.values_at(*keys) == descriptor.values_at(*keys)
+          raise Legion::CLI::LibraryCommandConflict, "command #{leaf} already has a different library owner or declaration"
+        end
+
+        registered.last
+      end
+    end
+
     autoload :Start,    'legion/cli/start'
     autoload :Status,   'legion/cli/status'
     autoload :Lex,      'legion/cli/lex_command'

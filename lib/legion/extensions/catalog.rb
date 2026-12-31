@@ -9,7 +9,7 @@ require 'legion/logging/helper'
 module Legion
   module Extensions
     module Catalog
-      STATES = %i[registered loaded starting running stopping stopped].freeze
+      STATES = %i[failed registered loaded starting running stopping stopped].freeze
       STATE_ORDER = STATES.each_with_index.to_h.freeze
 
       @pending_persists_mutex = Mutex.new

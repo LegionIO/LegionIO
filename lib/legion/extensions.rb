@@ -16,6 +16,9 @@ require 'timeout'
 module Legion
   module Extensions
     SUBMODULE_SKIP = %i[VERSION Actor Actors Runners Helpers Transport Data].freeze
+    @pending_registrations = Concurrent::Array.new
+    @registration_draining = Concurrent::AtomicBoolean.new(false)
+    @registration_flush_started = true
 
     class << self
       include Legion::Logging::Helper
@@ -35,7 +38,8 @@ module Legion
         @running_instances = Concurrent::Array.new
         @loaded_extensions = []
         reset_runtime_handles!
-        @pending_registrations = Concurrent::Array.new
+        @pending_registrations ||= Concurrent::Array.new
+        @registration_flush_started = false
 
         find_extensions
 
@@ -216,6 +220,7 @@ module Legion
       end
 
       def load_phase_extensions(phase_num, entries)
+        lifecycle_ids = []
         eligible = entries.filter_map do |entry|
           gem_name = entry[:gem_name]
           unless enabled_path?(settings_path: entry[:settings_path])
@@ -224,12 +229,13 @@ module Legion
           end
 
           Catalog.register(gem_name)
-          register_extension_handle(gem_name, state:                    :registered,
-                                              latest_installed_version: latest_installed_version(gem_name))
+          handle = register_extension_handle(gem_name, state:                    :registered,
+                                                       latest_installed_version: latest_installed_version(gem_name))
+          lifecycle_ids << handle.lifecycle_id
           entry
         end
 
-        load_extensions_parallel(eligible)
+        load_extensions_parallel(eligible, lifecycle_ids: lifecycle_ids)
 
         Legion::Logging.info(
           "Phase #{phase_num}: #{eligible.count} extensions loaded " \
@@ -261,9 +267,10 @@ module Legion
         @pending_actors.clear
       end
 
-      def load_extensions_parallel(eligible)
+      def load_extensions_parallel(eligible, lifecycle_ids: nil, **)
         return if eligible.empty?
 
+        lifecycle_ids ||= eligible.map { |entry| register_extension_handle(entry[:gem_name], state: :registered).lifecycle_id }
         if defined?(Legion::Transport::Connection) && Legion::Transport::Connection.respond_to?(:open_build_session)
           Legion::Transport::Connection.open_build_session
         end
@@ -272,37 +279,46 @@ module Legion
         pool_size = [eligible.count, max_threads].min
         executor = Concurrent::FixedThreadPool.new(pool_size)
 
-        futures = eligible.map do |entry|
-          Concurrent::Promises.future_on(executor, entry) do |e|
+        futures = eligible.each_with_index.map do |entry, index|
+          Concurrent::Promises.future_on(executor, entry, lifecycle_ids.fetch(index)) do |e, identity|
             Thread.current[:legion_build_session] = true
-            load_extension(e) ? e : nil
+            load_extension(e, lifecycle_id: identity) ? e : nil
           end
         end
 
-        results = futures.map(&:value)
-
-        executor.shutdown
-        executor.wait_for_termination(30)
-
-        if defined?(Legion::Transport::Connection) && Legion::Transport::Connection.respond_to?(:close_build_session)
-          Legion::Transport::Connection.close_build_session
+        begin
+          results = futures.map(&:value!)
+        ensure
+          executor.shutdown
+          executor.wait_for_termination(30)
+          if defined?(Legion::Transport::Connection) && Legion::Transport::Connection.respond_to?(:close_build_session)
+            Legion::Transport::Connection.close_build_session
+          end
         end
 
         results.each_with_index do |result, idx|
           if result
+            next unless transition_extension_handle(result[:gem_name], :loaded, expected_lifecycle_id: lifecycle_ids.fetch(idx),
+                                                                                expected_states:       %i[registered loaded])
+
             Catalog.transition(result[:gem_name], :loaded)
-            transition_extension_handle(result[:gem_name], :loaded)
             register_in_registry(gem_name: result[:gem_name], version: result[:version])
             @loaded_extensions.push(result[:gem_name])
           else
-            transition_extension_handle(eligible[idx][:gem_name], :failed)
+            next unless transition_extension_handle(eligible[idx][:gem_name], :failed, expected_lifecycle_id: lifecycle_ids.fetch(idx),
+                                                                                       expected_states:       %i[registered loaded failed])
+
+            Catalog.transition(eligible[idx][:gem_name], :failed)
             Legion::Logging.warn("#{eligible[idx][:gem_name]} failed to load")
           end
         end
       end
 
-      def load_extension(entry) # rubocop:disable Metrics/AbcSize
+      def load_extension(entry, lifecycle_id: nil, **) # rubocop:disable Metrics/AbcSize
         return false unless enabled_path?(settings_path: entry[:settings_path])
+
+        lifecycle_id ||= register_extension_handle(entry[:gem_name], state: :registered).lifecycle_id
+        return false unless current_load?(name: entry[:gem_name], lifecycle_id: lifecycle_id)
 
         ensure_namespace(entry[:const_path]) if entry[:segments].length > 1
         return unless gem_load(entry)
@@ -312,23 +328,13 @@ module Legion
 
         ext_name = entry[:segments].join('_')
         ext_settings = extension_settings_for_entry(entry)
-        min_version = ext_settings[:min_version] if ext_settings.is_a?(Hash)
-        if min_version.is_a?(String)
-          begin
-            gem_spec = Gem::Specification.find_by_name(entry[:gem_name])
-            if Gem::Version.new(gem_spec.version.to_s) < Gem::Version.new(min_version)
-              Legion::Logging.warn "#{entry[:gem_name]} v#{gem_spec.version} below min_version #{min_version}, skipping"
-              return false
-            end
-          rescue Gem::MissingSpecError
-            Legion::Logging.warn "Could not find gem spec for #{entry[:gem_name]}, skipping min_version check"
-          end
-        end
+        return false unless minimum_extension_version?(entry: entry, settings: ext_settings)
 
         return false unless required_services_ready?(extension: extension, ext_name: ext_name)
 
         has_logger = extension.respond_to?(:log)
         extension.autobuild
+        return false unless current_load?(name: entry[:gem_name], lifecycle_id: lifecycle_id)
 
         register_capabilities(entry[:gem_name], extension.runners) if extension.respond_to?(:runners)
         write_lex_cli_manifest(entry, extension)
@@ -350,38 +356,65 @@ module Legion
         # visibility afresh, including any explicit overrides added on reload.
         components = [extension]
         autobuild_submodules(extension, has_logger) { |child| components << child }
+        return false unless current_load?(name: entry[:gem_name], lifecycle_id: lifecycle_id)
+
         entry[:tool_components] = components.freeze
         extension.log.info "Loaded v#{extension::VERSION}"
         Legion::Events.emit('extension.loaded', name: ext_name, version: entry[:gem_name])
 
         queue_registrations(components: components)
 
-        begin
-          if defined?(Legion::Data) && defined?(Legion::Data::Model::DigitalWorker)
-            worker_id = "lex-#{ext_name}"
-            worker = Legion::Data::Model::DigitalWorker.find_or_create(worker_id: worker_id) do |w|
-              w.name            = ext_name
-              w.extension_name  = ext_name
-              w.lifecycle_state = 'active'
-              w.risk_tier       = 'low'
-              w.team            = 'extensions'
-              w.consent_tier    = 'supervised'
-              w.entra_app_id    = worker_id
-              w.owner_msid      = 'system'
-            end
-            worker.update(updated_at: Time.now) if worker.updated_at
-          end
-        rescue StandardError => e
-          Legion::Logging.debug "Extensions#load_extension failed to register digital worker for #{ext_name}: #{e.message}"
-          nil
-        end
-        register_extension_handle(entry[:gem_name], spec: entry[:spec], state: :loaded, loaded_at: Time.now,
-                                                    latest_installed_version: latest_installed_version(entry[:gem_name]))
-        true
+        register_extension_worker(ext_name: ext_name)
+        loaded = update_extension_handle(entry[:gem_name], expected_lifecycle_id: lifecycle_id, expected_states: %i[registered loaded],
+                                                          spec: entry[:spec], state: :loaded, loaded_at: Time.now,
+                                                          runner_entries: components.flat_map { |component| component.runners.values },
+                                                          latest_installed_version: latest_installed_version(entry[:gem_name]))
+        !loaded.nil?
+      rescue ArgumentError, NoMethodError, TypeError, FrozenError
+        raise
       rescue StandardError => e
-        Legion::Logging.log_exception(e, lex: entry[:gem_name], component_type: :boot)
+        handle_exception(e, level: :error, operation: :load_extension, lex: entry[:gem_name])
         false
+      ensure
+        if lifecycle_id && !loaded
+          transition_extension_handle(entry[:gem_name], :failed, expected_lifecycle_id: lifecycle_id, expected_states: %i[registered loaded])
+        end
       end
+
+      def minimum_extension_version?(entry:, settings:, **)
+        return true unless settings.is_a?(Hash) && settings[:min_version].is_a?(String)
+
+        spec = Gem::Specification.find_by_name(entry[:gem_name])
+        return true if Gem::Version.new(spec.version.to_s) >= Gem::Version.new(settings[:min_version])
+
+        log.warn "#{entry[:gem_name]} v#{spec.version} below min_version #{settings[:min_version]}, skipping"
+        false
+      rescue Gem::MissingSpecError => e
+        handle_exception(e, level: :warn, operation: :extension_minimum_version, gem_name: entry[:gem_name])
+        true
+      end
+      private :minimum_extension_version?
+
+      def register_extension_worker(ext_name:, **)
+        if defined?(Legion::Data::Model::DigitalWorker)
+          worker_id = "lex-#{ext_name}"
+          worker = Legion::Data::Model::DigitalWorker.find_or_create(worker_id: worker_id) do |w|
+            w.name            = ext_name
+            w.extension_name  = ext_name
+            w.lifecycle_state = 'active'
+            w.risk_tier       = 'low'
+            w.team            = 'extensions'
+            w.consent_tier    = 'supervised'
+            w.entra_app_id    = worker_id
+            w.owner_msid      = 'system'
+          end
+          worker.update(updated_at: Time.now) if worker.updated_at
+        end
+      rescue ::Sequel::Error, IOError, SystemCallError => e
+        handle_exception(e, level: :warn, operation: :register_extension_worker, extension: ext_name)
+        nil
+      end
+      private :register_extension_worker
 
       ACTOR_TYPE_MAP = {
         Once:         :once,
@@ -561,12 +594,9 @@ module Legion
         groups = components.map { |component| registration_runners(component: component) }.reject(&:empty?)
         return if groups.empty?
 
-        if @pending_registrations
-          @pending_registrations.concat(groups)
-        else
-          @pending_registrations = Concurrent::Array.new(groups)
-          flush_pending_registrations!(immediate: true)
-        end
+        @pending_registrations ||= Concurrent::Array.new
+        @pending_registrations.concat(groups)
+        flush_pending_registrations!(immediate: true) if @registration_flush_started
       end
 
       def local_registration_runner(**)
@@ -581,14 +611,31 @@ module Legion
       end
 
       def flush_pending_registrations!(immediate: false, transport: true, **)
-        return true unless @pending_registrations
+        @pending_registrations ||= Concurrent::Array.new
+        @registration_flush_started = true
+        loop do
+          return false unless @registration_draining.make_true
 
+          begin
+            return false unless drain_pending_registrations(immediate: immediate, transport: transport)
+          ensure
+            @registration_draining.make_false
+          end
+          return true if @pending_registrations.empty?
+        end
+      end
+      public :flush_pending_registrations!
+
+      def drain_pending_registrations(immediate:, transport:)
         runner = local_registration_runner unless @pending_registrations.empty?
         until @pending_registrations.empty?
           if runner
             # A competing consumer cannot refresh this process's static cache.
-            # One group per save: reference lex-lex Register.save skips non-Hash batch elements.
-            result = Legion::Runner.run(runner_class: runner, function: 'save', args: { opts: @pending_registrations.first },
+            version = Gem.loaded_specs['lex-lex']&.version
+            batch = version && version >= Gem::Version.new('0.3.7')
+            groups = batch ? @pending_registrations.to_a.dup : [@pending_registrations.first]
+            count = groups.size
+            result = Legion::Runner.run(runner_class: runner, function: 'save', args: { opts: batch ? groups : groups.first },
                                         check_subtask: false, generate_task: false)
             accepted = result[:success] == true && result.dig(:result, :success) == true
           elsif transport
@@ -605,12 +652,10 @@ module Legion
             log.warn "[Extensions] registration failed, retaining #{@pending_registrations.size} registrations"
             return false
           end
-          @pending_registrations.shift(runner ? 1 : count)
+          @pending_registrations.shift(count)
         end
-        @pending_registrations = nil
         true
       end
-      public :flush_pending_registrations!
 
       def registration_message(pending:, immediate:, **)
         require 'legion/transport/messages/lex_register'
@@ -1316,8 +1361,8 @@ module Legion
         extension_handle_registry.register(name, **attrs)
       end
 
-      def transition_extension_handle(name, state)
-        extension_handle_registry.transition(name, state)
+      def transition_extension_handle(name, state, **)
+        extension_handle_registry.transition(name, state, **)
       end
 
       def update_extension_handle(name, **attrs)
@@ -1367,21 +1412,31 @@ module Legion
 
       def reload_extension(name)
         gem_name = normalize_lex_name(name)
-        update_extension_handle(gem_name, reload_state: :updating)
+        lifecycle_id = register_extension_handle(gem_name, state: :registered, reload_state: :updating).lifecycle_id
         unregister_capabilities(gem_name)
         reset_runner_cache
 
         entry = @extensions&.find { |candidate| candidate[:gem_name] == gem_name }
-        raise "#{gem_name} failed to reload" if entry && !load_extension(entry)
+        raise "#{gem_name} failed to reload" if entry && !load_extension(entry, lifecycle_id: lifecycle_id)
 
         refresh_llm_provider_registry(gem_name)
-        update_extension_handle(gem_name, state: :running, reload_state: :idle, last_error: nil,
-                                          latest_installed_version: latest_installed_version(gem_name))
+        current = update_extension_handle(gem_name, expected_lifecycle_id: lifecycle_id, expected_states: %i[registered loaded],
+                                                    state: :running, reload_state: :idle, last_error: nil,
+                                                    latest_installed_version: latest_installed_version(gem_name))
+        return false unless current
+
         true
       rescue StandardError => e
-        update_extension_handle(gem_name, reload_state: :failed, last_error: e.message)
+        update_extension_handle(gem_name, expected_lifecycle_id: lifecycle_id, expected_states: %i[registered loaded failed],
+                                          reload_state: :failed, last_error: e.message)
         raise
       end
+
+      def current_load?(name:, lifecycle_id:, **)
+        handle = extension_handle(name)
+        handle && lifecycle_id && handle.lifecycle_id == lifecycle_id && %i[registered loaded].include?(handle.state)
+      end
+      private :current_load?
 
       def extension_handle_registry
         @extension_handle_registry ||= HandleRegistry.new
@@ -1396,8 +1451,10 @@ module Legion
 
       def transition_loaded_extensions(state)
         @loaded_extensions&.each do |name|
+          identity = extension_handle(name)&.lifecycle_id
+          next unless identity && transition_extension_handle(name, state, expected_lifecycle_id: identity)
+
           Catalog.transition(name, state)
-          transition_extension_handle(name, state)
           yield name if block_given?
         end
       end
