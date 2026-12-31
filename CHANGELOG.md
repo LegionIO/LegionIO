@@ -1,5 +1,12 @@
 # Legion Changelog
 
+## [1.9.85] - 2026-12-31
+
+### Fixed
+- Detect optional RBAC through its loaded execution API so version-only imports cannot raise missing-constant errors before queued work starts.
+- Publish flat runner input declarations as valid MCP object schemas while preserving explicit JSON Schema, business argument names and required keywords.
+- Keep verified historical Growth trial statistics readable when new enrollment is held, reporting enrollment status separately without activating work.
+
 ## [1.9.84] - 2026-12-28
 
 ### Fixed

@@ -141,9 +141,17 @@ RSpec.describe Legion::TaskOutcomeObserver do
       config[:write_to_apollo] = true
       stored = []
       stub_const('Legion::Apollo::Local', Module.new)
+      allow(Legion::Apollo::Local).to receive_messages(
+        started?:      true,
+        query_by_tags: { success: true, complete: true, results: [], count: 0, publication_head: nil, publication_receipt: nil }
+      )
       allow(Legion::Apollo::Local).to receive(:ingest) do |**fields|
+        if fields[:publication]
+          lesson = Legion::JSON.load(fields.fetch(:content))
+          expect(fields[:publication]).to eq(event_id: lesson.fetch(:event_id), task_reference: lesson.fetch(:task_reference), predecessor_event_id: nil)
+        end
         stored << fields
-        { success: true, id: 1 }
+        { success: true, id: 1, mode: :local, publication_status: :accepted }
       end
 
       Dir.mktmpdir('factory-outcome-') do |directory|

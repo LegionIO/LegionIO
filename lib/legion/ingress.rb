@@ -86,7 +86,7 @@ module Legion
           )
         end
 
-        if defined?(Legion::Rbac)
+        if defined?(Legion::Rbac.authorize_execution!)
           principal ||= Legion::Rbac::Principal.local_admin
           Legion::Rbac.authorize_execution!(principal: principal, runner_class: rc.to_s, function: fn.to_s)
         end

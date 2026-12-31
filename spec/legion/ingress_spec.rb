@@ -29,6 +29,23 @@ RSpec.describe Legion::Ingress do
   end
 
   describe '.run' do
+    it 'executes ordinary work when the optional package has only its version namespace' do
+      runtime = stub_const('Legion::Rbac', Module.new)
+      runtime.const_set(:VERSION, '0.0.0')
+      expect(Legion::Runner).to receive(:run)
+      expect(described_class.run(payload: {}, runner_class: runner_class, function: function)).to include(success: true)
+    end
+
+    it 'keeps a loaded native denial before runner execution' do
+      runtime = stub_const('Legion::Rbac', Module.new)
+      denial = Class.new(StandardError)
+      principal = double('native principal')
+      runtime.define_singleton_method(:authorize_execution!) { |**| raise denial, 'denied' }
+      expect(runtime).to receive(:authorize_execution!).with(principal: principal, runner_class: runner_class, function: function.to_s).and_call_original
+      expect(Legion::Runner).not_to receive(:run)
+      expect { described_class.run(payload: {}, runner_class: runner_class, function: function, principal: principal) }.to raise_error(denial, 'denied')
+    end
+
     [false, true].each do |local|
       it "preserves the subscription callback outside the payload when local execution is #{local}" do
         allow(described_class).to receive(:local_runner?).and_return(local)

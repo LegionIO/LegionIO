@@ -51,15 +51,24 @@ module Legion
 
             growth = Legion::Settings.dig(:extensions, :mind_growth)
             return { available: false } unless growth in { enabled: true, autonomous_build: true, canary: nil }
-            return { available: false } unless growth.dig(:local_verification, :enrollment, :job) || growth.dig(:contract_preparation, :route)
 
-            status = Legion::Extensions::MindGrowth::Client.new.growth_status[:reactor]
-            return { available: false } unless status in { available: true, controller: Hash, trials: Array => trials }
+            enrollment = growth.dig(:local_verification, :enrollment)
+            return { available: false } unless enrollment.is_a?(Hash) || growth.dig(:contract_preparation, :route)
+
+            current = Legion::Extensions::MindGrowth::Client.new.growth_status
+            status = current[:reactor]
+            enrollment_status = current[:enrollment].slice(:status, :reason) if current[:enrollment].is_a?(Hash)
+            unless status in { available: true, controller: Hash, trials: Array => trials }
+              unavailable = { available: false }
+              unavailable[:enrollment] = enrollment_status if enrollment_status && !enrollment_status.empty?
+              return unavailable
+            end
 
             observations = [status[:controller], *trials]
             report = { available: true, bound_trials: trials.size, reserved_trials: trials.count { |trial| trial[:reserved] == true },
                        reported_gains: observations.count { |row| row.dig(:gain, :reported) == true },
                        usage: observations.map { |row| growth_usage(row: row) } }
+            report[:enrollment] = enrollment_status if enrollment_status && !enrollment_status.empty?
             waiting = status.dig(:scheduler, :waiting)
             report[:waiting] = { reason: waiting[:reason], awaiting_preparation: Array(waiting[:awaiting_preparation]).size } if waiting.is_a?(Hash)
             pairs = trials.filter_map { |trial| trial[:comparison] }

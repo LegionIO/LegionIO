@@ -51,4 +51,23 @@ RSpec.describe Legion::API::Routes::Stats do
       expect(described_class.collect_mind_growth).to eq(available: false)
     end
   end
+
+  it 'keeps verified history visible while new enrollment is held' do
+    client = double('growth history')
+    stub_const('Legion::Extensions::MindGrowth::Client', Class.new)
+    allow(Legion::Extensions::MindGrowth::Client).to receive(:new).and_return(client)
+    expect(client).to receive(:growth_status).once.and_return(
+      reactor:    { available: true, controller: {}, trials: Array.new(5) { { gain: { reported: false } } } },
+      enrollment: { status: :held, reason: :invalid_successor_enrollment, base_path: 'not-public' }
+    )
+    expect(Legion::Runner).not_to receive(:run)
+    policy = { enabled: true, autonomous_build: true, canary: nil,
+               local_verification: { enrollment: { base_path: 'private-base', context_scope: {} } } }
+    Legion::Settings.with_overlay(extensions: { mind_growth: policy }) do
+      result = described_class.collect_mind_growth
+      expect(result).to include(available: true, bound_trials: 5,
+                                enrollment: { status: :held, reason: :invalid_successor_enrollment })
+      expect(result.inspect).not_to include('not-public', 'private-base')
+    end
+  end
 end
