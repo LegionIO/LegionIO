@@ -1,5 +1,14 @@
 # Legion Changelog
 
+## [1.9.91] - 2026-12-31
+
+### Changed
+- Reuse selective shared-data connection ownership for workflow commands without migrations, local-store initialization or closing a caller-owned connection.
+- Declare the existing named local catalog and permission models through Data's published local-model SDK instead of passing its database handle into Sequel.
+
+### Fixed
+- Isolate native request-exception event capture from earlier asynchronous logging and restore the configured logger afterward.
+
 ## [1.9.90] - 2026-12-31
 
 ### Fixed

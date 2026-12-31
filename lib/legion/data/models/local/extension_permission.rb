@@ -6,7 +6,7 @@ module Legion
   module Data
     module Model
       module Local
-        class ExtensionPermission < Sequel::Model(Legion::Data::Local.connection).Model(:extension_permissions)
+        class ExtensionPermission < Legion::Data::Local.model(:extension_permissions)
           include Legion::Logging::Helper
           extend Legion::Data::Model::Local
         end

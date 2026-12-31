@@ -42,7 +42,9 @@ class ClientRestart
   end
 
   def dialogue(person:)
-    store = Legion::Gaia::Mind::Store.new(database: Legion::Data::Local.connection, agent_id: Legion::Gaia.agent_id)
+    store = Legion::Gaia::Mind::Store.open(agent_id: Legion::Gaia.agent_id)
+    raise 'Mind store is unavailable for the selected agent' unless store
+
     store.read(identity: @owners.fetch(person)).fetch(:contexts).find { |row| row[:key] == Legion::Gaia::Mind::Experience::GLOBAL }
   end
 

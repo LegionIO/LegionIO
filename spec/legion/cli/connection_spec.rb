@@ -9,21 +9,7 @@ require 'legion/cli/connection'
 # Connection's ensure_* methods call `require 'legion/X'` (no-op once loaded)
 # followed by methods on the module. If we mock before the methods are defined,
 # RSpec cannot intercept them.
-begin
-  require 'legion/data'
-rescue LoadError
-  module Legion
-    module Data
-      module Settings
-        def self.default = {}
-      end
-
-      def self.setup(**) = nil
-      def self.shutdown(**) = nil
-    end
-  end
-  $LOADED_FEATURES << 'legion/data'
-end
+require 'legion/data'
 require 'legion/crypt'
 require 'legion/cache'
 
@@ -146,6 +132,52 @@ RSpec.describe Legion::CLI::Connection do
           /legion-data gem is not installed/
         )
       end
+    end
+  end
+
+  describe '.with_shared_data' do
+    before do
+      stub_logging_and_settings
+      allow(Legion::Data).to receive(:connected?).and_return(false)
+      allow(Legion::Data::Connection).to receive(:setup)
+      allow(Legion::Data::Connection).to receive(:shutdown)
+    end
+
+    it 'opens only the shared connection and yields no database handle' do
+      expect(Legion::Data).not_to receive(:setup)
+      expect(Legion::Data::Migration).not_to receive(:migrate)
+      expect(Legion::Data::Local).not_to receive(:setup)
+      result = described_class.with_shared_data(read_only: true) do |*handles|
+        expect(handles).to be_empty
+        expect(Legion::Settings[:data]).to include(readonly: true, dev_fallback: false)
+        :complete
+      end
+
+      expect(result).to eq(:complete)
+      expect(Legion::Data::Connection).to have_received(:setup).once
+      expect(Legion::Data::Connection).to have_received(:shutdown).once
+    end
+
+    it 'leaves an existing connection and an operator read-only restriction intact' do
+      allow(Legion::Data).to receive(:connected?).and_return(true)
+      expect(Legion::Data::Connection).not_to receive(:setup)
+      expect(Legion::Data::Connection).not_to receive(:shutdown)
+
+      Legion::Settings.with_overlay(data: { readonly: true }) do
+        described_class.with_shared_data(read_only: false) do
+          expect(Legion::Settings[:data][:readonly]).to be(true)
+        end
+        expect(Legion::Settings[:data][:readonly]).to be(true)
+      end
+    end
+
+    it 'closes its connection when the operation fails and preserves the original error' do
+      failure = IOError.new('selected operation failed')
+      expect do
+        described_class.with_shared_data(read_only: true) { raise failure }
+      end.to raise_error(failure)
+
+      expect(Legion::Data::Connection).to have_received(:shutdown).once
     end
   end
 

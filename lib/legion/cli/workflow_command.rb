@@ -224,7 +224,7 @@ module Legion
 
         # Enrollment operates on an existing shared catalog. The broader
         # ensure_data path also migrates and opens the private local store.
-        def with_review_data(read_only:, include_chain: false)
+        def with_review_data(read_only:, include_chain: false, **)
           directory = options[:config_dir] || parent_options&.[](:config_dir)
           if directory && (directory.strip.empty? || !Dir.exist?(File.expand_path(directory)))
             raise Legion::CLI::Error, 'The selected config directory does not exist'
@@ -232,22 +232,13 @@ module Legion
 
           Legion::CLI::Connection.config_dir = directory if directory
           Legion::CLI::Connection.log_level = 'error'
-          Legion::CLI::Connection.ensure_settings
-          require 'legion/data'
-
-          opened = !Legion::Data.connected?
-          overrides = { dev_fallback: false }
-          overrides[:readonly] = true if read_only
-          Legion::Settings.with_overlay(data: overrides) do
-            Legion::Data::Connection.setup if opened
+          Legion::CLI::Connection.with_shared_data(read_only: read_only) do
             require 'legion/data/models/extension'
             require 'legion/data/models/runner'
             require 'legion/data/models/relationship'
             require 'legion/data/models/task'
             require 'legion/data/models/chain' if include_chain
             yield
-          ensure
-            Legion::Data::Connection.shutdown if opened
           end
         rescue Sequel::Error => e
           handle_exception(e, level: :error, operation: :workflow_setup)

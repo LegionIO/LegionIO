@@ -79,6 +79,23 @@ module Legion
           raise CLI::Error, "database connection failed: #{e.message}"
         end
 
+        # Use an existing deployment without running migrations or opening
+        # its private local store. Leave a caller-owned connection open.
+        def with_shared_data(read_only:, **)
+          ensure_settings
+          require 'legion/data'
+
+          opened = !Legion::Data.connected?
+          overrides = { dev_fallback: false }
+          overrides[:readonly] = true if read_only
+          Legion::Settings.with_overlay(data: overrides) do
+            Legion::Data::Connection.setup if opened
+            yield
+          ensure
+            Legion::Data::Connection.shutdown if opened
+          end
+        end
+
         def ensure_transport
           return if @transport_ready
 

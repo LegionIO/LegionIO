@@ -159,10 +159,11 @@ RSpec.describe Legion::API::Middleware::RequestLogger do
 
     it 'omits private task and conversation identifiers from native exception events and restores the caller context' do
       previous = Thread.current[:legion_context]
+      logging_settings = Legion::Logging.current_settings
+      expect(Legion::Logging.setup(**logging_settings, async: false)).to be(true)
       origin = { task_id: 'private-task', conversation_id: 'private-conversation', chain_id: 'private-chain' }
       Thread.current[:legion_context] = origin
       events = []
-      allow(Legion::Logging).to receive(:async_producer?).and_return(false)
       allow(Legion::Logging).to receive(:publish_exception) { |event:, **| events << event }
 
       endpoint = lambda do |_env|
@@ -177,6 +178,10 @@ RSpec.describe Legion::API::Middleware::RequestLogger do
       expect(Thread.current[:legion_context]).to equal(origin)
     ensure
       Thread.current[:legion_context] = previous
+      if logging_settings
+        expect(Legion::Logging.setup(**logging_settings)).to be(true)
+        expect(Legion::Logging.current_settings).to eq(logging_settings)
+      end
     end
 
     it 'preserves diagnostics for unrelated paths' do
