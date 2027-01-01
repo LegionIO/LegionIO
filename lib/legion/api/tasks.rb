@@ -9,6 +9,14 @@ module Legion
   class API < Sinatra::Base
     module Routes
       module Tasks
+        AUTHENTICATED_PRINCIPAL_SOURCES = {
+          'jwt'      => :jwt,
+          'kerberos' => :kerberos,
+          'api_key'  => :api
+        }.freeze
+        AUTHENTICATION_CONTROL_FIELDS = %i[principal_source principal_authenticated].freeze
+        INVALID_TASK_METADATA = Object.new.freeze
+
         BOUND_CONTROL_FIELDS = %i[
           task_id parent_id master_id relationship_id function_id runner_id chain_id chain_name entry_binding
           attempt_id execution_token token exchange routing_key runner_routing_key route message_type message_id
@@ -35,6 +43,11 @@ module Legion
             runner_class = body.delete(:runner_class)
             function = body.delete(:function)
 
+            supplied_authentication = body.keys.map(&:to_sym) & AUTHENTICATION_CONTROL_FIELDS
+            unless supplied_authentication.empty?
+              halt 422, json_error('invalid_task_metadata', 'Request authentication metadata is supplied by the platform', status_code: 422)
+            end
+
             if runner_class.nil?
               Legion::Logging.warn 'API POST /api/tasks returned 422: runner_class is required'
               halt 422, json_error('missing_field', 'runner_class is required', status_code: 422)
@@ -44,23 +57,9 @@ module Legion
               halt 422, json_error('missing_field', 'function is required', status_code: 422)
             end
 
-            invoke = lambda do |metadata = {}|
-              Legion::Ingress.run(
-                payload: body, runner_class: runner_class, function: function.to_sym,
-                source: 'api', check_subtask: body.fetch(:check_subtask, true),
-                generate_task: body.fetch(:generate_task, true), **metadata
-              )
-            end
-            declaration = Legion::Runner.declared_entry_binding(runner_class: runner_class, function: function)
-            if declaration.is_a?(Hash) && declaration[:required] == true
-              overridden = body.keys.map(&:to_sym) & Legion::API::Routes::Tasks::BOUND_CONTROL_FIELDS
-              payload_binding = body[:payload].is_a?(Hash) && body[:payload][:entry_binding].is_a?(Hash)
-              unless overridden.empty? && !payload_binding
-                halt 422, json_error('invalid_task_metadata', 'Bound task metadata is supplied by the platform', status_code: 422)
-              end
-              result = Legion::API::Routes::Tasks.with_request_context(env: request.env) { |metadata| invoke.call(metadata) }
-            else
-              result = invoke.call
+            result = Legion::API::Routes::Tasks.invoke_task_request(body: body, runner_class: runner_class, function: function, env: request.env)
+            if result.equal?(INVALID_TASK_METADATA)
+              halt 422, json_error('invalid_task_metadata', 'Bound task metadata is supplied by the platform', status_code: 422)
             end
             Legion::Logging.info "API: task invocation #{runner_class}##{function} status=#{result[:status]} task_id=#{result[:task_id]}"
             status_code = Legion::Runner::Outcome.http_status(result: result, success_status: 201)
@@ -74,7 +73,7 @@ module Legion
           end
         end
 
-        def self.with_request_context(env:)
+        def self.with_request_context(env:, verified: false)
           identity = Legion::Identity::Request.from_env(env)
           return yield({}) unless identity
 
@@ -83,7 +82,48 @@ module Legion
           session = Legion::Context::SessionContext.new(user_id: principal, metadata: { project: caller[:project] }.compact)
           metadata = { principal_id: principal, principal_type: caller[:type], originating_principal_id: principal,
                        originating_principal_type: caller[:type], tenant_id: Legion::TenantContext.current }.compact
+          if verified && verified_authenticated_request?(env: env)
+            metadata[:principal_source] = identity.source
+            metadata[:principal_authenticated] = true
+          end
           Legion::Context.with_session(session) { yield metadata }
+        end
+
+        def self.verified_authenticated_request?(env:)
+          identity = Legion::Identity::Request.from_env(env)
+          expected_source = AUTHENTICATED_PRINCIPAL_SOURCES[env['legion.auth_method'].to_s]
+          identity.is_a?(Legion::Identity::Request) && env['legion.auth'].is_a?(Hash) &&
+            expected_source && identity.source == expected_source && valid_principal_id?(identity.principal_id)
+        end
+
+        def self.invoke_task_request(body:, runner_class:, function:, env:)
+          declaration = Legion::Runner.declared_entry_binding(runner_class: runner_class, function: function)
+          if declaration.is_a?(Hash) && declaration[:required] == true
+            return INVALID_TASK_METADATA unless valid_bound_task_metadata?(body: body)
+
+            with_request_context(env: env) { |metadata| run_api_task(body: body, runner_class: runner_class, function: function, metadata: metadata) }
+          elsif verified_authenticated_request?(env: env)
+            with_request_context(env: env, verified: true) do |metadata|
+              run_api_task(body: body, runner_class: runner_class, function: function, metadata: metadata,
+                           verified_request_context: metadata)
+            end
+          else
+            run_api_task(body: body, runner_class: runner_class, function: function)
+          end
+        end
+
+        def self.run_api_task(body:, runner_class:, function:, metadata: {}, verified_request_context: nil)
+          Legion::Ingress.run(
+            payload: body, runner_class: runner_class, function: function.to_sym,
+            source: 'api', check_subtask: body.fetch(:check_subtask, true),
+            generate_task: body.fetch(:generate_task, true), verified_request_context: verified_request_context, **metadata
+          )
+        end
+
+        def self.valid_bound_task_metadata?(body:)
+          overridden = body.keys.map(&:to_sym) & BOUND_CONTROL_FIELDS
+          payload_binding = body[:payload].is_a?(Hash) && body[:payload][:entry_binding].is_a?(Hash)
+          overridden.empty? && !payload_binding
         end
 
         def self.register_member(app)
@@ -128,7 +168,10 @@ module Legion
         end
 
         class << self
-          private :register_collection, :register_member
+          def valid_principal_id?(value)
+            value.is_a?(String) && value.valid_encoding? && !value.strip.empty? && value.bytesize <= 512 && !value.match?(/[[:cntrl:]]/)
+          end
+          private :register_collection, :register_member, :valid_principal_id?
         end
       end
     end

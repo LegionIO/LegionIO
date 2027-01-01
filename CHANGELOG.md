@@ -1,5 +1,10 @@
 # Legion Changelog
 
+## [1.9.104] - 2027-01-01
+
+### Added
+- Carry an already-verified authenticated API principal into unbound local and fleet runner context as an opaque owner key, typed source, and explicit authenticated marker; keep caller-supplied authentication markers out of task invocation metadata.
+
 ## [1.9.103] - 2027-01-01
 
 ### Added

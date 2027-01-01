@@ -13,6 +13,9 @@ module Legion
       success invocation_ref invocation_digest root_function_id chain_id graph_revision scope_ref tenant_id idempotency_key
     ].freeze
     ADMISSION_OPTIONAL_FIELDS = %i[request_revision request_digest].freeze
+    VERIFIED_REQUEST_CONTEXT_FIELDS = %i[
+      principal_id principal_type originating_principal_id originating_principal_type tenant_id principal_source principal_authenticated
+    ].freeze
 
     class PayloadTooLarge < StandardError; end
     class InvalidRunnerClass < StandardError; end
@@ -47,7 +50,7 @@ module Legion
 
       # Normalize and execute via Legion::Runner.run.
       # Returns the runner result hash.
-      def run(payload:, runner_class: nil, function: nil, source: 'unknown', principal: nil, **opts, &) # rubocop:disable Metrics/ParameterLists,Metrics/MethodLength
+      def run(payload:, runner_class: nil, function: nil, source: 'unknown', principal: nil, verified_request_context: nil, **opts, &) # rubocop:disable Metrics/ParameterLists,Metrics/MethodLength
         Legion::Logging.info "[Ingress] run: source=#{source} runner_class=#{runner_class} function=#{function}"
         check_subtask = opts.fetch(:check_subtask, true)
         generate_task = opts.fetch(:generate_task, true)
@@ -111,6 +114,7 @@ module Legion
         end
 
         local_dispatch = local_runner?(rc, function: fn)
+        local_request_context = verified_request_context_for(source: source, context: verified_request_context) if local_dispatch
         if local_dispatch
           Legion::Logging.debug "[Ingress] local execution without task creation: #{rc}.#{fn}"
           check_subtask = false
@@ -130,7 +134,9 @@ module Legion
                 function:      fn,
                 args:          message,
                 check_subtask: false,
-                generate_task: false, &
+                generate_task: false,
+                **local_request_context,
+                &
               )
             else
               Legion::Runner.run(
@@ -230,6 +236,22 @@ module Legion
       end
 
       private
+
+      def verified_request_context_for(source:, context:)
+        return {} unless source.to_s == 'api' && context.is_a?(Hash)
+
+        value = context.slice(*VERIFIED_REQUEST_CONTEXT_FIELDS)
+        return {} unless value[:principal_authenticated] == true
+        return {} unless valid_request_principal?(value[:principal_id]) && value[:principal_id] == value[:originating_principal_id]
+        return {} unless value[:principal_type].is_a?(Symbol) && value[:principal_type] == value[:originating_principal_type]
+        return {} unless %i[jwt kerberos api].include?(value[:principal_source])
+
+        value
+      end
+
+      def valid_request_principal?(value)
+        value.is_a?(String) && value.valid_encoding? && !value.strip.empty? && value.bytesize <= 512 && !value.match?(/[[:cntrl:]]/)
+      end
 
       def admission_hold(reason:)
         { success: false, status: 'task.blocked', reason: reason || :managed_admission_unavailable }

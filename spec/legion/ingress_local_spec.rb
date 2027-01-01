@@ -10,6 +10,10 @@ RSpec.describe 'Ingress local dispatch' do
       def self.action(**args)
         { result: 'local', **args }
       end
+
+      def self.capture_context(**)
+        { context: Legion::Context.current_task_context }
+      end
     end
   end
 
@@ -55,6 +59,52 @@ RSpec.describe 'Ingress local dispatch' do
       expect(result).to include(
         success: true, status: 'task.completed', result: include(result: 'local', key: 'value')
       )
+    end
+
+    it 'retains only the verified API principal context through local Runner dispatch' do
+      stub_const('TestLocalRunner', runner_module)
+      allow(Legion::Extensions).to receive(:local_tasks).and_return([
+                                                                      { runner_module: TestLocalRunner, actor_name: 'test' }
+                                                                    ])
+      verified = {
+        principal_id:               'human:owner-key',
+        principal_type:             :human,
+        originating_principal_id:   'human:owner-key',
+        originating_principal_type: :human,
+        principal_source:           :jwt,
+        principal_authenticated:    true
+      }
+
+      result = Legion::Ingress.run(
+        payload:                  { principal_id: 'caller-supplied', tenant_id: 'caller-tenant' },
+        runner_class:             'TestLocalRunner',
+        function:                 'capture_context',
+        source:                   'api',
+        verified_request_context: verified,
+        **verified
+      )
+
+      expect(result.dig(:result, :context)).to include(verified)
+      expect(result.dig(:result, :context)).not_to have_key(:tenant_id)
+    end
+
+    it 'does not promote caller-supplied ownership fields without verified API context' do
+      stub_const('TestLocalRunner', runner_module)
+      allow(Legion::Extensions).to receive(:local_tasks).and_return([
+                                                                      { runner_module: TestLocalRunner, actor_name: 'test' }
+                                                                    ])
+
+      result = Legion::Ingress.run(
+        payload:      { principal_id: 'caller-supplied', principal_authenticated: true, principal_source: :jwt },
+        runner_class: 'TestLocalRunner',
+        function:     'capture_context',
+        source:       'api'
+      )
+
+      context = result.dig(:result, :context)
+      expect(context).not_to have_key(:principal_id)
+      expect(context).not_to have_key(:principal_authenticated)
+      expect(context).not_to have_key(:principal_source)
     end
   end
 end
