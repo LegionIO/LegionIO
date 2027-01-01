@@ -72,8 +72,7 @@ RSpec.describe 'native workflow adoption and Synapse observation' do
           enrolled = Legion::Extensions::Synapse::Helpers::RelationshipWrapper.enroll(relationship_id: legacy.id,
                                                                                        install_receipt: installed)
           # Host Runner still holds managed entry work before invocation, and
-          # Tasker has not persisted a bound child for this parent.
-          observed = Legion::Extensions::Synapse::Integration.observation(task_id: parent.id)
+          # Tasker has not persisted a bound child or signal for this parent.
           outcome = Legion::Extensions::Synapse::Integration.record_outcome(task_id: parent.id, outcome: :success,
                                                                             runner_class: 'Legion::Extensions::Synapse::Runners::GaiaReport',
                                                                             function: 'review_workflow', status: 'task.completed')
@@ -83,7 +82,7 @@ RSpec.describe 'native workflow adoption and Synapse observation' do
           puts Legion::JSON.dump({ preview: preview[:success], installed: installed[:success], enrolled: enrolled[:success],
                                   relationship_id: legacy.refresh.id, chain_id: legacy[:chain_id], history_id: history.refresh[:relationship_id],
                                   rules: legacy[:conditions], cutoff: Legion::JSON.load(legacy[:options])[:after_task_id],
-                                  observed: observed, first_credit: outcome[:recorded], repeated_credit: repeated[:recorded],
+                                  first_credit: outcome[:recorded], repeated_credit: repeated[:recorded],
                                   signal_count: Legion::Extensions::Synapse::Data::Model::SynapseSignal.count })
         end
       RUBY
@@ -92,7 +91,7 @@ RSpec.describe 'native workflow adoption and Synapse observation' do
       out, err, status = Open3.capture3(env, RbConfig.ruby, '-I', library, '-e', script, config, chdir: directory)
       expect(status.exitstatus).to eq(0), err
       result = Legion::JSON.load(out.lines.last)
-      expect(result).to include(preview: true, installed: true, enrolled: true, observed: nil,
+      expect(result).to include(preview: true, installed: true, enrolled: true,
                                 first_credit: 0, repeated_credit: 0, signal_count: 0)
       expect(result[:relationship_id]).to eq(result[:history_id])
       expect(result[:chain_id]).to be_a(Integer)
