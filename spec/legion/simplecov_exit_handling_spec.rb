@@ -18,7 +18,7 @@ RSpec.describe 'SimpleCov exit handling' do
 
     expect(adapter.previous_error?(0)).to be(false)
     expect { expect(adapter.previous_error?(1)).to be(true) }
-      .to output(/prior exit class=SystemExit status=1/).to_stderr
+      .to output(/prior exit class=SystemExit status=1.*cause_class=/).to_stderr
 
     allow(SimpleCov).to receive(:at_exit).and_return(-> {})
     allow(SimpleCov).to receive(:report_previous_error)

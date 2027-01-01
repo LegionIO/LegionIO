@@ -17,7 +17,11 @@ module Legion
         return unless exception
 
         frame = exception.backtrace&.first
-        warn "[SimpleCov] prior exit class=#{exception.class} status=#{error_exit_status} frame=#{frame}"
+        cause = exception.cause
+        cause_status = cause.status if cause.respond_to?(:status)
+        cause_frame = cause.backtrace&.first if cause
+        warn "[SimpleCov] prior exit class=#{exception.class} status=#{error_exit_status} frame=#{frame} " \
+             "cause_class=#{cause&.class} cause_status=#{cause_status} cause_frame=#{cause_frame}"
       end
     end
   end
