@@ -18,6 +18,14 @@ RSpec.describe Legion::Workflow::Loader do
   end
   after { close_native_workflow_database }
 
+  def adoption_manifest(row:, chain:, conversion:, tenant_id: nil)
+    relationship = native_workflow_definition[:relationships].first
+    relationship.merge!(relationship_id: row.id, conditions: row[:conditions], transformation: row[:transformation], engine: row[:engine],
+                        delay: row[:delay], debug: row[:debug], **conversion)
+    Legion::Workflow::Manifest.new(definition: native_workflow_definition(name: chain[:name], chain_id: chain.id, tenant_id: tenant_id,
+                                                                          active: conversion.fetch(:active), relationships: [relationship]))
+  end
+
   it 'reports invalid definitions and missing requirements before mutation' do
     invalid = Legion::Workflow::Manifest.new(definition: { relationships: [] })
     expect(loader.install(invalid)).to include(success: false, errors: include('name is required'))
@@ -176,6 +184,114 @@ RSpec.describe Legion::Workflow::Loader do
     altered[:relationships].first[:options][:tenant_id] = 'two'
     expect(loader.install(Legion::Workflow::Manifest.new(definition: altered), expected_revision: updated[:revision]))
       .to include(success: false, error: :scope_identity_conflict)
+  end
+
+  it 'adopts an explicit legacy review ID without moving its task history and restores an inactive preimage' do
+    chain = Legion::Data::Model::Chain.create(name: 'native-workflow', active: false)
+    source = Legion::Data::Model::Function.where(name: 'start').first.id
+    target = Legion::Data::Model::Function.where(name: 'finish').first.id
+    original_options = Legion::JSON.dump({ after_task_id: 0 })
+    edge = Legion::Data::Model::Relationship.create(name: 'handoff', trigger_id: source, action_id: target,
+                                                    conditions: '$.ready', transformation: '$.result', engine: nil, delay: 3,
+                                                    relationship_type: 'synapse_review', allow_new_chains: true,
+                                                    active: false, status: 'inactive', options: original_options, debug: true)
+    task = Legion::Data::Model::Task.create(function_id: target, relationship_id: edge.id, tenant_id: 'one',
+                                            status: 'task.completed', payload: 'retained input')
+    task_before = task.values.dup
+    edge_before = edge.values.dup
+    proposed = adoption_manifest(row: edge, chain: chain, tenant_id: 'one',
+                                 conversion: { active: true, relationship_type: 'chain', allow_new_chains: false,
+                                               status: 'active', options: { after_task_id: task.id, tenant_id: 'one' } })
+    revision = loader.status('native-workflow', chain_id: chain.id)[:revision]
+    expect(Legion::Runner).not_to receive(:run)
+    preview = loader.preview(manifest: proposed, expected_revision: revision, activate: true)
+    expect(preview).to include(success: true, chain_id: chain.id, prior_revision: revision)
+    expect(preview[:adopted_before].first[:before]).to include(id: edge.id, chain_id: nil, options: original_options)
+    expect(edge.refresh[:chain_id]).to be_nil
+
+    installed = loader.install(proposed, expected_revision: revision, activate: true)
+    expect(installed).to include(success: true, chain_id: chain.id, relationship_ids: [edge.id])
+    expect(installed[:adopted_before]).to eq(preview[:adopted_before])
+    expect(Legion::Data::Model::Relationship.count).to eq(1)
+    expect(edge.refresh.values).to include(chain_id: chain.id, relationship_type: 'chain', allow_new_chains: false,
+                                           conditions: edge_before[:conditions], transformation: edge_before[:transformation], debug: true)
+    expect(Legion::JSON.load(edge[:options])).to eq(after_task_id: task.id, tenant_id: 'one')
+    expect(task.refresh.values).to eq(task_before)
+    expect(loader.install(proposed, expected_revision: installed[:revision])).to include(success: true, relationship_ids: [edge.id])
+
+    withdrawn = loader.withdraw(name: 'native-workflow', expected_revision: installed[:revision])
+    expect(withdrawn).to include(success: true, active: false)
+    expect(loader.withdraw(name: 'native-workflow', expected_revision: installed[:revision],
+                           adopted_before: installed[:adopted_before])).to include(success: false, error: :revision_conflict)
+    foreign = Legion::JSON.load(Legion::JSON.dump(installed[:adopted_before]))
+    foreign.first[:after][:chain_id] = chain.id + 1
+    expect(loader.withdraw(name: 'native-workflow', expected_revision: withdrawn[:revision],
+                           adopted_before: foreign)).to include(success: false, error: :relationship_identity_conflict)
+    expect(edge.refresh[:chain_id]).to eq(chain.id)
+    restored = loader.withdraw(name: 'native-workflow', expected_revision: withdrawn[:revision],
+                               adopted_before: installed[:adopted_before])
+    expect(restored).to include(success: true, restored_relationship_ids: [edge.id], active: false)
+    expect(edge.refresh.values.except(:updated)).to eq(edge_before.except(:updated))
+    expect(task.refresh.values).to eq(task_before)
+    expect(Legion::Data::Model::Relationship.count).to eq(1)
+  end
+
+  it 'previews a GitHub technical canary conversion but refuses to reactivate an active legacy preimage' do
+    chain = Legion::Data::Model::Chain.create(name: 'native-workflow', active: false)
+    source = Legion::Data::Model::Function.where(name: 'start').first.id
+    target = Legion::Data::Model::Function.where(name: 'finish').first.id
+    edge = Legion::Data::Model::Relationship.create(name: 'handoff', trigger_id: source, action_id: target,
+                                                    relationship_type: 'technical_canary', allow_new_chains: true,
+                                                    active: true, status: 'active', delay: 0)
+    before = edge.values.dup
+    proposed = adoption_manifest(row: edge, chain: chain,
+                                 conversion: { active: false, relationship_type: 'chain', allow_new_chains: false,
+                                               status: 'inactive', options: nil })
+    revision = loader.status('native-workflow', chain_id: chain.id)[:revision]
+    expect(loader.preview(manifest: proposed, expected_revision: revision, activate: false)).to include(success: true)
+    installed = loader.install(proposed, expected_revision: revision, activate: false)
+    expect(installed).to include(success: true, relationship_ids: [edge.id])
+    expect(edge.refresh.values).to include(chain_id: chain.id, relationship_type: 'chain', active: false)
+    expect(loader.withdraw(name: 'native-workflow', expected_revision: installed[:revision],
+                           adopted_before: installed[:adopted_before])).to include(success: false, error: :relationship_identity_conflict)
+    expect(edge.refresh[:chain_id]).to eq(chain.id)
+    expect(installed[:adopted_before].first[:before]).to include(before.slice(:id, :chain_id, :relationship_type, :allow_new_chains, :active))
+  end
+
+  it 'refuses stale, foreign, incomplete and changed legacy relationship adoption before mutation' do
+    chain = Legion::Data::Model::Chain.create(name: 'native-workflow', active: false)
+    other = Legion::Data::Model::Chain.create(name: 'other-workflow', active: false)
+    source = Legion::Data::Model::Function.where(name: 'start').first.id
+    target = Legion::Data::Model::Function.where(name: 'finish').first.id
+    edge = Legion::Data::Model::Relationship.create(name: 'handoff', trigger_id: source, action_id: target,
+                                                    conditions: '$.ready', relationship_type: 'synapse_review',
+                                                    allow_new_chains: true, active: false, status: 'inactive', delay: 0,
+                                                    options: Legion::JSON.dump({ after_task_id: 7 }))
+    proposed = adoption_manifest(row: edge, chain: chain,
+                                 conversion: { active: true, relationship_type: 'chain', allow_new_chains: false,
+                                               status: 'active', options: { after_task_id: 8 } })
+    before = edge.values.dup
+    revision = loader.status('native-workflow', chain_id: chain.id)[:revision]
+    expect(loader.preview(manifest: proposed, expected_revision: 'stale')).to include(success: false, error: :revision_conflict)
+    incomplete = proposed.definition
+    incomplete[:relationships].first.delete(:conditions)
+    expect(loader.preview(manifest: Legion::Workflow::Manifest.new(definition: incomplete), expected_revision: revision))
+      .to include(success: false, error: :relationship_identity_conflict)
+    altered = proposed.definition
+    altered[:relationships].first[:conditions] = '$.different'
+    expect(loader.install(Legion::Workflow::Manifest.new(definition: altered), expected_revision: revision))
+      .to include(success: false, error: :relationship_identity_conflict)
+    decreased = proposed.definition
+    decreased[:relationships].first[:options][:after_task_id] = 6
+    expect(loader.preview(manifest: Legion::Workflow::Manifest.new(definition: decreased), expected_revision: revision))
+      .to include(success: false, error: :relationship_identity_conflict)
+    missing_chain = proposed.definition.merge(chain_id: nil)
+    expect(loader.preview(manifest: Legion::Workflow::Manifest.new(definition: missing_chain), expected_revision: revision))
+      .to include(success: false, error: :relationship_identity_conflict)
+    edge.update(chain_id: other.id)
+    expect(loader.preview(manifest: proposed, expected_revision: revision)).to include(success: false, error: :relationship_identity_conflict)
+    edge.update(chain_id: nil)
+    expect(edge.refresh.values).to eq(before)
   end
 
   it 'preserves disabled state unless activation is explicitly requested' do

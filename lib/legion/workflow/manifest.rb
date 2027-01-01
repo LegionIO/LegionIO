@@ -29,6 +29,10 @@ module Legion
         copy_value(value: @definition.merge(relationships: relationships, settings: settings))
       end
 
+      def supplied_relationship_fields(index:, **)
+        @definition.fetch(:relationships).fetch(index).keys
+      end
+
       def valid?
         errors.empty?
       end

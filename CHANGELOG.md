@@ -1,5 +1,11 @@
 # Legion Changelog
 
+## [1.9.94] - 2027-01-01
+
+### Fixed
+- Adopt explicitly identified unchained relationships into named workflows on the original row, preserving task history and refusing undeclared rule or scope changes.
+- Return the bounded adoption preimage and restore an originally inactive row through native revision-checked withdrawal after the named chain is inactive.
+
 ## [1.9.93] - 2027-01-01
 
 ### Fixed

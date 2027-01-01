@@ -21,7 +21,7 @@ module Legion
       end
 
       CONFIG_FIELDS = %i[id chain_id trigger_id action_id name conditions transformation engine delay allow_new_chains active status relationship_type
-                         options].freeze
+                         options debug].freeze
       SCOPE_FIELDS = %i[tenant_id scope scope_kind scope_ref].freeze
 
       def preview(manifest:, expected_revision: nil, activate: nil, **)
@@ -56,8 +56,10 @@ module Legion
           invalidate_after_commit(model: Legion::Data::Model::Relationship, ids: plan[:previous_ids] + ids)
           invalidate_after_commit(model: Legion::Data::Model::Chain, ids: [chain[:id]])
           stored = stored_graph(chain: Legion::Data::Model::Chain.where(id: chain[:id]).first)
-          { success: true, chain_id: chain[:id], relationship_ids: ids, definition_digest: plan[:definition_digest],
-            revision: graph_digest(value: stored), active: plan[:active] }
+          result = { success: true, chain_id: chain[:id], relationship_ids: ids, definition_digest: plan[:definition_digest],
+                     revision: graph_digest(value: stored), active: plan[:active] }
+          result[:adopted_before] = plan[:adopted_before] unless plan[:adopted_before].empty?
+          result
         end
       rescue InvalidGraph => e
         graph_failure(error: e)
@@ -66,7 +68,7 @@ module Legion
         { success: false, error: :storage_failure }
       end
 
-      def withdraw(name:, expected_revision:, **)
+      def withdraw(name:, expected_revision:, adopted_before: nil, **)
         raise InvalidGraph, :revision_required unless expected_revision.is_a?(String) && !expected_revision.empty?
 
         graph_transaction(name: name) do
@@ -74,6 +76,13 @@ module Legion
           raise InvalidGraph, :not_found unless chain
 
           verify_revision!(chain: chain, expected_revision: expected_revision)
+          unless adopted_before.nil?
+            restored = restore_adopted_relationships!(chain: chain, adopted_before: adopted_before)
+            current = Legion::Data::Model::Chain.where(id: chain[:id]).first
+            next({ success: true, chain_id: chain[:id], relationship_ids: relationships(chain: current).map { |row| row[:id] },
+                   restored_relationship_ids: restored, revision: graph_digest(value: stored_graph(chain: current)), active: false })
+          end
+
           ids = relationships(chain: chain).map { |row| row[:id] }
           Legion::Data::Model::Relationship.where(chain_id: chain[:id]).update(active: false)
           Legion::Data::Model::Chain.where(id: chain[:id]).update(active: false)
@@ -364,7 +373,8 @@ module Legion
         raise InvalidGraph.new(:invalid_definition, errors: ['activate must be boolean']) unless [nil, true, false].include?(activate)
 
         chain = resolve_chain(name: manifest.name, chain_id: manifest.chain_id, lock: lock)
-        prior = verify_revision!(chain: chain, expected_revision: expected_revision || manifest.expected_revision)
+        requested_revision = expected_revision || manifest.expected_revision
+        prior = verify_revision!(chain: chain, expected_revision: requested_revision)
         rows = chain ? relationships(chain: chain) : []
         explicit_active = !activate.nil? || !manifest.active.nil?
         active = activate.nil? ? manifest.active : activate
@@ -384,11 +394,23 @@ module Legion
           seen << identity
           values = relationship_values(relationship: relationship, row: row, scope: scope,
                                        active: active, explicit_active: explicit_active)
+          if row && row[:chain_id].nil?
+            validate_unchained_adoption!(manifest: manifest, index: index, row: row, values: values,
+                                         graph: { chain: chain, scope: scope, requested_revision: requested_revision })
+          end
           { row: row, values: values.merge(trigger_id: trigger, action_id: action) }
+        end
+        adopted_before = planned.filter_map do |entry|
+          row = entry[:row]
+          next unless row && row[:chain_id].nil?
+
+          before = relationship_config(row: row)
+          { before: before, after: before.merge(entry[:values].slice(*CONFIG_FIELDS), chain_id: chain[:id]) }
         end
         digest = graph_digest(value: { definition: prepared[:definition].except(:expected_revision), activation: activate,
                                       endpoints: planned.map { |entry| entry[:values].slice(:trigger_id, :action_id) } })
-        { chain: chain, prior_revision: prior, previous_ids: rows.map { |row| row[:id] }, relationships: planned, definition_digest: digest, active: active }
+        { chain: chain, prior_revision: prior, previous_ids: rows.map { |row| row[:id] }, relationships: planned,
+          adopted_before: adopted_before, definition_digest: digest, active: active }
       end
 
       def resolve_endpoint!(reference:, kind:, index:)
@@ -418,6 +440,9 @@ module Legion
                   else
                     rows.select { |row| row[:name].nil? && row[:trigger_id] == trigger && row[:action_id] == action }
                   end
+        if relationship[:relationship_id] && matches.empty?
+          matches = Legion::Data::Model::Relationship.where(id: relationship[:relationship_id], chain_id: nil).all
+        end
         raise InvalidGraph, :relationship_identity_conflict if relationship[:relationship_id] && matches.empty?
         raise InvalidGraph, :relationship_ambiguous if matches.size > 1
 
@@ -425,6 +450,84 @@ module Legion
         raise InvalidGraph, :endpoint_identity_conflict if row && (row[:trigger_id] != trigger || row[:action_id] != action)
 
         row
+      end
+
+      def relationship_config(row:)
+        portable_value(value: row.values.slice(*CONFIG_FIELDS))
+      end
+
+      def validate_unchained_adoption!(manifest:, index:, row:, values:, graph:)
+        relationship = manifest.relationships[index]
+        required = %i[name conditions transformation engine delay relationship_type allow_new_chains options debug active status]
+        supplied = manifest.supplied_relationship_fields(index: index)
+        unless graph[:chain] && manifest.chain_id == graph[:chain][:id] &&
+               graph[:requested_revision].is_a?(String) && !graph[:requested_revision].empty? &&
+               (required - supplied).empty?
+          raise InvalidGraph, :relationship_identity_conflict
+        end
+
+        %i[name conditions transformation engine delay].each do |field|
+          raise InvalidGraph, :relationship_identity_conflict unless row[field] == values[field]
+        end
+        raise InvalidGraph, :relationship_identity_conflict unless row[:debug] == relationship[:debug]
+
+        previous = row[:options] ? decoded_options(value: row[:options]) : {}
+        requested = portable_value(value: (relationship[:options] || {}).merge(graph[:scope]))
+        validate_adoption_options!(previous: previous, requested: requested)
+        values[:options] = row[:options] if previous == requested
+      end
+
+      def validate_adoption_options!(previous:, requested:)
+        allowed = SCOPE_FIELDS + [:after_task_id]
+        unless previous.is_a?(Hash) && requested.is_a?(Hash) && ((previous.keys | requested.keys) - allowed).empty?
+          raise InvalidGraph, :relationship_identity_conflict
+        end
+
+        SCOPE_FIELDS.each do |field|
+          next unless previous.key?(field)
+
+          raise InvalidGraph, :scope_identity_conflict unless requested.key?(field) && previous[field] == requested[field]
+        end
+        return unless previous.key?(:after_task_id) || requested.key?(:after_task_id)
+
+        old_cutoff = previous[:after_task_id]
+        new_cutoff = requested[:after_task_id]
+        unless new_cutoff.is_a?(Integer) && !new_cutoff.negative? &&
+               (!previous.key?(:after_task_id) || (old_cutoff.is_a?(Integer) && !old_cutoff.negative? && new_cutoff >= old_cutoff))
+          raise InvalidGraph, :relationship_identity_conflict
+        end
+      end
+
+      def restore_adopted_relationships!(chain:, adopted_before:)
+        unless chain[:active] == false && adopted_before.is_a?(Array) && !adopted_before.empty? &&
+               adopted_before.all? { |entry| entry.is_a?(Hash) && entry.keys.sort == %i[after before] }
+          raise InvalidGraph, :relationship_identity_conflict
+        end
+
+        ids = adopted_before.map { |entry| entry[:before].is_a?(Hash) && entry[:before][:id] }
+        raise InvalidGraph, :relationship_identity_conflict unless ids.all?(Integer) && ids.uniq == ids
+
+        adopted_before.each do |entry|
+          before = entry[:before]
+          after = entry[:after]
+          unless after.is_a?(Hash) && before.keys == after.keys && (before.keys - CONFIG_FIELDS).empty? &&
+                 before[:chain_id].nil? && before[:active] == false && after[:chain_id] == chain[:id] &&
+                 before.values_at(:id, :name, :trigger_id, :action_id, :conditions, :transformation, :engine, :delay, :debug) ==
+                 after.values_at(:id, :name, :trigger_id, :action_id, :conditions, :transformation, :engine, :delay, :debug)
+            raise InvalidGraph, :relationship_identity_conflict
+          end
+
+          old_options = before[:options] ? decoded_options(value: before[:options]) : {}
+          new_options = after[:options] ? decoded_options(value: after[:options]) : {}
+          validate_adoption_options!(previous: old_options, requested: new_options)
+          row = Legion::Data::Model::Relationship.where(id: before[:id], chain_id: chain[:id]).first
+          current = relationship_config(row: row) if row
+          raise InvalidGraph, :relationship_identity_conflict unless row && row[:active] == false && current.except(:active) == after.except(:active)
+
+          update_record(model: Legion::Data::Model::Relationship, record: row, values: before.except(:id))
+          invalidate_after_commit(model: Legion::Data::Model::Relationship, ids: [row[:id]])
+        end
+        ids
       end
 
       def relationship_values(relationship:, row:, scope:, active:, explicit_active:)
@@ -458,6 +561,7 @@ module Legion
         requested = portable_value(value: (supplied || {}).merge(scope))
         SCOPE_FIELDS.each do |field|
           next unless row && requested.key?(field)
+          next if row[:chain_id].nil? && !previous.key?(field)
           raise InvalidGraph, :scope_identity_conflict unless previous[field] == requested[field]
         end
         Legion::JSON.dump(deep_merge_options(previous: previous, changes: requested))
@@ -481,7 +585,9 @@ module Legion
       def apply_relationship_plan(chain:, plan:)
         ids = plan[:relationships].map do |entry|
           if entry[:row]
-            update_record(model: Legion::Data::Model::Relationship, record: entry[:row], values: entry[:values])
+            values = entry[:values]
+            values = values.merge(chain_id: chain[:id]) if entry[:row][:chain_id].nil?
+            update_record(model: Legion::Data::Model::Relationship, record: entry[:row], values: values)
             entry[:row][:id]
           else
             Legion::Data::Model::Relationship.insert(**entry[:values], chain_id: chain[:id])
@@ -497,9 +603,12 @@ module Legion
       end
 
       def preview_receipt(plan:)
-        { success: true, definition_digest: plan[:definition_digest], prior_revision: plan[:prior_revision],
-          chain_id: plan[:chain]&.[](:id), relationships: plan[:relationships].map { |entry| entry[:values].merge(relationship_id: entry[:row]&.[](:id)) },
-          active: plan[:active], errors: [] }
+        relationships = plan[:relationships].map { |entry| entry[:values].merge(relationship_id: entry[:row]&.[](:id)) }
+        result = { success: true, definition_digest: plan[:definition_digest], prior_revision: plan[:prior_revision],
+                   chain_id: plan[:chain]&.[](:id), relationships: relationships,
+                   active: plan[:active], errors: [] }
+        result[:adopted_before] = plan[:adopted_before] unless plan[:adopted_before].empty?
+        result
       end
 
       def validate_engine!(engine:)
