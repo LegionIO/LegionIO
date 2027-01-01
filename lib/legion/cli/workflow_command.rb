@@ -181,7 +181,7 @@ module Legion
           result = Legion::Workflow::Loader.new.status(name)
 
           if result[:success]
-            if options[:json]
+            if json_mode?
               out.json(result)
             else
               puts "Workflow: #{result[:name]} (chain_id=#{result[:chain_id]})"
@@ -293,6 +293,10 @@ module Legion
 
         def formatter
           @formatter ||= Output::Formatter.new(json: options[:json], color: !options[:no_color])
+        end
+
+        def json_mode?
+          options[:json] || parent_options&.[](:json)
         end
 
         def with_data

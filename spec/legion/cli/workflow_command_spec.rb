@@ -52,6 +52,21 @@ RSpec.describe Legion::CLI::Workflow do
     expect(loader).to have_received(:preview).with(manifest: a_kind_of(Legion::Workflow::Manifest), expected_revision: nil, activate: nil)
   end
 
+  it 'emits the existing Loader status hash when JSON is inherited from the parent command' do
+    cli = described_class.new([], { json: false })
+    output = double('formatter', json: nil)
+    result = { success: true, name: 'native-workflow', chain_id: 41, active: false, revision: 'a' * 64, relationships: [] }
+    loader = instance_double(Legion::Workflow::Loader, status: result)
+    allow(cli).to receive(:formatter).and_return(output)
+    allow(cli).to receive(:parent_options).and_return(json: true)
+    allow(Legion::Workflow::Loader).to receive(:new).and_return(loader)
+    expect(cli).to receive(:with_data).and_yield
+
+    cli.status('native-workflow')
+
+    expect(output).to have_received(:json).with(result)
+  end
+
   it 'defaults to list' do
     expect(described_class.default_command).to eq('list')
   end

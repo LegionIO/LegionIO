@@ -1,5 +1,10 @@
 # Legion Changelog
 
+## [1.9.96] - 2027-01-01
+
+### Fixed
+- Preserve inherited JSON output for `workflow status NAME`, exposing the existing Loader status receipt including its stored revision and chain identity without changing table output.
+
 ## [1.9.95] - 2027-01-01
 
 ### Fixed
