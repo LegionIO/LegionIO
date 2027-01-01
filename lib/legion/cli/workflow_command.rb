@@ -2,6 +2,7 @@
 
 require 'legion/cli/connection'
 require 'legion/cli/output'
+require 'legion/json'
 require 'legion/logging/helper'
 require 'thor'
 
@@ -17,6 +18,9 @@ module Legion
       class_option :json, type: :boolean, default: false, desc: 'Output as JSON'
       class_option :no_color, type: :boolean, default: false, desc: 'Disable color output'
       class_option :config_dir, type: :string, desc: 'Config directory path'
+
+      RECEIPT_MAX_BYTES = 64 * 1024
+      RECEIPT_KEYS = %i[active adopted_before chain_id definition_digest relationship_ids revision success].freeze
 
       check_unknown_options! only: [:github_eval]
 
@@ -99,13 +103,17 @@ module Legion
 
       desc 'withdraw NAME', 'Deactivate the existing workflow identities and retain history'
       option :expected_revision, type: :string, required: true, desc: 'Current stored graph revision from status or preview'
+      option :adopted_before_file, type: :string,
+                                   desc: 'Local JSON Loader install receipt used to restore an inactive adopted relationship'
       def withdraw(name, **)
         out = formatter
         with_data do
           require 'legion/workflow/loader'
 
-          result = Legion::Workflow::Loader.new.withdraw(name: name, expected_revision: options[:expected_revision])
-          options[:json] ? out.json(result) : out.detail(result)
+          loader = Legion::Workflow::Loader.new
+          adopted_before = adopted_before_from_file(name: name, loader: loader) if options[:adopted_before_file]
+          result = loader.withdraw(name: name, expected_revision: options[:expected_revision], adopted_before: adopted_before)
+          json_mode? ? out.json(result) : out.detail(result)
           raise SystemExit, 1 unless result[:success]
         end
       end
@@ -178,6 +186,58 @@ module Legion
             out.error("Workflow '#{name}' not found")
             raise SystemExit, 1
           end
+        end
+      end
+
+      no_commands do
+        def adopted_before_from_file(name:, loader:)
+          path = options[:adopted_before_file]
+          raise Legion::CLI::Error, 'adopted-before receipt must be a local file' unless path.is_a?(String) && ::File.file?(path)
+          raise Legion::CLI::Error, 'adopted-before receipt exceeds 64 KiB' if ::File.size(path) > RECEIPT_MAX_BYTES
+
+          receipt = Legion::JSON.load(::File.read(path))
+          validate_adopted_before_receipt!(receipt: receipt, name: name, loader: loader)
+          receipt.fetch(:adopted_before)
+        rescue Legion::JSON::ParseError
+          raise Legion::CLI::Error, 'adopted-before receipt must contain one JSON object'
+        rescue Errno::ENOENT, Errno::EACCES, Errno::EISDIR
+          raise Legion::CLI::Error, 'adopted-before receipt must be a readable local file'
+        end
+
+        def validate_adopted_before_receipt!(receipt:, name:, loader:)
+          unless receipt.is_a?(Hash) && receipt.keys.sort == RECEIPT_KEYS && receipt[:success] == true && receipt[:active] == true &&
+                 receipt[:chain_id].is_a?(Integer) && receipt[:chain_id].positive? && receipt[:relationship_ids].is_a?(Array) &&
+                 receipt[:relationship_ids].all? { |id| id.is_a?(Integer) && id.positive? } &&
+                 receipt[:relationship_ids].uniq == receipt[:relationship_ids] && canonical_digest?(receipt[:definition_digest]) &&
+                 canonical_digest?(receipt[:revision])
+            raise Legion::CLI::Error, 'adopted-before receipt is not an exact successful Loader install receipt'
+          end
+
+          adopted = receipt[:adopted_before]
+          unless adopted.is_a?(Array) && adopted.size == receipt[:relationship_ids].size &&
+                 adopted.map { |entry| valid_adopted_before_entry?(entry: entry, chain_id: receipt[:chain_id]) }.all? &&
+                 adopted.map { |entry| entry.dig(:before, :id) }.sort == receipt[:relationship_ids].sort
+            raise Legion::CLI::Error, 'adopted-before receipt does not describe the installed relationship rows'
+          end
+
+          current = loader.status(name)
+          return if current[:success] == true && current[:chain_id] == receipt[:chain_id] && current[:revision] == options[:expected_revision]
+
+          raise Legion::CLI::Error, 'adopted-before receipt does not match the current workflow revision'
+        end
+
+        def valid_adopted_before_entry?(entry:, chain_id:)
+          before = entry[:before] if entry.is_a?(Hash) && entry.keys.sort == %i[after before]
+          after = entry[:after] if entry.is_a?(Hash)
+          fields = Legion::Workflow::Loader::CONFIG_FIELDS
+          before.is_a?(Hash) && after.is_a?(Hash) && before.keys.sort == fields.sort && after.keys.sort == fields.sort &&
+            before[:id].is_a?(Integer) && before[:id].positive? && before[:chain_id].nil? && before[:active] == false &&
+            after[:id] == before[:id] && after[:chain_id] == chain_id && after[:relationship_type] == 'chain' &&
+            after[:allow_new_chains] == false
+        end
+
+        def canonical_digest?(value)
+          value.is_a?(String) && value.match?(/\A[0-9a-f]{64}\z/)
         end
       end
 

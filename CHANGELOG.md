@@ -1,5 +1,10 @@
 # Legion Changelog
 
+## [1.9.99] - 2027-01-01
+
+### Fixed
+- Restore an inactive same-row adopted relationship only through the native Loader withdrawal path with its validated local install receipt and current revision.
+
 ## [1.9.98] - 2027-01-01
 
 ### Fixed
