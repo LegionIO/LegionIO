@@ -55,7 +55,10 @@ class DialogueReview < ClientRestart
       end
 
       signals = signal ? [signal.merge(alternative: '', evidence: human)] : []
-      Legion::JSON.dump({ domain: 'release_review', topic: '', cues: [], relevant_ids: [], preferences: [], signals: signals, concepts: [] })
+      Legion::JSON.dump(
+        { domain: 'release_review', topic: '', cues: [], relevant_ids: [], preferences: [], signals: signals, concepts: [],
+          direction: { check: '', countercheck: '', evidence: '', ref: '' } }
+      )
     end
 
     def interpret_signal(input:)

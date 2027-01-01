@@ -1,5 +1,10 @@
 # Legion Changelog
 
+## [1.9.98] - 2027-01-01
+
+### Fixed
+- Persist a canonical terminal outcome receipt from the verified native Task claim before publishing its event, carrying the bounded event ID and task reference through the existing observer without changing legacy untracked outcomes.
+
 ## [1.9.97] - 2027-01-01
 
 ### Changed

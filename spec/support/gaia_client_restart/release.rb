@@ -55,7 +55,10 @@ class ReleaseReview < ColdstartReview
         return Legion::JSON.dump({ checks: checks })
       end
 
-      result = { domain: TASK, topic: 'release', cues: ['release'], relevant_ids: [], preferences: [], signals: [], concepts: [] }
+      result = {
+        domain: TASK, topic: 'release', cues: ['release'], relevant_ids: [], preferences: [], signals: [], concepts: [],
+        direction: { check: '', countercheck: '', evidence: '', ref: '' }
+      }
       result[:signals] << preference.merge(alternative: '', evidence: human) if focus
       Legion::JSON.dump(result)
     end

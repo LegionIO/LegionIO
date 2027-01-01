@@ -16,7 +16,8 @@ RSpec.describe Legion::Runner, 'managed execution claims' do
   end
 
   around do |example|
-    Legion::Settings.with_overlay(data: { connected: true }, transport: Legion::Service::Settings.transport) { example.run }
+    Legion::Settings.with_overlay(data:      { connected: true, adapter: 'sqlite', creds: { database: 'managed-claim' } },
+                                  transport: Legion::Service::Settings.transport) { example.run }
   ensure
     database.disconnect
   end
@@ -102,13 +103,29 @@ RSpec.describe Legion::Runner, 'managed execution claims' do
       @task.update(status: 'task.running', payload: Legion::JSON.dump(claimed_payload))
       claim
     end
+    events = []
+    allow(Legion::Events).to receive(:emit) { |name, **event| events << [name, event] }
 
     response = deliver
 
     expect(response).to include(success: true, status: 'task.completed')
     expect(response.dig(:result, :context)).to include(attempt_id: 'attempt-1', execution_token: 'token-1')
     expect(@task.refresh[:status]).to eq('task.completed')
-    expect(Legion::JSON.load(@task[:payload])[:execution]).to eq(claim.slice(:attempt_id, :execution_token))
+    payload = Legion::JSON.load(@task[:payload])
+    expect(payload[:execution]).to eq(claim.slice(:attempt_id, :execution_token))
+    scope = Digest::SHA256.hexdigest(Legion::JSON.dump(%w[sqlite managed-claim tenant]))
+    receipt = payload.fetch(:outcome_event)
+    expect(receipt).to eq(
+      event_id: Digest::SHA256.hexdigest(Legion::JSON.dump([scope, @task.id, 'attempt-1', 'task.completed'])),
+      task_reference: { task_id: @task.id, attempt_id: 'attempt-1', scope_sha256: scope }, status: 'task.completed'
+    )
+    expect(Legion::Runner::Status.persisted_outcome_receipt(task: @task, status: 'task.completed')).to eq(receipt)
+    expect(events).to have_attributes(size: 1)
+    expect(events.first.first).to eq('task.completed')
+    expect(events.first.last).to include(receipt.except(:status), status: 'task.completed')
+
+    expect(deliver).to include(success: false, status: 'task.skipped')
+    expect(events).to have_attributes(size: 1)
   end
 
   it 'holds a duplicate claim response without invoking or completing the runner' do

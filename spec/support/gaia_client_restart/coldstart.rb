@@ -48,10 +48,13 @@ class ColdstartReview < ClientRestart
       end
 
       result = { domain: 'general', topic: 'orchard', cues: ['orchard'], relevant_ids: [], preferences: [], signals: [], concepts: [] }
+      result[:direction] = { check: '', countercheck: '', evidence: '', ref: '' } if [REQUEST, WITHDRAW].include?(human)
       if human == REQUEST
         result[:concepts] = TOPICS.map do |topic|
           { kind: 'need', action: 'assert', scope: 'standing', topic: topic, value: "Seasonal orchard #{topic}",
-            ref: '', cues: [topic], source: 'explicit', confidence: 0.99, evidence: "I need a reliable #{topic} for the orchard every season." }
+            ref: '', cues: [topic], source: 'explicit', confidence: 0.99, evidence: "I need a reliable #{topic} for the orchard every season.",
+            approach: '', evidence_requirement: { source_phrase: '', coverage: 'none', evidence: '', references: [] },
+            review_requirement: { kind: 'none', claim: '', evidence: '' }, deliverable_requirement: [] }
         end
       elsif human == CONFIRM && input[:clarification]
         ref = input[:clarification].fetch(:ref)
@@ -61,7 +64,9 @@ class ColdstartReview < ClientRestart
         ref = item.fetch(:ref)
         result[:relevant_ids] = [ref]
         result[:concepts] << { kind: 'need', action: 'forget', scope: 'standing', ref: ref, topic: '', value: '',
-                               cues: [TOPICS.first], source: 'explicit', confidence: 0.99, evidence: human }
+                               cues: [TOPICS.first], source: 'explicit', confidence: 0.99, evidence: human, approach: '',
+                               evidence_requirement: { source_phrase: '', coverage: 'none', evidence: '', references: [] },
+                               review_requirement: { kind: 'none', claim: '', evidence: '' }, deliverable_requirement: [] }
       end
       Legion::JSON.dump(result)
     end

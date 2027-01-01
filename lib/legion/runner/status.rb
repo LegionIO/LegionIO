@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'digest/sha2'
 require 'legion/json'
 require 'legion/logging/helper'
 require 'legion/service/settings'
@@ -11,6 +12,8 @@ require 'timeout'
 module Legion
   module Runner
     module Status
+      TERMINAL_OUTCOME_STATUSES = %w[task.completed task.failed task.exception].freeze
+
       extend Legion::Logging::Helper
       extend Legion::Transport::Task::Protocol::Helper
 
@@ -248,7 +251,12 @@ module Legion
 
         changes = opts.slice(:payload, :function_args)
         canonical_payload = canonical_task_payload(task: task)
-        changes[:payload] = preserved_binding_payload(saved: canonical_payload, value: changes[:payload]) if canonical_payload && changes.key?(:payload)
+        receipt = terminal_outcome_receipt(task: task, status: status, scope: scope, options: opts)
+        if receipt
+          changes[:payload] = payload_with_outcome_receipt(saved: canonical_payload, value: changes[:payload], receipt: receipt)
+        elsif canonical_payload && changes.key?(:payload)
+          changes[:payload] = preserved_binding_payload(saved: canonical_payload, value: changes[:payload])
+        end
         result = opts[:results]
         changes[:results] = result if result.is_a?(Hash) && !Legion::TaskOutcomeObserver.private_outcome?(payload: result)
         changes.transform_values! { |value| value.is_a?(String) ? value : Legion::JSON.dump(value) }
@@ -265,6 +273,51 @@ module Legion
         task
       end
       private_class_method :write_status
+
+      def self.persisted_outcome_receipt(task:, status:, **)
+        return unless task.is_a?(Sequel::Model) && terminal_outcome_status?(status: status) && task[:status] == status
+
+        payload = canonical_task_payload(task: task)
+        execution = committed_execution_claim(task: task)
+        return unless payload && execution.is_a?(Hash)
+
+        receipt = terminal_outcome_receipt_for(task: task, status: status, execution: execution)
+        receipt if payload[:outcome_event] == receipt
+      end
+
+      def self.terminal_outcome_receipt(task:, status:, scope:, options:, **)
+        return unless terminal_outcome_status?(status: status) && options[:runner_outcome].is_a?(Hash)
+
+        execution = committed_execution_claim(task: task)
+        return unless execution.is_a?(Hash) && execution_claim_matches?(claim: execution, task: task, token: scope[:token], scope: scope)
+
+        terminal_outcome_receipt_for(task: task, status: status, execution: execution)
+      end
+      private_class_method :terminal_outcome_receipt
+
+      def self.terminal_outcome_receipt_for(task:, status:, execution:)
+        attempt_id = execution[:attempt_id]
+        return unless attempt_id.is_a?(String) && attempt_id.ascii_only? && attempt_id.match?(/\A[A-Za-z0-9_.:-]{1,128}\z/)
+
+        scope_sha256 = task_scope_sha256(task: task)
+        reference = { task_id: task[:id], attempt_id: attempt_id.dup.freeze, scope_sha256: scope_sha256 }.freeze
+        event_id = Digest::SHA256.hexdigest(Legion::JSON.dump([scope_sha256, task[:id], attempt_id, status]))
+        { event_id: event_id.freeze, task_reference: reference, status: status.dup.freeze }.freeze
+      end
+      private_class_method :terminal_outcome_receipt_for
+
+      def self.task_scope_sha256(task:)
+        data = Legion::Settings[:data]
+        credentials = data[:creds]
+        database = credentials.is_a?(Hash) ? credentials[:database] : nil
+        Digest::SHA256.hexdigest(Legion::JSON.dump([data[:adapter].to_s, database.to_s, task[:tenant_id].to_s]))
+      end
+      private_class_method :task_scope_sha256
+
+      def self.terminal_outcome_status?(status:)
+        TERMINAL_OUTCOME_STATUSES.include?(status)
+      end
+      private_class_method :terminal_outcome_status?
 
       def self.bound_task_payload(task:)
         saved = canonical_task_payload(task: task)
@@ -286,7 +339,7 @@ module Legion
         replacement = task_payload(value: value)
         raise ArgumentError, 'bound task payload must remain an object' unless replacement.is_a?(Hash)
 
-        %i[entry_binding message_type options publication execution].each do |field|
+        %i[entry_binding message_type options publication execution outcome_event].each do |field|
           next unless replacement.key?(field)
           next if replacement[field] == saved[field]
 
@@ -295,6 +348,15 @@ module Legion
         saved.merge(replacement)
       end
       private_class_method :preserved_binding_payload
+
+      def self.payload_with_outcome_receipt(saved:, value:, receipt:)
+        payload = value ? preserved_binding_payload(saved: saved, value: value) : saved
+        existing = payload[:outcome_event]
+        raise ArgumentError, 'terminal outcome receipt cannot be replaced by a status update' if existing && existing != receipt
+
+        payload.merge(outcome_event: receipt)
+      end
+      private_class_method :payload_with_outcome_receipt
 
       def self.generate_task_id(runner_class:, function:, status: 'task.queued', **opts)
         log.debug "[Status] generate_task_id: #{runner_class}##{function} status=#{status}"

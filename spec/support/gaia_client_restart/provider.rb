@@ -10,6 +10,7 @@ class ReviewProvider
   MODEL = 'release-fixture'
   REPLY = 'Review recorded.'
   TURN_HEADER = "\n\n[GAIA context for this user turn only. Optional host guidance. User instructions take precedence.]\n"
+  GAIA_JSON_INSTRUCTION = 'Return only one JSON object, with no Markdown or commentary. It must satisfy this schema:'
   attr_reader :requests, :interpretations
   attr_accessor :after_text, :repeat_terminal, :fail_provider
 
@@ -29,7 +30,8 @@ class ReviewProvider
 
   # The provider interface receives an ordered array as its first argument.
   def chat(messages, model:, params: nil, tools: nil, **)
-    if params&.response_format&.dig(:type).to_s == 'json_schema'
+    gaia_chat = gaia_reasoning_chat?(messages: messages)
+    if params&.response_format&.dig(:type).to_s == 'json_schema' || gaia_chat
       text = interpretation(messages: messages)
     else
       captured = messages.map { |message| [message.role, message.text.to_s.dup.freeze].freeze }.freeze
@@ -84,9 +86,21 @@ class ReviewProvider
     @interpretations << input
     human = input.fetch(:human)
     kind, scope, topic, value = GaiaConversationSmoke::Model::FACTS.fetch(human)
-    item = { kind: kind, action: 'assert', scope: scope, topic: topic, value: value, ref: '', cues: [topic],
-             source: 'explicit', confidence: 0.96, evidence: human }
-    Legion::JSON.dump({ domain: 'general', topic: topic, cues: [topic], relevant_ids: [], preferences: [], signals: [], concepts: [item] })
+    item = {
+      kind: kind, action: 'assert', scope: scope, topic: topic, value: value, ref: '', cues: [topic], source: 'explicit', confidence: 0.96,
+      evidence: human, approach: '', evidence_requirement: { source_phrase: '', coverage: 'none', evidence: '', references: [] },
+      review_requirement: { kind: 'none', claim: '', evidence: '' }, deliverable_requirement: []
+    }
+    Legion::JSON.dump(
+      { domain: 'general', topic: topic, cues: [topic], relevant_ids: [], preferences: [], signals: [], concepts: [item],
+        direction: { check: '', countercheck: '', evidence: '', ref: '' } }
+    )
+  end
+
+  def gaia_reasoning_chat?(messages:)
+    Array(messages).any? do |message|
+      message.role.to_sym == :system && message.text.to_s.include?(GAIA_JSON_INSTRUCTION)
+    end
   end
 
   def offer

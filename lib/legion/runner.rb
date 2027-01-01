@@ -275,7 +275,10 @@ module Legion
 
       stored = task_result(runner_class: runner_class, event: event, result: result, child: task_context[:relationship_id])
       updates[:results] = stored if stored
-      Legion::Runner::Status.update(**updates)
+      saved = Legion::Runner::Status.update(**updates)
+      receipt = Legion::Runner::Status.persisted_outcome_receipt(task: saved, status: event[:status])
+      event.merge!(receipt) if receipt
+      saved
     end
     private_class_method :save_outcome
 
