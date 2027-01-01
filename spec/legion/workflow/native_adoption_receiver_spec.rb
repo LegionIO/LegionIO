@@ -80,6 +80,7 @@ RSpec.describe 'native workflow adoption and Synapse observation' do
                                                                              runner_class: 'Legion::Extensions::Synapse::Runners::GaiaReport',
                                                                              function: 'review_workflow', status: 'task.completed')
           puts Legion::JSON.dump({ preview: preview[:success], installed: installed[:success], enrolled: enrolled[:success],
+                                  enrollment_reason: enrolled[:reason],
                                   relationship_id: legacy.refresh.id, chain_id: legacy[:chain_id], history_id: history.refresh[:relationship_id],
                                   rules: legacy[:conditions], cutoff: Legion::JSON.load(legacy[:options])[:after_task_id],
                                   first_credit: outcome[:recorded], repeated_credit: repeated[:recorded],
@@ -91,8 +92,15 @@ RSpec.describe 'native workflow adoption and Synapse observation' do
       out, err, status = Open3.capture3(env, RbConfig.ruby, '-I', library, '-e', script, config, chdir: directory)
       expect(status.exitstatus).to eq(0), err
       result = Legion::JSON.load(out.lines.last)
-      expect(result).to include(preview: true, installed: true, enrolled: true,
-                                first_credit: 0, repeated_credit: 0, signal_count: 0)
+      expect(result).to include(preview: true, installed: true, first_credit: 0, repeated_credit: 0, signal_count: 0)
+      synapse_version = Gem.loaded_specs.fetch('lex-synapse').version
+      if synapse_version == Gem::Version.new('0.4.58')
+        # The qualified Step 01 input retains the legacy nil-chain route shape.
+        expect(result).to include(enrolled: false, enrollment_reason: 'invalid_review')
+      else
+        expect(synapse_version).to be >= Gem::Version.new('0.4.61')
+        expect(result).to include(enrolled: true)
+      end
       expect(result[:relationship_id]).to eq(result[:history_id])
       expect(result[:chain_id]).to be_a(Integer)
       expect(result[:cutoff]).to be >= 2
