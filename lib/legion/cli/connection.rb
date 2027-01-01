@@ -69,12 +69,17 @@ module Legion
           return if @data_ready
 
           ensure_settings
+          # Sequel's Data cache store can delete records in an after-commit
+          # callback. Load the full public cache API before Data attaches it.
+          ensure_cache
           require 'legion/data'
           Legion::Settings.merge_settings(:data, Legion::Data::Settings.default)
           Legion::Data.setup
           @data_ready = true
         rescue LoadError
           raise CLI::Error, 'legion-data gem is not installed (gem install legion-data)'
+        rescue CLI::Error
+          raise
         rescue StandardError => e
           raise CLI::Error, "database connection failed: #{e.message}"
         end

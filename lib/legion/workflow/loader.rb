@@ -79,6 +79,7 @@ module Legion
           verify_revision!(chain: chain, expected_revision: expected_revision)
           unless adopted_before.nil?
             restored = restore_adopted_relationships!(chain: chain, adopted_before: adopted_before)
+            invalidate_after_commit(model: Legion::Data::Model::Chain, ids: [chain[:id]])
             current = Legion::Data::Model::Chain.where(id: chain[:id]).first
             next({ success: true, chain_id: chain[:id], relationship_ids: relationships(chain: current).map { |row| row[:id] },
                    restored_relationship_ids: restored, revision: graph_digest(value: stored_graph(chain: current)), active: false })

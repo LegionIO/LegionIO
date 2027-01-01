@@ -1,5 +1,10 @@
 # Legion Changelog
 
+## [1.9.101] - 2027-01-01
+
+### Fixed
+- Load the public cache API before workflow CLI Data writes attach Sequel cache hooks, and invalidate the chain cache after a receipt-backed relationship restore.
+
 ## [1.9.100] - 2027-01-01
 
 ### Fixed

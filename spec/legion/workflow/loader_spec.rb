@@ -267,6 +267,37 @@ RSpec.describe Legion::Workflow::Loader do
     expect([chain.refresh.values, edge.refresh.values]).to eq(before)
   end
 
+  it 'uses the public cache deletion path after both committed withdrawal stages' do
+    chain = Legion::Data::Model::Chain.create(name: 'native-workflow', active: false)
+    source = Legion::Data::Model::Function.where(name: 'start').first.id
+    target = Legion::Data::Model::Function.where(name: 'finish').first.id
+    edge = Legion::Data::Model::Relationship.create(name: 'handoff', trigger_id: source, action_id: target,
+                                                    conditions: '$.ready', relationship_type: 'synapse_review',
+                                                    allow_new_chains: true, active: false, status: 'inactive', delay: 0,
+                                                    options: Legion::JSON.dump({ after_task_id: 0 }))
+    proposed = adoption_manifest(row: edge, chain: chain,
+                                 conversion: { active: true, relationship_type: 'chain', allow_new_chains: false,
+                                               status: 'active', options: { after_task_id: 7 } })
+    initial = loader.status('native-workflow', chain_id: chain.id)[:revision]
+    installed = loader.install(proposed, expected_revision: initial, activate: true)
+    cache = Module.new
+    stub_const('Legion::Cache', cache)
+    allow(cache).to receive(:delete).and_return(true)
+    [Legion::Data::Model::Relationship, Legion::Data::Model::Chain].each do |model|
+      allow(model).to receive(:cache_delete_pk) { |id| Legion::Cache.delete("#{model.name}:#{id}", async: false) }
+    end
+
+    paused = loader.withdraw(name: 'native-workflow', expected_revision: installed[:revision])
+    restored = loader.withdraw(name: 'native-workflow', expected_revision: paused[:revision], adopted_before: installed[:adopted_before])
+
+    expect(paused).to include(success: true, active: false)
+    expect(restored).to include(success: true, active: false, restored_relationship_ids: [edge.id])
+    expect(edge.refresh.values).to include(chain_id: nil, relationship_type: 'synapse_review', active: false, options: Legion::JSON.dump({ after_task_id: 0 }))
+    expect(chain.refresh[:active]).to be(false)
+    expect(cache).to have_received(:delete).with("Legion::Data::Model::Relationship:#{edge.id}", async: false).twice
+    expect(cache).to have_received(:delete).with("Legion::Data::Model::Chain:#{chain.id}", async: false).twice
+  end
+
   it 'previews a GitHub technical canary conversion but refuses to reactivate an active legacy preimage' do
     chain = Legion::Data::Model::Chain.create(name: 'native-workflow', active: false)
     source = Legion::Data::Model::Function.where(name: 'start').first.id

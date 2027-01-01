@@ -95,6 +95,16 @@ RSpec.describe Legion::CLI::Connection do
     end
 
     context 'when legion-data is available and connects successfully' do
+      it 'loads the full cache API before Data can attach a post-commit cache store' do
+        order = []
+        allow(described_class).to receive(:ensure_cache) { order << :cache }
+        allow(Legion::Data).to receive(:setup) { order << :data }
+
+        described_class.ensure_data
+
+        expect(order).to eq(%i[cache data])
+      end
+
       it 'calls Legion::Data.setup' do
         described_class.ensure_data
         expect(Legion::Data).to have_received(:setup)
@@ -120,6 +130,15 @@ RSpec.describe Legion::CLI::Connection do
           Legion::CLI::Error,
           /database connection failed: connection refused/
         )
+      end
+    end
+
+    context 'when the cache API is unavailable' do
+      before { allow(described_class).to receive(:ensure_cache).and_raise(Legion::CLI::Error, 'cache unavailable') }
+
+      it 'preserves the cache failure instead of wrapping it as a database failure' do
+        expect { described_class.ensure_data }.to raise_error(Legion::CLI::Error, 'cache unavailable')
+        expect(Legion::Data).not_to have_received(:setup)
       end
     end
 
