@@ -23,6 +23,7 @@ module Legion
       CONFIG_FIELDS = %i[id chain_id trigger_id action_id name conditions transformation engine delay allow_new_chains active status relationship_type
                          options debug].freeze
       SCOPE_FIELDS = %i[tenant_id scope scope_kind scope_ref].freeze
+      RECEIPT_FIELDS = %i[active adopted_before chain_id definition_digest relationship_ids revision success].freeze
 
       def preview(manifest:, expected_revision: nil, activate: nil, **)
         prepared = prepare_manifest(manifest: manifest)
@@ -132,6 +133,29 @@ module Legion
         end
       rescue InvalidGraph => e
         graph_failure(error: e)
+      end
+
+      # This is intentionally a named read. It validates an install receipt
+      # against the currently active graph before a caller creates a local
+      # machine-readable export for the separate withdrawal operation.
+      def validate_adopted_receipt(name:, expected_revision:, receipt:, **)
+        raise InvalidGraph, :revision_required unless expected_revision.is_a?(String) && !expected_revision.empty?
+
+        graph_transaction(name: name, mutation: false) do
+          chain = resolve_chain(name: name, lock: false)
+          raise InvalidGraph, :not_found unless chain
+
+          revision = verify_revision!(chain: chain, expected_revision: expected_revision)
+          raise InvalidGraph, :revision_conflict unless receipt.is_a?(Hash) && receipt[:revision] == revision
+
+          validate_current_adopted_receipt!(chain: chain, receipt: receipt)
+          { success: true, chain_id: chain[:id], relationship_ids: receipt[:relationship_ids], revision: revision, receipt: receipt }
+        end
+      rescue InvalidGraph => e
+        graph_failure(error: e)
+      rescue Sequel::DatabaseError => e
+        handle_exception(e, level: :warn, operation: :workflow_validate_adopted_receipt)
+        { success: false, error: :storage_failure }
       end
 
       def create_chain(attributes:, expected_revision: nil, **)
@@ -496,6 +520,56 @@ module Legion
                (!previous.key?(:after_task_id) || (old_cutoff.is_a?(Integer) && !old_cutoff.negative? && new_cutoff >= old_cutoff))
           raise InvalidGraph, :relationship_identity_conflict
         end
+      end
+
+      def validate_current_adopted_receipt!(chain:, receipt:)
+        raise InvalidGraph, :relationship_identity_conflict unless valid_adopted_receipt_header?(chain: chain, receipt: receipt)
+
+        adopted = receipt[:adopted_before]
+        raise InvalidGraph, :relationship_identity_conflict unless adopted.is_a?(Array) && adopted.size == receipt[:relationship_ids].size && !adopted.empty?
+
+        ids = adopted.map { |entry| entry.dig(:before, :id) if entry.is_a?(Hash) && entry[:before].is_a?(Hash) }
+        unless ids.all? { |id| id.is_a?(Integer) && id.positive? } && ids.sort == receipt[:relationship_ids].sort
+          raise InvalidGraph, :relationship_identity_conflict
+        end
+
+        rows = relationships(chain: chain).to_h { |row| [row[:id], row] }
+        adopted.each do |entry|
+          validate_current_adopted_entry!(chain: chain, entry: entry, row: rows[entry.dig(:before, :id)])
+        end
+      end
+
+      def valid_adopted_receipt_header?(chain:, receipt:)
+        return false unless receipt.is_a?(Hash) && receipt.keys.sort == RECEIPT_FIELDS
+        return false unless receipt[:success] == true && receipt[:active] == true
+        return false unless receipt[:chain_id] == chain[:id] && chain[:active] == true
+        return false unless canonical_digest?(receipt[:definition_digest]) && canonical_digest?(receipt[:revision])
+        return false unless receipt[:relationship_ids].is_a?(Array)
+
+        receipt[:relationship_ids].all? { |id| id.is_a?(Integer) && id.positive? } &&
+          receipt[:relationship_ids].uniq == receipt[:relationship_ids]
+      end
+
+      def validate_current_adopted_entry!(chain:, entry:, row:)
+        before = entry[:before] if entry.is_a?(Hash) && entry.keys.sort == %i[after before]
+        after = entry[:after] if entry.is_a?(Hash)
+        unless before.is_a?(Hash) && after.is_a?(Hash) && before.keys.sort == CONFIG_FIELDS.sort && after.keys.sort == CONFIG_FIELDS.sort &&
+               before[:id].is_a?(Integer) && before[:id].positive? && before[:chain_id].nil? && before[:active] == false &&
+               after[:id] == before[:id] && after[:chain_id] == chain[:id] && after[:relationship_type] == 'chain' &&
+               after[:allow_new_chains] == false && after[:active] == true && row && relationship_config(row: row) == after
+          raise InvalidGraph, :relationship_identity_conflict
+        end
+
+        preserved = %i[id name trigger_id action_id conditions transformation engine delay debug]
+        raise InvalidGraph, :relationship_identity_conflict unless before.values_at(*preserved) == after.values_at(*preserved)
+
+        old_options = before[:options] ? decoded_options(value: before[:options]) : {}
+        new_options = after[:options] ? decoded_options(value: after[:options]) : {}
+        validate_adoption_options!(previous: old_options, requested: new_options)
+      end
+
+      def canonical_digest?(value)
+        value.is_a?(String) && value.match?(/\A[0-9a-f]{64}\z/)
       end
 
       def restore_adopted_relationships!(chain:, adopted_before:)

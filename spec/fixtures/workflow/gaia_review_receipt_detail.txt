@@ -1,0 +1,16 @@
+  success          : yes
+  name             : gaia.workflow.review
+  status           : enabled
+  action           : enable
+  changed          : yes
+  dry_run          : no
+  trigger_id       : 4691
+  action_id        : 5609
+  relationship_id  : 41
+  synapse_id       : 1
+  after_task_id    : 1559
+  chain_id         : 2
+  definition_digest: 18a929454806409d457f9ee110ec719bfd79f485af0c0e9b1884f63e3a5d968d
+  prior_revision   : 2fdb8a9e0d71f5dd26eb0b7bf4ca912024dd8100710f8ce9de27a8adec6a91bf
+  conflicts        : []
+  receipt          : {success: true, chain_id: 2, relationship_ids: [41], definition_digest: "18a929454806409d457f9ee110ec719bfd79f485af0c0e9b1884f63e3a5d968d", revision: "a4e25ba608a99783019e04d4721919b8a863649c27768d37c7af38ecc4a2adbe", active: true, adopted_before: [{before: {id: 41, chain_id: nil, trigger_id: 4691, action_id: 5609, name: "gaia.workflow.review", conditions: "{\"all\":[{\"fact\":\"results.status\",\"operator\":\"equal\",\"value\":\"ready\"}]}", transformation: nil, engine: nil, delay: 0, allow_new_chains: true, active: false, status: "inactive", relationship_type: "synapse_review", options: "{\"after_task_id\":0}", debug: false}, after: {id: 41, chain_id: 2, trigger_id: 4691, action_id: 5609, name: "gaia.workflow.review", conditions: "{\"all\":[{\"fact\":\"results.status\",\"operator\":\"equal\",\"value\":\"ready\"}]}", transformation: nil, engine: nil, delay: 0, allow_new_chains: false, active: true, status: "active", relationship_type: "chain", options: "{\"after_task_id\":1559}", debug: false}}]}

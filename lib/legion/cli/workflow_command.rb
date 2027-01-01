@@ -118,6 +118,35 @@ module Legion
         end
       end
 
+      desc 'receipt-export NAME', 'Validate a saved Formatter install detail and export its adopted receipt without changing the workflow graph'
+      option :expected_revision, type: :string, required: true, desc: 'Current active stored graph revision from the install receipt'
+      option :from_detail, type: :string, required: true, desc: 'Saved local Formatter detail from the successful install'
+      option :output, type: :string, required: true, desc: 'New local JSON file for a later receipt-backed withdrawal'
+      def receipt_export(name, **)
+        out = formatter
+        with_review_data(read_only: true, include_chain: true) do
+          require 'legion/workflow/adoption_receipt'
+          require 'legion/workflow/loader'
+
+          receipt = Legion::Workflow::AdoptionReceipt.load_detail_file(path: options[:from_detail])
+          validation = Legion::Workflow::Loader.new.validate_adopted_receipt(name: name, expected_revision: options[:expected_revision], receipt: receipt)
+          unless validation[:success]
+            out.error("Receipt export failed: #{validation[:error]}")
+            raise SystemExit, 1
+          end
+
+          output = Legion::Workflow::AdoptionReceipt.write_json_file(path: options[:output], receipt: receipt)
+          result = validation.slice(:success, :chain_id, :relationship_ids, :revision).merge(
+            output:         output,
+            receipt_sha256: Legion::Workflow::AdoptionReceipt.digest(receipt: receipt)
+          )
+          json_mode? ? out.json(result) : out.detail(result)
+        end
+      rescue Legion::Workflow::AdoptionReceipt::Error => e
+        out.error(e.message)
+        raise SystemExit, 1, cause: nil
+      end
+
       desc 'list', 'List installed workflows'
       def list
         out = formatter

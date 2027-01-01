@@ -2,8 +2,10 @@
 
 require 'spec_helper'
 require 'legion/cli/workflow_command'
+require 'legion/workflow/adoption_receipt'
 require 'legion/workflow/manifest'
 require 'legion/workflow/loader'
+require 'tmpdir'
 require 'tempfile'
 
 RSpec.describe Legion::CLI::Workflow do
@@ -41,6 +43,7 @@ RSpec.describe Legion::CLI::Workflow do
   it 'keeps preview and withdrawal separate from installation' do
     expect(described_class.all_commands).to have_key('preview')
     expect(described_class.all_commands).to have_key('withdraw')
+    expect(described_class.all_commands).to have_key('receipt_export')
     revision = described_class.all_commands['withdraw'].options.values.find { |option| option.name.to_s.tr('-', '_') == 'expected_revision' }
     receipt = described_class.all_commands['withdraw'].options.values.find { |option| option.name.to_s.tr('-', '_') == 'adopted_before_file' }
     expect(revision).not_to be_nil
@@ -95,6 +98,29 @@ RSpec.describe Legion::CLI::Workflow do
       expect { cli.send(:adopted_before_from_file, name: 'native-workflow', loader: loader) }
         .to raise_error(Legion::CLI::Error, /current workflow revision/)
     end
+  end
+
+  it 'exports a validated Formatter receipt through a read-only Loader check' do
+    detail = File.expand_path('../../fixtures/workflow/gaia_review_receipt_detail.txt', __dir__)
+    receipt = Legion::Workflow::AdoptionReceipt.load_detail_file(path: detail)
+    validation = { success: true, chain_id: 2, relationship_ids: [41], revision: receipt[:revision], receipt: receipt }
+    output = double('formatter', json: nil)
+    loader = instance_double(Legion::Workflow::Loader, validate_adopted_receipt: validation)
+    allow(Legion::Workflow::Loader).to receive(:new).and_return(loader)
+
+    Dir.mktmpdir do |directory|
+      exported = File.join(directory, 'receipt.json')
+      cli = described_class.new([], { expected_revision: receipt[:revision], from_detail: detail, output: exported, json: true })
+      allow(cli).to receive(:formatter).and_return(output)
+      expect(cli).to receive(:with_review_data).with(read_only: true, include_chain: true).and_yield
+
+      cli.receipt_export('gaia.workflow.review')
+
+      expect(loader).to have_received(:validate_adopted_receipt).with(name: 'gaia.workflow.review', expected_revision: receipt[:revision], receipt: receipt)
+      expect(Legion::JSON.load(File.read(exported))).to eq(receipt)
+      expect(File.stat(exported).mode & 0o777).to eq(0o600)
+    end
+    expect(output).to have_received(:json).with(include(success: true, chain_id: 2, relationship_ids: [41], revision: receipt[:revision]))
   end
 
   it 'routes preview through the existing read-only catalog connection without data setup' do

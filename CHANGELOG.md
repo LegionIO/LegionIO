@@ -1,5 +1,10 @@
 # Legion Changelog
 
+## [1.9.100] - 2027-01-01
+
+### Fixed
+- Export a validated mode-0600 adopted-relationship receipt from one bounded saved Formatter install detail through a read-only Loader graph check, preserving exact preimage data for a later native withdrawal.
+
 ## [1.9.99] - 2027-01-01
 
 ### Fixed

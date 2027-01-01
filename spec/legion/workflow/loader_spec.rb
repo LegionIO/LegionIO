@@ -236,6 +236,37 @@ RSpec.describe Legion::Workflow::Loader do
     expect(Legion::Data::Model::Relationship.count).to eq(1)
   end
 
+  it 'validates a current adopted install receipt read-only before a later withdrawal' do
+    chain = Legion::Data::Model::Chain.create(name: 'native-workflow', active: false)
+    source = Legion::Data::Model::Function.where(name: 'start').first.id
+    target = Legion::Data::Model::Function.where(name: 'finish').first.id
+    edge = Legion::Data::Model::Relationship.create(name: 'handoff', trigger_id: source, action_id: target,
+                                                    conditions: '$.ready', relationship_type: 'synapse_review',
+                                                    allow_new_chains: true, active: false, status: 'inactive', delay: 0,
+                                                    options: Legion::JSON.dump({ after_task_id: 0 }))
+    proposed = adoption_manifest(row: edge, chain: chain,
+                                 conversion: { active: true, relationship_type: 'chain', allow_new_chains: false,
+                                               status: 'active', options: { after_task_id: 7 } })
+    revision = loader.status('native-workflow', chain_id: chain.id)[:revision]
+    installed = loader.install(proposed, expected_revision: revision, activate: true)
+    before = [chain.refresh.values.dup, edge.refresh.values.dup]
+
+    validated = loader.validate_adopted_receipt(name: 'native-workflow', expected_revision: installed[:revision], receipt: installed)
+    expect(validated).to include(success: true, chain_id: chain.id, relationship_ids: [edge.id], revision: installed[:revision], receipt: installed)
+    expect([chain.refresh.values, edge.refresh.values]).to eq(before)
+    expect(loader.validate_adopted_receipt(name: 'native-workflow', expected_revision: 'stale', receipt: installed))
+      .to include(success: false, error: :revision_conflict)
+
+    malformed = Legion::JSON.load(Legion::JSON.dump(installed))
+    malformed[:adopted_before].first[:after].delete(:debug)
+    expect(loader.validate_adopted_receipt(name: 'native-workflow', expected_revision: installed[:revision], receipt: malformed))
+      .to include(success: false, error: :relationship_identity_conflict)
+    malformed[:adopted_before] = [nil]
+    expect(loader.validate_adopted_receipt(name: 'native-workflow', expected_revision: installed[:revision], receipt: malformed))
+      .to include(success: false, error: :relationship_identity_conflict)
+    expect([chain.refresh.values, edge.refresh.values]).to eq(before)
+  end
+
   it 'previews a GitHub technical canary conversion but refuses to reactivate an active legacy preimage' do
     chain = Legion::Data::Model::Chain.create(name: 'native-workflow', active: false)
     source = Legion::Data::Model::Function.where(name: 'start').first.id
