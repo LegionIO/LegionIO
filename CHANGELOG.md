@@ -1,5 +1,10 @@
 # Legion Changelog
 
+## [1.9.102] - 2027-01-01
+
+### Added
+- Admit a fixed owner's verified native bound root through Tasker's graph-revision and submit boundary, preserving immutable chain, tenant, origin and request commitments without direct Runner execution or graph mutation.
+
 ## [1.9.101] - 2027-01-01
 
 ### Fixed

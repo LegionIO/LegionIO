@@ -1,12 +1,18 @@
 # frozen_string_literal: true
 
 require_relative 'digital_worker/registry'
+require 'legion/tenant_context'
 
 module Legion
   module Ingress
     MAX_PAYLOAD_SIZE = 524_288 # 512KB serialized
     RUNNER_CLASS_PATTERN = /\A[A-Z][A-Za-z0-9:]+\z/
     FUNCTION_PATTERN = /\A[a-z_][a-z0-9_]*[!?]?\z/
+    ADMISSION_ORIGIN_FIELDS = %i[invocation_ref invocation_digest].freeze
+    ADMISSION_RESOLUTION_FIELDS = %i[
+      success invocation_ref invocation_digest root_function_id chain_id graph_revision scope_ref tenant_id idempotency_key
+    ].freeze
+    ADMISSION_OPTIONAL_FIELDS = %i[request_revision request_digest].freeze
 
     class PayloadTooLarge < StandardError; end
     class InvalidRunnerClass < StandardError; end
@@ -184,7 +190,158 @@ module Legion
         @registered_runner_modules = nil
       end
 
+      # Validate a selected owner's persisted root custody before the owner makes
+      # its one native Tasker submission. This boundary neither runs nor publishes
+      # the destination; Tasker owns retained root creation and first delivery.
+      def with_admission(function_id:, args:, source:, origin:, **)
+        return admission_hold(reason: :managed_admission_unavailable) unless block_given?
+        return admission_hold(reason: :managed_admission_unavailable) unless source.to_s == 'owner'
+        return admission_hold(reason: :managed_admission_unavailable) unless function_id.is_a?(Integer) && function_id.positive? && args.is_a?(Hash)
+
+        target = admission_target(function_id: function_id)
+        return admission_hold(reason: target[:reason]) unless target[:success]
+
+        declaration = target.fetch(:declaration)
+        resolver = declaration[:origin_resolver]
+        return admission_hold(reason: :managed_admission_unavailable) unless resolver.is_a?(Module) && resolver.respond_to?(:resolve_origin)
+
+        resolved = resolver.resolve_origin(function_id: function_id, args: args, origin: origin)
+        return admission_hold(reason: resolved[:reason]) if resolved.is_a?(Hash) && resolved[:success] == false
+        return admission_hold(reason: :managed_admission_unavailable) unless valid_admission_resolution?(resolved: resolved, origin: origin,
+                                                                                                         function_id: function_id)
+
+        tenant_id = resolved[:tenant_id]
+        return admission_hold(reason: :tenant_unavailable) unless tenant_id == Legion::TenantContext.current
+        return admission_hold(reason: :root_function_unavailable) unless admission_target_tenant_matches?(target: target, tenant_id: tenant_id)
+
+        chain = admission_chain(name: declaration[:chain_name], chain_id: resolved[:chain_id])
+        return admission_hold(reason: :chain_unavailable) unless chain
+
+        manager = tasker_manager
+        return admission_hold(reason: :managed_admission_unavailable) unless manager
+
+        graph = manager.graph_revision(chain_id: chain[:id], tenant_id: tenant_id)
+        return admission_hold(reason: :graph_revision_unavailable) unless valid_graph_revision?(graph: graph, expected: resolved[:graph_revision])
+
+        yield(admission_context(target: target, declaration: declaration, chain: chain, resolved: resolved, source: source))
+      end
+
       private
+
+      def admission_hold(reason:)
+        { success: false, status: 'task.blocked', reason: reason || :managed_admission_unavailable }
+      end
+
+      def admission_target(function_id:)
+        return { success: false, reason: :managed_admission_unavailable } unless Legion::Settings[:data][:connected] && defined?(Legion::Data::Model::Function)
+
+        function = Legion::Data::Model::Function[function_id]
+        runner = function&.runner
+        extension = runner&.extension
+        return { success: false, reason: :root_function_unavailable } unless function && runner && extension
+        return { success: false, reason: :root_function_unavailable } unless [function, runner, extension].all? { |row| row[:active] == true }
+
+        declaration = Legion::Runner.declared_entry_binding(runner_class: runner[:namespace], function: function[:name])
+        return { success: false, reason: :managed_admission_unavailable } unless valid_admission_declaration?(declaration: declaration)
+
+        { success: true, function: function, runner: runner, extension: extension, declaration: declaration }
+      end
+
+      def valid_admission_declaration?(declaration:)
+        declaration.is_a?(Hash) && declaration[:required] == true && declaration[:chain_name].is_a?(String) &&
+          !declaration[:chain_name].strip.empty? && declaration[:scope_kind].is_a?(String) && !declaration[:scope_kind].strip.empty?
+      end
+
+      def valid_admission_resolution?(resolved:, origin:, function_id:)
+        valid_admission_origin?(origin: origin) && valid_admission_response_shape?(resolved: resolved) &&
+          valid_admission_identity?(resolved: resolved, origin: origin, function_id: function_id) &&
+          valid_admission_commitments?(resolved: resolved)
+      end
+
+      def valid_admission_origin?(origin:)
+        origin.is_a?(Hash) && origin.keys.all?(Symbol) && origin.keys.sort == ADMISSION_ORIGIN_FIELDS.sort
+      end
+
+      def valid_admission_response_shape?(resolved:)
+        resolved.is_a?(Hash) && resolved[:success] == true && (ADMISSION_RESOLUTION_FIELDS - resolved.keys).empty? &&
+          (resolved.keys - (ADMISSION_RESOLUTION_FIELDS + ADMISSION_OPTIONAL_FIELDS)).empty? &&
+          (!ADMISSION_OPTIONAL_FIELDS.intersect?(resolved.keys) || ADMISSION_OPTIONAL_FIELDS.all? { |field| resolved.key?(field) })
+      end
+
+      def valid_admission_identity?(resolved:, origin:, function_id:)
+        resolved[:root_function_id] == function_id && resolved[:chain_id].is_a?(Integer) && resolved[:chain_id].positive? &&
+          valid_admission_reference?(resolved[:invocation_ref]) && canonical_digest?(resolved[:invocation_digest]) &&
+          resolved[:invocation_ref] == origin[:invocation_ref] && resolved[:invocation_digest] == origin[:invocation_digest]
+      end
+
+      def valid_admission_commitments?(resolved:)
+        return false unless valid_admission_string?(resolved[:scope_ref]) && valid_admission_string?(resolved[:idempotency_key])
+        return false unless resolved[:tenant_id].nil? || valid_admission_string?(resolved[:tenant_id])
+        return false unless canonical_digest?(resolved[:graph_revision])
+
+        !resolved.key?(:request_digest) || (resolved[:request_revision].is_a?(Integer) && resolved[:request_revision].positive? &&
+          canonical_digest?(resolved[:request_digest]))
+      end
+
+      def valid_admission_reference?(value)
+        (value.is_a?(Integer) && value.between?(1, 9_223_372_036_854_775_807)) || valid_admission_string?(value)
+      end
+
+      def valid_admission_string?(value)
+        value.is_a?(String) && value.valid_encoding? && !value.strip.empty? && value.bytesize.between?(1, 256) &&
+          !value.match?(/[[:cntrl:]]/)
+      end
+
+      def canonical_digest?(value)
+        value.is_a?(String) && value.match?(/\A[0-9a-f]{64}\z/)
+      end
+
+      def admission_target_tenant_matches?(target:, tenant_id:)
+        target.values_at(:function, :runner, :extension).all? { |row| row[:tenant_id].nil? || row[:tenant_id] == tenant_id }
+      end
+
+      def admission_chain(name:, chain_id:)
+        return unless defined?(Legion::Data::Model::Chain)
+
+        chains = Legion::Data::Model::Chain.where(name: name).all
+        return unless chains.one?
+
+        chain = chains.first
+        chain if chain[:id] == chain_id && chain[:active] == true
+      end
+
+      def tasker_manager
+        return unless Legion::Extensions.const_defined?(:Tasker, false)
+
+        tasker = Legion::Extensions.const_get(:Tasker, false)
+        return unless tasker.const_defined?(:Runners, false)
+
+        runners = tasker.const_get(:Runners, false)
+        return unless runners.const_defined?(:TaskManager, false)
+
+        manager = runners.const_get(:TaskManager, false)
+        manager if manager.respond_to?(:graph_revision)
+      end
+
+      def valid_graph_revision?(graph:, expected:)
+        graph.is_a?(Hash) && graph[:success] == true && canonical_digest?(graph[:graph_revision]) && graph[:graph_revision] == expected
+      end
+
+      def admission_context(target:, declaration:, chain:, resolved:, source:)
+        binding = {
+          chain_id:          chain[:id],
+          chain_name:        chain[:name],
+          root_function_id:  target.fetch(:function)[:id],
+          scope_kind:        declaration[:scope_kind],
+          scope_ref:         resolved[:scope_ref],
+          tenant_id:         resolved[:tenant_id],
+          graph_revision:    resolved[:graph_revision],
+          invocation_ref:    resolved[:invocation_ref],
+          invocation_digest: resolved[:invocation_digest]
+        }
+        binding.merge!(resolved.slice(*ADMISSION_OPTIONAL_FIELDS)) if resolved.key?(:request_digest)
+        { source: source.to_s, tenant_id: resolved[:tenant_id], idempotency_key: resolved[:idempotency_key], entry_binding: binding }
+      end
 
       def bound_entry_unavailable_reason(runner_class:, function:, message:)
         declaration = Legion::Runner.declared_entry_binding(runner_class: runner_class, function: function)
