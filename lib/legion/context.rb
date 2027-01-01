@@ -58,11 +58,11 @@ module Legion
 
       def with_task_context(message)
         previous = Thread.current[:legion_context]
-        # Trace identifiers describe the task. Roles and execution grants stay with the host.
+        # Trace identifiers describe the task. A verified execution claim stays with the host task context.
         Thread.current[:legion_context] = message.slice(
           :task_id, :parent_id, :master_id, :relationship_id, :function_id, :conversation_id, :chain_id, :function, :runner_class,
           :principal_id, :principal_type, :originating_principal_id, :originating_principal_type, :tenant_id, :worker_id, :correlation_id,
-          :source, :deadline, :schedule_id, :occurrence_id, :definition_version, :attempt_id
+          :source, :deadline, :schedule_id, :occurrence_id, :definition_version, :attempt_id, :execution_token
         ).compact
         if message[:entry_binding] && defined?(Legion::Runner::Status)
           binding = Legion::Runner::Status.verified_entry_binding(task_context: message)

@@ -21,13 +21,11 @@ module Legion
       started_at = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
       lex_tag = derive_lex_tag(runner_class)
       rlog = runner_logger(lex_tag)
-      stopped = Legion::Runner::Status.stopped_status(task_id: task_id, token: opts[:execution_token], **opts.slice(:tenant_id, :attempt_id))
+      stopped = Legion::Runner::Status.stopped_status(task_id: task_id, token: opts[:execution_token], **opts.slice(:tenant_id, :attempt_id, :function_id))
       if stopped
         rlog.info "[Runner] skipped: #{runner_class}##{function} task_id=#{task_id} status=#{stopped}"
         return { success: false, status: stopped, result: nil, task_id: task_id }
       end
-      return managed_entry_hold(task_id: task_id) if managed_entry?(runner_class: runner_class, function: function, options: opts)
-
       status = 'task.exception'
       result = nil
       unhandled = nil
@@ -38,21 +36,17 @@ module Legion
         rlog.info "[Runner] start: #{runner_class}##{function} task_id=#{task_id}"
         runner_class = Kernel.const_get(runner_class) if runner_class.is_a? String
         task_context[:runner_class] = runner_class.to_s
-        if managed_entry?(runner_class: runner_class, function: function, options: opts)
-          admission_held = true
-          return managed_entry_hold(task_id: task_id)
-        end
-
-        if task_id.nil? && generate_task
-          task_id = Legion::Runner::Status.generate_task_id(
-            function: function,
-            runner_class: runner_class,
-            parent_id: parent_id, master_id: master_id, task_id: task_id, **opts.except(:status)
-          )&.dig(:task_id)
-          task_context[:task_id] = task_id
-        end
-
         args = opts if args.nil?
+        managed = prepare_managed_execution(runner_class: runner_class, function: function, task_id: task_id, args: args,
+                                            task_context: task_context, options: opts)
+        if managed[:held]
+          admission_held = true
+          return managed[:response]
+        end
+
+        task_id = ensure_task_id(task_id: task_id, generate_task: generate_task, runner_class: runner_class, function: function,
+                                 parent_id: parent_id, master_id: master_id, options: opts)
+        task_context[:task_id] = task_id
         args[:task_id] = task_id unless task_id.nil?
         args[:master_id] = master_id unless master_id.nil?
         args[:parent_id] = parent_id unless parent_id.nil?
@@ -114,11 +108,80 @@ module Legion
     end
     private_class_method :managed_entry?
 
-    def self.managed_entry_hold(task_id:)
+    def self.managed_entry_hold(task_id:, reason: :managed_admission_unavailable)
       { success: false, status: 'task.blocked', task_id: task_id,
-        result: { success: false, reason: :managed_admission_unavailable } }
+        result: { success: false, reason: reason || :managed_admission_unavailable } }
     end
     private_class_method :managed_entry_hold
+
+    def self.prepare_managed_execution(runner_class:, function:, args:, task_context:, **details)
+      task_id, options = details.values_at(:task_id, :options)
+      return { held: false } unless managed_execution?(runner_class: runner_class, function: function, task_id: task_id, options: options)
+      return { held: true, response: managed_entry_hold(task_id: task_id) } if task_id.nil?
+
+      claim = claim_managed_execution(task_context: task_context, args: args)
+      return { held: true, response: managed_entry_hold(task_id: task_id, reason: claim[:reason]) } unless claim[:may_execute] == true
+
+      task_context[:attempt_id] = claim[:attempt_id]
+      task_context[:execution_token] = claim[:execution_token]
+      { held: false }
+    end
+    private_class_method :prepare_managed_execution
+
+    def self.managed_execution?(runner_class:, function:, task_id:, options:)
+      managed_entry?(runner_class: runner_class, function: function, options: options) || Legion::Runner::Status.managed_task?(task_id: task_id)
+    end
+    private_class_method :managed_execution?
+
+    def self.ensure_task_id(task_id:, generate_task:, runner_class:, function:, **details)
+      return task_id unless task_id.nil? && generate_task
+
+      parent_id, master_id, options = details.values_at(:parent_id, :master_id, :options)
+      Legion::Runner::Status.generate_task_id(function: function, runner_class: runner_class, parent_id: parent_id,
+                                              master_id: master_id, task_id: task_id, **options.except(:status))&.dig(:task_id)
+    end
+    private_class_method :ensure_task_id
+
+    def self.claim_managed_execution(task_context:, args:)
+      binding = Legion::Runner::Status.verified_managed_execution_context(task_context: task_context, args: args)
+      return { success: false, may_execute: false, reason: :execution_claim_unavailable } unless binding
+
+      updater = tasker_updater
+      return { success: false, may_execute: false, reason: :execution_claim_unavailable } unless updater
+
+      task_context[:entry_binding] = binding
+      claim = updater.claim_execution(task_id: task_context[:task_id], function_id: task_context[:function_id], args: args, context: task_context)
+      unless valid_execution_claim?(claim: claim, task_id: task_context[:task_id])
+        return { success: false, may_execute: false, reason: :execution_claim_unavailable }
+      end
+
+      claim
+    rescue StandardError => e
+      handle_exception(e, level: :warn, operation: :claim_managed_execution, task_id: task_context[:task_id])
+      { success: false, may_execute: false, reason: :execution_claim_unavailable }
+    end
+    private_class_method :claim_managed_execution
+
+    def self.tasker_updater
+      return unless Legion::Extensions.const_defined?(:Tasker, false)
+
+      tasker = Legion::Extensions.const_get(:Tasker, false)
+      return unless tasker.const_defined?(:Runners, false)
+
+      runners = tasker.const_get(:Runners, false)
+      return unless runners.const_defined?(:Updater, false)
+
+      updater = runners.const_get(:Updater, false)
+      updater if updater.singleton_class.method_defined?(:claim_execution)
+    end
+    private_class_method :tasker_updater
+
+    def self.valid_execution_claim?(claim:, task_id:)
+      claim.is_a?(Hash) && claim[:success] == true && claim[:claimed] == true && claim[:may_execute] == true &&
+        claim[:task_id] == task_id && claim[:status] == 'task.running' &&
+        [claim[:attempt_id], claim[:execution_token]].all? { |value| value.is_a?(String) && !value.empty? }
+    end
+    private_class_method :valid_execution_claim?
 
     def self.declared_entry_binding(runner_class:, function:, **)
       return unless function.is_a?(String) || function.is_a?(Symbol)
@@ -192,6 +255,9 @@ module Legion
 
     def self.save_outcome(task_context:, event:, result:, runner_class:, **)
       updates = event.slice(:task_id, :status, :tenant_id)
+      if task_context[:entry_binding].is_a?(Hash) && task_context[:execution_token] && task_context[:function_id]
+        updates[:function_id] = task_context[:function_id]
+      end
       updates[:token] = task_context[:execution_token] if task_context[:execution_token]
       if Legion::Transport::Task::Protocol::TERMINAL_STATUSES.include?(event[:status])
         updates[:runner_outcome] = event.slice(:runner_class, :attempt_id, :outcome_code)

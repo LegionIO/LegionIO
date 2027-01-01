@@ -31,8 +31,15 @@ module Legion
         def task_update(task_id, status, use_database: true, **opts)
           return if task_id.nil? || status.nil?
 
+          context = Legion::Context.current_task_context || {}
           fields = opts.slice(:results, :payload, :function_args, :tenant_id, :attempt_id)
-          fields[:token] = opts[:execution_token] if opts[:execution_token]
+          token = opts[:execution_token] || context[:execution_token]
+          if token
+            %i[tenant_id attempt_id].each { |field| fields[field] ||= context[field] }
+            function_id = opts[:function_id] || context[:function_id]
+            fields[:function_id] = function_id if function_id
+            fields[:token] = token
+          end
           fields.delete(:results) if [opts, fields[:results]].grep(Hash).any? { |entry| Legion::TaskOutcomeObserver.private_outcome?(payload: entry) }
           unless use_database && Legion::Settings[:data][:connected]
             return Legion::Transport::Messages::TaskUpdate.new(task_id: task_id, status: status, **fields).publish
@@ -93,7 +100,7 @@ module Legion
             # Older Transport versions return nil after a successful publish.
             accepted = result.nil? || result == true || (result.is_a?(Hash) && result[:accepted] == true && result[:status] == :accepted)
           ensure
-            Legion::Data::Model::Task.where(id: task_id, status: 'task.queued').update(status: 'task.failed') unless accepted
+            Legion::Runner::Status.fail_queued_publication(task_id: task_id) unless accepted
           end
           return { error: "Task #{task_id} publication was rejected" } unless accepted
 

@@ -21,11 +21,15 @@ module Legion
         stop_reason(task: task, **) if task
       end
 
-      def self.stop_reason(task:, token: nil, tenant_id: nil, attempt_id: nil, **)
+      def self.stop_reason(task:, token: nil, **scope)
         return 'task.cancelled' if task[:cancelled_at]
-        return 'task.skipped' if task.values.key?(:execution_token) && task[:execution_token] != token
-        return 'task.skipped' if task[:attempt_id] && task[:attempt_id].to_s != attempt_id.to_s
-        return 'task.skipped' if task[:tenant_id] && tenant_id && task[:tenant_id] != tenant_id
+
+        claim = committed_execution_claim(task: task)
+        return 'task.skipped' if claim == :invalid
+        return 'task.skipped' if claim && !execution_claim_matches?(claim: claim, task: task, token: token, scope: scope)
+        return 'task.skipped' if task[:execution_token] && task[:execution_token] != token
+        return 'task.skipped' if task[:attempt_id] && task[:attempt_id].to_s != scope[:attempt_id].to_s
+        return 'task.skipped' if task[:tenant_id] && scope[:tenant_id] && task[:tenant_id] != scope[:tenant_id]
         return unless task_terminal_status?(status: task[:status])
 
         # A duplicate delivery did not perform the previously completed work.
@@ -54,6 +58,39 @@ module Legion
         freeze_task_metadata(value: binding)
       rescue Legion::JSON::ParseError
         nil
+      end
+
+      def self.verified_managed_execution_context(task_context:, args:)
+        return unless task_context.is_a?(Hash) && args.is_a?(Hash)
+        return unless Legion::Settings[:data][:connected]
+        return unless task_context[:task_id].is_a?(Integer) && task_context[:task_id].positive?
+        return unless task_context[:function_id].is_a?(Integer) && task_context[:function_id].positive?
+
+        task = Legion::Data::Model::Task[task_context[:task_id]]
+        return unless task && task[:function_id] == task_context[:function_id] && task[:tenant_id] == task_context[:tenant_id]
+
+        payload = bound_task_payload(task: task)
+        return unless payload
+
+        binding = payload[:entry_binding]
+        if task_context.key?(:entry_binding) && !(task_context[:entry_binding].is_a?(Hash) && binding == task_payload(value: task_context[:entry_binding]))
+          return
+        end
+        return unless canonical_args_match?(task: task, options: payload[:options], args: args)
+        return unless valid_binding_identity?(binding: binding, task: task, task_context: task_context, options: payload[:options])
+
+        freeze_task_metadata(value: binding)
+      rescue Legion::JSON::ParseError
+        nil
+      end
+
+      def self.managed_task?(task_id:)
+        return false unless task_id.is_a?(Integer) && task_id.positive? && Legion::Settings[:data][:connected]
+
+        task = Legion::Data::Model::Task[task_id]
+        !bound_task_payload(task: task).nil? if task
+      rescue Sequel::Error, Legion::JSON::ParseError
+        false
       end
 
       def self.valid_binding_identity?(binding:, task:, task_context:, options:)
@@ -93,12 +130,36 @@ module Legion
       end
       private_class_method :matching_task_lineage?
 
+      def self.canonical_args_match?(task:, options:, args:)
+        options[:args] == task_payload(value: args) && task_payload(value: task[:function_args]) == options[:args]
+      end
+      private_class_method :canonical_args_match?
+
       def self.task_payload(value:)
         return Legion::JSON.load(value) if value.is_a?(String)
 
         Legion::JSON.load(Legion::JSON.dump(value)) if value.is_a?(Hash)
       end
       private_class_method :task_payload
+
+      def self.committed_execution_claim(task:)
+        payload = canonical_task_payload(task: task)
+        return unless payload&.key?(:execution)
+
+        execution = payload[:execution]
+        return :invalid unless execution.is_a?(Hash) && [execution[:attempt_id], execution[:execution_token]].all? do |value|
+          value.is_a?(String) && !value.empty?
+        end
+
+        execution
+      end
+      private_class_method :committed_execution_claim
+
+      def self.execution_claim_matches?(claim:, task:, token:, scope:)
+        claim[:execution_token] == token && claim[:attempt_id] == scope[:attempt_id] &&
+          task[:tenant_id] == scope[:tenant_id] && task[:function_id] == scope[:function_id]
+      end
+      private_class_method :execution_claim_matches?
 
       def self.freeze_task_metadata(value:)
         case value
@@ -119,6 +180,16 @@ module Legion
         else
           update_rmq(task_id: task_id, status: status, **)
         end
+      end
+
+      def self.fail_queued_publication(task_id:, **)
+        task = Legion::Data::Model::Task[task_id]
+        return { changed: false, status: 'task.skipped' } unless task
+
+        write_status(task: task, status: 'task.failed', tenant_id: task[:tenant_id], function_id: task[:function_id], skip_if_queued: true)
+      rescue Sequel::Error, IOError, SystemCallError, Timeout::Error => e
+        handle_exception(e, level: :warn, operation: :fail_queued_publication, task_id: task_id)
+        { changed: false, status: 'task.skipped' }
       end
 
       def self.update_rmq(task_id:, status: 'task.completed', skip_if_queued: false, **opts)
@@ -165,7 +236,8 @@ module Legion
       end
 
       def self.write_status(task:, status:, token: nil, **opts)
-        scope = { token: token, tenant_id: opts[:tenant_id], attempt_id: opts[:attempt_id] || opts.dig(:runner_outcome, :attempt_id) }
+        scope = { token: token, tenant_id: opts[:tenant_id], attempt_id: opts[:attempt_id] || opts.dig(:runner_outcome, :attempt_id),
+                  function_id: opts[:function_id] }
         stopped = stop_reason(task: task, **scope)
         return { changed: false, status: stopped } if stopped
 
@@ -175,14 +247,14 @@ module Legion
         end
 
         changes = opts.slice(:payload, :function_args)
-        bound_payload = bound_task_payload(task: task) if changes.key?(:payload)
-        changes[:payload] = preserved_binding_payload(saved: bound_payload, value: changes[:payload]) if bound_payload
+        canonical_payload = canonical_task_payload(task: task)
+        changes[:payload] = preserved_binding_payload(saved: canonical_payload, value: changes[:payload]) if canonical_payload && changes.key?(:payload)
         result = opts[:results]
         changes[:results] = result if result.is_a?(Hash) && !Legion::TaskOutcomeObserver.private_outcome?(payload: result)
         changes.transform_values! { |value| value.is_a?(String) ? value : Legion::JSON.dump(value) }
         changes[:status] = status
         selected = task.values.slice(:id, :status, :cancelled_at, :execution_token, :attempt_id, :tenant_id, :function_id)
-        selected[:payload] = task[:payload] if bound_payload
+        selected[:payload] = task[:payload] if canonical_payload
         unless Legion::Data::Model::Task.where(selected).update(changes).positive?
           current = Legion::Data::Model::Task[task[:id]]
           reason = current ? stop_reason(task: current, **scope) : nil
@@ -195,18 +267,26 @@ module Legion
       private_class_method :write_status
 
       def self.bound_task_payload(task:)
-        saved = task_payload(value: task[:payload])
+        saved = canonical_task_payload(task: task)
         saved if saved.is_a?(Hash) && saved[:entry_binding].is_a?(Hash) && saved[:options].is_a?(Hash) && saved[:message_type]
       rescue Legion::JSON::ParseError
         nil
       end
       private_class_method :bound_task_payload
 
+      def self.canonical_task_payload(task:)
+        saved = task_payload(value: task[:payload])
+        saved if saved.is_a?(Hash) && saved[:options].is_a?(Hash) && saved[:message_type]
+      rescue Legion::JSON::ParseError
+        nil
+      end
+      private_class_method :canonical_task_payload
+
       def self.preserved_binding_payload(saved:, value:)
         replacement = task_payload(value: value)
         raise ArgumentError, 'bound task payload must remain an object' unless replacement.is_a?(Hash)
 
-        %i[entry_binding message_type options publication].each do |field|
+        %i[entry_binding message_type options publication execution].each do |field|
           next unless replacement.key?(field)
           next if replacement[field] == saved[field]
 

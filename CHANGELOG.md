@@ -1,5 +1,11 @@
 # Legion Changelog
 
+## [1.9.95] - 2027-01-01
+
+### Fixed
+- Claim managed Tasker deliveries from their persisted native Task before invoking a runner, carrying the committed attempt and execution token through Context and terminal status updates.
+- Recover a managed child binding from its saved Task envelope when the native delivery omits it, rejecting mismatched inputs, duplicate claims and unclaimed status effects.
+
 ## [1.9.94] - 2027-01-01
 
 ### Fixed
