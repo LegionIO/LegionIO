@@ -12,10 +12,6 @@ module Legion
       def build
         @models = []
         @migrations = []
-        if @model_database && !@model_database.equal?(data_connection) && !Legion::Data::Model::Extension.db.equal?(data_connection)
-          raise Sequel::Error, 'Cannot migrate an extension against a different database from its shared catalog'
-        end
-
         if Dir[File.expand_path("#{data_path}/migrations/*.rb")].any?
           log.debug('Has migrations, checking status')
           run
@@ -30,12 +26,11 @@ module Legion
 
           models_class.constants.each do |name|
             model = models_class.const_get(name)
-            rebind_model(model: model) if @model_database && !@model_database.equal?(data_connection)
+            Legion::Data::Models.bind_model(model: model)
             model.extend Legion::Extensions::Data::Model
           end
         end
 
-        @model_database = data_connection
         true
       end
 
@@ -52,29 +47,15 @@ module Legion
       end
 
       def migrate_class
-        return @migrate_class if @migrate_class && @migrate_class.db.equal?(data_connection)
-
-        @migrate_class = Legion::Extensions::Data::Migrator.new(migrations_path, lex_class.to_s, lex_name)
+        Legion::Extensions::Data::Migrator.new(migrations_path, lex_class.to_s, lex_name)
       end
 
       def run
         return true if migrate_class.is_current?
 
         log.debug('Running LEX schema migrator')
-        results = migrate_class.run
-        extension_model.update(schema_version: results)
-      end
-
-      private
-
-      # Requiring a model again does not evaluate its declaration. Its
-      # replacement table becomes available only after this LEX migrates.
-      def rebind_model(model:)
-        return unless model.is_a?(Class) && model < Sequel::Model && model.has_dataset?
-        return unless model.db.equal?(@model_database)
-
-        model.set_dataset(data_connection.dataset.clone(model.dataset.opts))
-        model.all_association_reflections.each { |reflection| reflection[:cache]&.clear }
+        Legion::Data::Migration.migrate_extension(path: migrations_path, namespace: lex_class.to_s, name: lex_name)
+        extension_model
       end
     end
   end

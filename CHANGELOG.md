@@ -1,5 +1,11 @@
 # Legion Changelog
 
+## [1.9.92] - 2026-12-31
+
+### Changed
+- Preserve the established extension model-file loading and public `models_class` path, delegating only native dataset binding and schema migration to Data.
+- Require Data 1.11.26 for model-only binding; retain the original migration journal, legacy migrator class identity and optional no-migration behavior.
+
 ## [1.9.91] - 2026-12-31
 
 ### Changed

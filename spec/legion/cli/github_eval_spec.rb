@@ -34,6 +34,7 @@ RSpec.describe Legion::CLI::Workflow, 'github-eval' do
       Sequel::Migrator.run(@db, File.join(path, "lib/legion/extensions/#{extension}/data/migrations"), table: :"schema_#{extension}")
     end
     stub_const('Legion::Data::Model', Module.new)
+    stub_const('Legion::Extensions::Synapse::Data::Model', Module.new)
     stub_const('Legion::Extensions::Scheduler::Data::Model', Module.new)
     previous = Sequel::Model.instance_variable_get(:@db)
     begin
@@ -82,14 +83,14 @@ RSpec.describe Legion::CLI::Workflow, 'github-eval' do
     configure(repositories: [repository, 'LegionIO/LEGION-DATA', 'LegionIO/legion-settings'])
     expect(command('--dry-run')).to include(action: 'create', changed: false, dry_run: true)
     expect(Legion::Extensions::Scheduler::Data::Model::Schedule.count).to eq(0)
-    expect(Legion::Data::Model::Synapse::Synapse.count).to eq(0)
+    expect(Legion::Extensions::Synapse::Data::Model::Synapse.count).to eq(0)
     expect(Legion::Data::Model::Relationship.count).to eq(1)
 
     installed = command('--enable')
     expect(installed).to include(status: 'enabled', changed: true, trigger_id: @source, action_id: @target)
     expect(installed[:schedules].size).to eq(2)
     expect(command('--enable')).to include(changed: false, relationship_id: installed[:relationship_id], synapse_id: installed[:synapse_id])
-    expect(Legion::Data::Model::Synapse::Synapse.count).to eq(1)
+    expect(Legion::Extensions::Synapse::Data::Model::Synapse.count).to eq(1)
     expect(Legion::Data::Model::Relationship.count).to eq(2)
     expect(Legion::Extensions::Scheduler::Data::Model::Schedule.count).to eq(2)
 
@@ -154,7 +155,7 @@ RSpec.describe Legion::CLI::Workflow, 'github-eval' do
     expect(command('--enable', exit_code: 1)).to include(error: true)
     expect(other.refresh.values).to eq(original)
     expect(Legion::Data::Model::Relationship.count).to eq(0)
-    expect(Legion::Data::Model::Synapse::Synapse.count).to eq(0)
+    expect(Legion::Extensions::Synapse::Data::Model::Synapse.count).to eq(0)
   end
 
   it 'retains scoped evaluation evidence after a skipped poll and will not reassign the schedule to a different tenant' do
@@ -163,8 +164,8 @@ RSpec.describe Legion::CLI::Workflow, 'github-eval' do
     parent = poll(schedule_id: schedule_id, status: 'task.completed')
     child = Legion::Data::Model::Task.insert(parent_id: parent, master_id: parent, tenant_id: 'one', function_id: @target,
                                              relationship_id: installed[:relationship_id], status: 'task.failed', results: 'internal details')
-    Legion::Data::Model::Synapse::SynapseSignal.insert(synapse_id: installed[:synapse_id], task_id: child, downstream_outcome: 'failed',
-                                                       passed_attention: true, transform_success: true)
+    Legion::Extensions::Synapse::Data::Model::SynapseSignal.insert(synapse_id: installed[:synapse_id], task_id: child, downstream_outcome: 'failed',
+                                                                   passed_attention: true, transform_success: true)
     idle = poll(schedule_id: schedule_id, status: 'task.skipped')
     history = command('--history')
     expect(history[:schedules].first).to include(poll_task_id: idle, poll_status: 'task.skipped', source_task_id: parent,

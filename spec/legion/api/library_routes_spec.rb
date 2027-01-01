@@ -38,10 +38,10 @@ RSpec.describe Legion::API do
       env = {
         'HOME' => home, 'TMPDIR' => home, 'PATH' => "#{File.dirname(RbConfig.ruby)}:/usr/bin:/bin",
         'BUNDLE_GEMFILE' => Bundler.default_gemfile.to_s, 'BUNDLE_LOCKFILE' => Bundler.default_lockfile.expand_path.to_s,
-        'BUNDLE_FROZEN' => 'true', 'LEGION_DNS_BOOTSTRAP' => 'false', 'LEGION_MODE' => 'lite', 'RACK_ENV' => 'test'
+        'BUNDLE_FROZEN' => ENV.fetch('BUNDLE_FROZEN', nil), 'LEGION_DNS_BOOTSTRAP' => 'false', 'LEGION_MODE' => 'lite', 'RACK_ENV' => 'test'
       }
-      _, _, status = Open3.capture3(env, RbConfig.ruby, '-rbundler/setup', '-e', source, chdir: home, unsetenv_others: true)
-      expect(status).to be_success
+      _, err, status = Open3.capture3(env, RbConfig.ruby, '-rbundler/setup', '-e', source, chdir: home, unsetenv_others: true)
+      expect(status).to be_success, err
     end
   end
 

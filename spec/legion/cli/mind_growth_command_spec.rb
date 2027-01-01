@@ -395,8 +395,8 @@ RSpec.describe Legion::CLI::MindGrowth do
       executable = File.expand_path('../../../exe/legionio', __dir__)
       args = ['ai', command, 'status', '--config-dir', File.join(root, 'settings'), '--json']
       # A standalone operator runs outside the checkout containing the fixtures.
-      out, _err, status = Open3.capture3(env, RbConfig.ruby, executable, *args, chdir: RbConfig::CONFIG.fetch('rubylibdir'))
-      expect(status).to be_success
+      out, err, status = Open3.capture3(env, RbConfig.ruby, executable, *args, chdir: RbConfig::CONFIG.fetch('rubylibdir'))
+      expect(status).to be_success, err
       expect(out.lines.size).to eq(1)
       Legion::JSON.load(out).fetch(:canary)
     end

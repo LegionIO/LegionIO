@@ -15,9 +15,9 @@ RSpec.describe Legion::Workflow::GithubEval do
 
   it 'reports the minimum for an already active scheduler before touching the database' do
     error = activation_error(name: 'lex-scheduler')
-    expect(installer).to receive(:gem).with('lex-scheduler', '>= 0.4.2').and_raise(error)
+    expect(installer).to receive(:gem).with('lex-scheduler', '>= 0.4.9').and_raise(error)
 
-    expect { installer.call }.to raise_error(Legion::Workflow::GithubEval::Conflict, 'Install the required workflow dependency lex-scheduler >= 0.4.2')
+    expect { installer.call }.to raise_error(Legion::Workflow::GithubEval::Conflict, 'Install the required workflow dependency lex-scheduler >= 0.4.9')
   end
 
   it 'reports the stricter scheduler requirement for a stale poll' do
@@ -31,7 +31,7 @@ RSpec.describe Legion::Workflow::GithubEval do
 
   it 'preserves the name and version reported for a missing transitive dependency' do
     error = activation_error(name: 'fugit', requirement: Gem::Requirement.new('>= 1.9'))
-    expect(installer).to receive(:gem).with('lex-scheduler', '>= 0.4.2').and_raise(error)
+    expect(installer).to receive(:gem).with('lex-scheduler', '>= 0.4.9').and_raise(error)
 
     expect { installer.call }.to raise_error(Legion::Workflow::GithubEval::Conflict, 'Install the required workflow dependency fugit >= 1.9')
   end

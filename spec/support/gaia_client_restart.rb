@@ -102,7 +102,7 @@ module GaiaClientRestart
       'HOME' => home, 'TMPDIR' => home, 'PATH' => "#{File.dirname(RbConfig.ruby)}:/usr/bin:/bin",
       'BUNDLE_GEMFILE' => Bundler.default_gemfile.expand_path.to_s,
       'BUNDLE_LOCKFILE' => Bundler.default_lockfile.expand_path.to_s,
-      'BUNDLE_FROZEN' => 'true', 'BUNDLE_IGNORE_CONFIG' => 'true', 'LEGION_DNS_BOOTSTRAP' => 'false',
+      'BUNDLE_FROZEN' => ENV.fetch('BUNDLE_FROZEN', nil), 'BUNDLE_IGNORE_CONFIG' => 'true', 'LEGION_DNS_BOOTSTRAP' => 'false',
       'LEGION_MODE' => phase == 'schema' ? 'infra' : 'lite', 'RACK_ENV' => 'test', 'LANG' => 'en_US.UTF-8'
     }
     path = Bundler.settings.path

@@ -33,7 +33,9 @@ module Legion
         client = synapse_client
         tenant = configured_tenant
         db = Legion::Data::Model::Relationship.db
-        raise Conflict, 'The Synapse route and Tasker relationship must share one database' if client && !Legion::Data::Model::Synapse::Synapse.db.equal?(db)
+        if client && !Legion::Extensions::Synapse::Data::Model::Synapse.db.equal?(db)
+          raise Conflict, 'The Synapse route and Tasker relationship must share one database'
+        end
 
         options = @write && db.database_type == :sqlite ? { mode: :immediate } : {}
         options = { isolation: :repeatable, read_only: true } if %i[status history].include?(@mode) && db.database_type == :postgres
@@ -57,14 +59,14 @@ module Legion
       def synapse_client
         # These are optional extensions. A catalog entry identifies a
         # function, but cannot certify the version of a remote worker.
-        return if @mode == :disable && Gem::Specification.find_all_by_name('lex-synapse', '>= 0.4.43').empty?
+        return if @mode == :disable && Gem::Specification.find_all_by_name('lex-synapse', '>= 0.4.58').empty?
 
         gem 'lex-tasker', '>= 0.4.2' if @mode == :enable
-        gem 'lex-synapse', '>= 0.4.43'
+        gem 'lex-synapse', '>= 0.4.58'
         require 'legion/extensions/synapse/client'
         Legion::Extensions::Synapse::Client.new
       rescue Gem::LoadError
-        raise Conflict, 'Install Tasker 0.4.2 and Synapse 0.4.43 or later before enabling GAIA review', cause: nil
+        raise Conflict, 'Install Tasker 0.4.2 and Synapse 0.4.58 or later before enabling GAIA review', cause: nil
       end
 
       def function_id(extension:, namespace:, name:, tenant:, **options)
@@ -226,7 +228,7 @@ module Legion
           active = active.where(Sequel.|({ scope => nil }, { scope => tenant }))
         end
 
-        model = Legion::Data::Model::Synapse::Synapse
+        model = Legion::Extensions::Synapse::Data::Model::Synapse
         routes = Sequel[:synapses]
         edges = Sequel[:relationships]
         sibling = model.from(Sequel.as(:synapses, :other)).where(Sequel[:other][:relationship_id] => routes[:relationship_id])

@@ -10,10 +10,9 @@ RSpec.describe 'legion generate tool' do
   let(:tmpparent) { Dir.mktmpdir }
   let(:tmpdir) { File.join(tmpparent, 'lex-redis').tap { |d| FileUtils.mkdir_p(d) } }
 
-  before { Dir.chdir(tmpdir) }
-
-  after do
-    Dir.chdir(File.expand_path('../../..', __dir__))
+  around do |example|
+    Dir.chdir(tmpdir) { example.run }
+  ensure
     FileUtils.rm_rf(tmpparent)
   end
 

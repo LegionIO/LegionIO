@@ -49,6 +49,7 @@ RSpec.describe Legion::CLI::Workflow, 'gaia-review' do
     # Other host specs declare placeholder constants before Data connects.
     # Scope the real model files to this example and restore the host's DB.
     stub_const('Legion::Data::Model', Module.new)
+    stub_const('Legion::Extensions::Synapse::Data::Model', Module.new)
     previous = Sequel::Model.instance_variable_get(:@db)
     begin
       Sequel::Model.db = @db
@@ -93,7 +94,7 @@ RSpec.describe Legion::CLI::Workflow, 'gaia-review' do
       parent_id: parent, master_id: parent, function_id: @target, relationship_id: route[:relationship_id],
       tenant_id: tenant, status: 'task.completed', payload: 'unpublished input', results: result
     )
-    Legion::Data::Model::Synapse::SynapseSignal.insert(
+    Legion::Extensions::Synapse::Data::Model::SynapseSignal.insert(
       synapse_id: route[:synapse_id], task_id: task, target_function: 'review_workflow',
       target_runner_class: 'Legion::Extensions::Synapse::Runners::GaiaReport',
       passed_attention: true, transform_success: true, downstream_outcome: 'success',
@@ -132,13 +133,13 @@ RSpec.describe Legion::CLI::Workflow, 'gaia-review' do
     expect(command('--status')).to include(status: 'enabled', eligible_workflow_count: 0)
     expect(command('--history', json: false)).to include('Eligible independent workflows: 0', hint)
 
-    Legion::Data::Model::Synapse::Synapse.insert(attrs)
+    Legion::Extensions::Synapse::Data::Model::Synapse.insert(attrs)
     expect(command('--history')).to include(eligible_workflow_count: 1, review_count: 0, evidence: 'no_evidence')
     expect(command('--status', json: false)).not_to include(hint)
     Legion::Data::Model::Function.where(id: action).update(tenant_id: 'separate')
     expect(command('--status')).to include(eligible_workflow_count: 0)
     Legion::Data::Model::Function.where(id: action).update(tenant_id: nil)
-    Legion::Data::Model::Synapse::Synapse.insert(attrs.merge(status: 'dampened'))
+    Legion::Extensions::Synapse::Data::Model::Synapse.insert(attrs.merge(status: 'dampened'))
     expect(command('--history')).to include(eligible_workflow_count: 0, review_count: 0)
   end
 
@@ -185,7 +186,7 @@ RSpec.describe Legion::CLI::Workflow, 'gaia-review' do
     manual = Legion::Data::Model::Relationship.first(id: manual_id).values
     expect(command('--dry-run')).to include(status: 'absent', action: 'create', dry_run: true, changed: false)
     expect(Legion::Data::Model::Relationship.count).to eq(1)
-    expect(Legion::Data::Model::Synapse::Synapse).to be_empty
+    expect(Legion::Extensions::Synapse::Data::Model::Synapse).to be_empty
 
     results = Array.new(2) { Concurrent::Promises.future { command('--enable') } }.map(&:value!)
     expect(results.map { |result| result[:changed] }).to contain_exactly(true, false)
@@ -193,14 +194,14 @@ RSpec.describe Legion::CLI::Workflow, 'gaia-review' do
     expect(relationship).to include(relationship_type: 'synapse_review', trigger_id: @source, action_id: @target,
                                     active: true, allow_new_chains: true, delay: 0, transformation: nil)
     expect(Legion::JSON.load(relationship[:conditions])).to eq(all: [{ fact: 'results.status', operator: 'equal', value: 'ready' }])
-    route = Legion::Data::Model::Synapse::Synapse.first.values
+    route = Legion::Extensions::Synapse::Data::Model::Synapse.first.values
     expect(route).to include(relationship_id: relationship[:id], origin: 'explicit', source_function_id: @source, target_function_id: @target)
     ids = { relationship_id: relationship[:id], synapse_id: route[:id] }
     expect(results).to all(include(**ids, status: 'enabled', after_task_id: prior))
     expect(Legion::JSON.load(relationship[:options])).to eq(after_task_id: prior)
     Legion::Data::Model::Task.insert(function_id: @source, status: 'task.completed')
     expect(command('--enable')).to include(**ids, changed: false, after_task_id: prior)
-    Legion::Data::Model::Synapse::Synapse.where(id: route[:id]).update(confidence: 0.86)
+    Legion::Extensions::Synapse::Data::Model::Synapse.where(id: route[:id]).update(confidence: 0.86)
     expect(command('--disable', '--dry-run')).to include(action: 'disable', changed: false)
     expect(command('--status')).to include(**ids, status: 'enabled')
     expect(command('--disable')).to include(status: 'disabled', changed: true, after_task_id: prior)
@@ -209,7 +210,7 @@ RSpec.describe Legion::CLI::Workflow, 'gaia-review' do
     expect(command('--enable', '--dry-run')).to include(status: 'disabled', changed: false, after_task_id: prior)
     expect(command).to include(**ids, status: 'disabled', changed: false, after_task_id: prior)
     expect(command('--enable')).to include(**ids, status: 'enabled', changed: true, after_task_id: disabled)
-    expect(Legion::Data::Model::Synapse::Synapse.naked.all).to eq([route.merge(confidence: 0.86)])
+    expect(Legion::Extensions::Synapse::Data::Model::Synapse.naked.all).to eq([route.merge(confidence: 0.86)])
     expect(Legion::Data::Model::Relationship.order(:id).naked.all).to eq([manual, relationship.merge(options: Legion::JSON.dump({ after_task_id: disabled }))])
     expect(@db.tables.sort).to eq(tables)
     expect(File).not_to exist(@local)
@@ -221,7 +222,7 @@ RSpec.describe Legion::CLI::Workflow, 'gaia-review' do
     Legion::Data::Model::Relationship.where(name: 'gaia.workflow.review').update(options: malformed)
     expect(command('--enable', exit_code: 1)).to include(error: true, message: /activation boundary/)
     expect(Legion::Data::Model::Relationship.select_map(:options)).to eq([malformed])
-    expect(Legion::Data::Model::Synapse::Synapse.count).to eq(1)
+    expect(Legion::Extensions::Synapse::Data::Model::Synapse.count).to eq(1)
   end
 
   it 'excludes prior work when an existing reserved relationship first receives a Synapse route' do
@@ -232,7 +233,7 @@ RSpec.describe Legion::CLI::Workflow, 'gaia-review' do
     )
     prior = Legion::Data::Model::Task.insert(function_id: @source, status: 'task.completed')
     expect(command('--enable')).to include(action: 'enroll', relationship_id: id, after_task_id: prior)
-    expect(Legion::Data::Model::Synapse::Synapse.select_map(:relationship_id)).to eq([id])
+    expect(Legion::Extensions::Synapse::Data::Model::Synapse.select_map(:relationship_id)).to eq([id])
     expect(Legion::Data::Model::Relationship.count).to eq(1)
   end
 
@@ -245,13 +246,13 @@ RSpec.describe Legion::CLI::Workflow, 'gaia-review' do
     )
     expected = { relationship_id: relationship.id, after_task_id: prior }
     expect(command('--enable', '--dry-run')).to include(**expected, status: 'unenrolled', action: 'enroll', changed: false)
-    expect(Legion::Data::Model::Synapse::Synapse).to be_empty
+    expect(Legion::Extensions::Synapse::Data::Model::Synapse).to be_empty
 
     installed = command('--enable')
     expect(installed).to include(**expected, status: 'enabled', action: 'enroll', changed: true)
     expect(command('--enable')).to include(**expected, synapse_id: installed[:synapse_id], action: 'unchanged', changed: false)
     expect(Legion::Data::Model::Relationship.naked.all).to eq([relationship.values])
-    expect(Legion::Data::Model::Synapse::Synapse.select_map(:relationship_id)).to eq([relationship.id])
+    expect(Legion::Extensions::Synapse::Data::Model::Synapse.select_map(:relationship_id)).to eq([relationship.id])
   end
 
   it 'rejects conflicting operations, changed permissions and unrelated relationships without enabling work' do
@@ -265,7 +266,7 @@ RSpec.describe Legion::CLI::Workflow, 'gaia-review' do
     Legion::Data::Model::Relationship.insert(name: 'operator', trigger_id: @source, action_id: @target, active: false)
     expect(command('--enable', exit_code: 1)).to include(error: true, message: /different or duplicate/)
     expect(Legion::Data::Model::Relationship.naked.all).to contain_exactly(hash_including(name: 'operator', active: false))
-    expect(Legion::Data::Model::Synapse::Synapse).to be_empty
+    expect(Legion::Extensions::Synapse::Data::Model::Synapse).to be_empty
   end
 
   it 'accepts both Synapse bindings and the Tasker queue fallback but rejects a stale prefix without rewriting it' do
@@ -302,13 +303,13 @@ RSpec.describe Legion::CLI::Workflow, 'gaia-review' do
     Legion::Data::Model::Function[@source].runner.extension.update(tenant_id: 'second')
     expect(command('--enable', exit_code: 1)).to include(error: true, message: /Different tenant/)
     expect(Legion::Data::Model::Relationship.select_map(:active)).to eq([true])
-    expect(Legion::Data::Model::Synapse::Synapse.count).to eq(1)
+    expect(Legion::Extensions::Synapse::Data::Model::Synapse.count).to eq(1)
   end
 
   it 'rolls back the new edge when Synapse cannot persist its enrollment' do
     @db.run("CREATE TRIGGER refuse_route BEFORE INSERT ON synapses BEGIN SELECT RAISE(ABORT, 'fixture refusal'); END;")
     expect(command('--enable', exit_code: 1)).to include(error: true)
     expect(Legion::Data::Model::Relationship).to be_empty
-    expect(Legion::Data::Model::Synapse::Synapse).to be_empty
+    expect(Legion::Extensions::Synapse::Data::Model::Synapse).to be_empty
   end
 end

@@ -36,7 +36,7 @@ module Legion
 
         configure_feed if @mode == :enable
         db = Legion::Data::Model::Relationship.db
-        unless @schedules.db.equal?(db) && (!@client || Legion::Data::Model::Synapse::Synapse.db.equal?(db))
+        unless @schedules.db.equal?(db) && (!@client || Legion::Extensions::Synapse::Data::Model::Synapse.db.equal?(db))
           raise Conflict, 'Schedules, relationships and Synapse must use the same database'
         end
 
@@ -60,20 +60,20 @@ module Legion
       end
 
       def dependencies
-        activate_dependency(name: 'lex-scheduler', requirement: '>= 0.4.2')
+        activate_dependency(name: 'lex-scheduler', requirement: @mode == :enable ? '>= 0.4.9' : '>= 0.4.2')
         require 'legion/extensions/scheduler/data/models/schedule'
         require 'legion/extensions/scheduler/data/models/schedule_occurrence'
         @schedules = Legion::Extensions::Scheduler::Data::Model::Schedule
         return if @mode == :disable
 
-        activate_dependency(name: 'lex-synapse', requirement: '>= 0.4.44')
+        activate_dependency(name: 'lex-synapse', requirement: '>= 0.4.58')
         require 'legion/extensions/synapse/client'
         @client = Legion::Extensions::Synapse::Client.new
         return unless @mode == :enable
 
         activate_dependency(name: 'lex-tasker', requirement: '>= 0.4.3')
         activate_dependency(name: 'lex-eval', requirement: '>= 0.3.16')
-        activate_dependency(name: 'lex-github', requirement: '>= 0.3.10')
+        activate_dependency(name: 'lex-github', requirement: '>= 0.3.21')
         require 'legion/extensions/github/settings'
         require 'legion/extensions/github/data/models/github_technical_feed'
         verify_migrations
@@ -86,8 +86,8 @@ module Legion
           @schedules                                                     => %i[context lock_version definition_version interval_basis overlap_policy
                                                                                misfire_policy],
           Legion::Extensions::Scheduler::Data::Model::ScheduleOccurrence => %i[schedule_id task_id occurrence_key completed_at],
-          Legion::Data::Model::Github::GithubTechnicalFeed               => %i[tenant_id repository checkpoint pending_task_id pending generation],
-          Legion::Data::Model::Synapse::SynapseSignal                    => %i[task_id target_runner_class target_function evaluation_key evaluation_result],
+          Legion::Extensions::Github::Data::Model::GithubTechnicalFeed   => %i[tenant_id repository checkpoint pending_task_id pending generation],
+          Legion::Extensions::Synapse::Data::Model::SynapseSignal        => %i[task_id target_runner_class target_function evaluation_key evaluation_result],
           Legion::Data::Model::Task                                      => %i[tenant_id function_args results idempotency_key task_delay]
         }
         required.each do |model, fields|
@@ -329,7 +329,7 @@ module Legion
         child = tasks.where(parent_id: parents.select(:id), relationship_id: relationship.id, function_id: @target).reverse_order(:id).first
         return result unless child
 
-        signal = Legion::Data::Model::Synapse::SynapseSignal.first(task_id: child.id, synapse_id: route[:synapse_id]) if route[:enrolled]
+        signal = Legion::Extensions::Synapse::Data::Model::SynapseSignal.first(task_id: child.id, synapse_id: route[:synapse_id]) if route[:enrolled]
         result.merge(source_task_id: child.parent_id, evaluation_task_id: child.id, evaluation_status: child.status,
                      signal_id: signal&.id, outcome: signal&.downstream_outcome)
       end
