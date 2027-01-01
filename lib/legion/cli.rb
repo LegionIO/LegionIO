@@ -198,6 +198,7 @@ module Legion
       end
 
       def self.start(given_args = ARGV, config = {})
+        load_selected_workflow_owner(args: given_args)
         super(normalize_help_args(given_args), config)
       rescue ArgumentError, IndexError, NameError, TypeError, FrozenError, RangeError, ZeroDivisionError, NotImplementedError => e
         raise unless private_command?(args: given_args)
@@ -236,6 +237,16 @@ module Legion
 
         ['help', command]
       end
+
+      def self.load_selected_workflow_owner(args:)
+        command, owner = Array(args).first(2)
+        return unless command == 'workflow' && %w[gaia-review gaia_review].include?(owner)
+
+        require 'legion/extensions/synapse'
+      rescue LoadError => e
+        raise unless e.path == 'legion/extensions/synapse'
+      end
+      private_class_method :load_selected_workflow_owner
 
       LEGION_GEMS = %w[
         legion-transport legion-cache legion-crypt legion-data

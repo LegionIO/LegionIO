@@ -18,24 +18,7 @@ module Legion
       class_option :no_color, type: :boolean, default: false, desc: 'Disable color output'
       class_option :config_dir, type: :string, desc: 'Config directory path'
 
-      check_unknown_options! only: %i[gaia_review github_eval]
-
-      desc 'gaia-review', 'Inspect or enable the ready-goal review through Tasker and Synapse'
-      option :status, type: :boolean, desc: 'Inspect the existing workflow without changing it (default)'
-      option :history, type: :boolean, desc: 'Show reviews and grades. Synapse 0.4.52+ can report predicted and observed delivery outcomes'
-      option :enable, type: :boolean, desc: 'Check ready receipts. Use Tasker 0.4.7+ on all delayed workers and Synapse 0.4.50+ for verified review credit'
-      option :disable, type: :boolean, desc: 'Stop new reviews and keep the relationship and its history'
-      option :dry_run, type: :boolean, desc: 'Preview the change without writing (defaults to enable)'
-      def gaia_review(**)
-        require 'legion/workflow/gaia_review'
-
-        managed_workflow(installer: Legion::Workflow::GaiaReview, operation: :gaia_review) do |out, mode, result|
-          next show_review_history(out: out, result: result) if mode == :history
-
-          out.detail(result.except(:eligible_workflow_count))
-          show_eligible_workflows(out: out, result: result)
-        end
-      end
+      check_unknown_options! only: [:github_eval]
 
       desc 'github-eval', 'Schedule configured GitHub repositories for independent Eval checks through Tasker and Synapse'
       option :status, type: :boolean, desc: 'Inspect the relationship and schedules (default)'
@@ -254,41 +237,6 @@ module Legion
           out.header('Issue references')
           fields = %i[repository issue_number change_number status eligible_reference source_task_id task_id challenge_id challenge_outcome]
           out.table(fields.map(&:to_s), report[:reviews].map { |row| row.values_at(*fields) })
-        end
-
-        def show_eligible_workflows(out:, result:)
-          count = result[:eligible_workflow_count]
-          return if count.nil?
-
-          out.detail({ 'Eligible independent workflows' => count })
-          return unless count.zero?
-
-          out.info('To enroll intended workflows, add their approved relationship IDs to extensions.synapse.crystallize.relationship_ids.')
-        end
-
-        def show_review_history(out:, result:)
-          out.header('GAIA workflow review')
-          out.detail({ 'Status' => result[:status], 'Relationship ID' => result[:relationship_id], 'Synapse ID' => result[:synapse_id],
-                       'Verified reviews' => result[:review_count], 'Challenges' => result[:challenge_count] })
-          show_eligible_workflows(out: out, result: result)
-          return out.info('No Synapse route is enrolled for GAIA review.') if result[:evidence] == :not_enrolled
-          return out.info('The review workflow is disabled. Its history is retained.') if result[:evidence] == :disabled
-          return out.info('No verified review tasks in the current window.') if result[:reviews].empty?
-
-          rows = result[:reviews].map { |review| review.values_at(:task_id, :measured, :check_count, :recovery_count) }
-          out.table(['Review task', 'Measured', 'Checks', 'Recoveries'], rows)
-          return out.info('The latest review completed with no eligible deliveries to measure.') unless result[:reviews].first[:measured]
-          return out.info('No verified challenges in the latest review.') if result[:challenges].empty?
-
-          outcomes = result[:challenges].any? { |entry| entry.key?(:predicted_outcome) }
-          headers = ['Review task', 'Synapse', 'Proposal', 'Challenge', 'Verdict']
-          headers.push('Predicted', 'Observed') if outcomes
-          rows = result[:challenges].map do |entry|
-            values = entry.values_at(:review_task_id, :synapse_id, :proposal_id, :challenge_id, :verdict)
-            values.push(entry[:predicted_outcome] || 'unknown', entry[:observed_outcome] || 'unknown') if outcomes
-            values << (entry[:grade] || 'pending')
-          end
-          out.table(headers << 'Grade', rows)
         end
 
         def formatter

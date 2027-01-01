@@ -2,6 +2,7 @@
 
 require 'spec_helper'
 require 'legion/cli'
+require 'legion/provider'
 
 RSpec.describe Legion::CLI::Main do
   describe 'start option metadata' do
@@ -41,6 +42,19 @@ RSpec.describe Legion::CLI::Main do
 
       expect(dash_help_stderr).to eq('')
       expect(dash_help_stdout).to eq(help_stdout)
+    end
+
+    it 'materializes the selected Synapse gaia-review command after the Host binding retires' do
+      stdout, stderr = capture_help('workflow', 'gaia-review', 'help', 'enable')
+
+      owner = Legion::Extensions::Synapse::CLI::GaiaReview
+      expect(Legion::CLI::Workflow.subcommand_classes['gaia_review']).to equal(owner)
+      expect(owner.all_commands.fetch('gaia_review').options).to include(:chain_id, :relationship_ids, :expected_revision)
+
+      require 'legion/workflow/gaia_review'
+      expect(Legion::Workflow::GaiaReview).to equal(Legion::Extensions::Synapse::Workflow::GaiaReview)
+      expect(stderr).to eq('')
+      expect(stdout).to include('--dry-run', '--expected-revision', '--chain-id', '--relationship-ids')
     end
   end
 end

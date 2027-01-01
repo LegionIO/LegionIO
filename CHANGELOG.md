@@ -1,5 +1,10 @@
 # Legion Changelog
 
+## [1.9.97] - 2027-01-01
+
+### Changed
+- Retire the Host GAIA review command and policy body after the selected Synapse owner registers its native workflow command and compatibility entry.
+
 ## [1.9.96] - 2027-01-01
 
 ### Fixed
