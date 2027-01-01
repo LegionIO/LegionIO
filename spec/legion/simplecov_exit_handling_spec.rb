@@ -3,9 +3,22 @@
 require 'spec_helper'
 
 RSpec.describe 'SimpleCov exit handling' do
-  it 'keeps a clean RSpec exit clean while preserving a prior nonzero exit' do
-    expect(SimpleCov.previous_error?(0)).to be(false)
-    expect(SimpleCov.previous_error?(1)).to be(true)
+  let(:adapter_class) do
+    Class.new do
+      def previous_error?(status)
+        status == 1
+      end
+    end
+  end
+
+  it 'keeps a clean RSpec exit clean while preserving and diagnosing a prior nonzero exit' do
+    adapter_class.prepend(Legion::SpecSupport::SimpleCovExitDiagnostics)
+    adapter = adapter_class.new
+    adapter.instance_variable_set(:@exit_exception, SystemExit.new(1))
+
+    expect(adapter.previous_error?(0)).to be(false)
+    expect { expect(adapter.previous_error?(1)).to be(true) }
+      .to output(/prior exit class=SystemExit status=1/).to_stderr
 
     allow(SimpleCov).to receive(:at_exit).and_return(-> {})
     allow(SimpleCov).to receive(:report_previous_error)
