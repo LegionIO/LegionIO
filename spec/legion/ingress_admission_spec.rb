@@ -14,6 +14,10 @@ RSpec.describe Legion::Ingress, '.with_admission' do
   let(:origin) { { invocation_ref: 91, invocation_digest: invocation_digest } }
   let(:args) { { goal: 'review' } }
   let(:receipt) { { success: true, task_id: 88, status: 'task.queued', publication_status: :confirmed } }
+  let(:selector_values) { {} }
+  let(:declaration_options) do
+    { required: true, chain_name: 'owner-review', scope_kind: 'owner' }
+  end
 
   def record(values, **associations)
     object = double(values.fetch(:name, 'record'), **associations)
@@ -35,7 +39,7 @@ RSpec.describe Legion::Ingress, '.with_admission' do
       idempotency_key:   'owner-stable-key',
       request_revision:  7,
       request_digest:    request_digest
-    }
+    }.merge(selector_values)
     owner.define_singleton_method(:resolve_origin) do |**fields|
       @received_origin = fields
       resolved.dup
@@ -45,9 +49,7 @@ RSpec.describe Legion::Ingress, '.with_admission' do
 
     runner_module = stub_const('BoundAdmissionRunner', Module.new)
     runner_module.extend(Legion::Extensions::Definitions)
-    runner_module.definition(:advance, entry_binding: {
-                               required: true, chain_name: 'owner-review', scope_kind: 'owner', origin_resolver: owner
-                             })
+    runner_module.definition(:advance, entry_binding: declaration_options.merge(origin_resolver: owner))
 
     extension = record({ id: 3, active: true, tenant_id: nil })
     runner = record({ id: 5, namespace: runner_module.name, active: true, tenant_id: nil }, extension: extension)
@@ -65,8 +67,9 @@ RSpec.describe Legion::Ingress, '.with_admission' do
     stub_const('Legion::Data::Model::Function', function_model)
     stub_const('Legion::Data::Model::Chain', chain_model)
 
+    task_receipt = receipt
     manager = Module.new
-    manager.define_singleton_method(:submit) { |**| receipt }
+    manager.define_singleton_method(:submit) { |**| task_receipt }
     runners = Module.new
     runners.const_set(:TaskManager, manager)
     tasker = Module.new
@@ -158,5 +161,42 @@ RSpec.describe Legion::Ingress, '.with_admission' do
     end
 
     expect(result).to eq(success: false, status: 'task.blocked', reason: :managed_admission_unavailable)
+  end
+
+  context 'with a declared selector and chain map' do
+    let(:declaration_options) do
+      { required: true, scope_kind: :project, selector: :request_kind, chains: { construct: 'owner-review' } }
+    end
+    let(:selector_values) { { request_kind: :construct } }
+
+    it 'normalizes scope and persists the resolver-selected declared chain' do
+      allow(@manager).to receive(:graph_revision).with(chain_id: chain_id, tenant_id: tenant_id)
+                                                 .and_return(success: true, graph_revision: graph_revision)
+      context = nil
+
+      result = admit do |admission|
+        context = admission
+        @manager.submit(function_id: function_id, args: args, context: admission,
+                        idempotency_key: admission.fetch(:idempotency_key))
+      end
+
+      expect(result).to eq(receipt)
+      expect(context.fetch(:entry_binding)).to include(chain_name: 'owner-review', scope_kind: 'project', request_kind: 'construct')
+    end
+
+    it 'refuses a caller-selected selector before Tasker submission' do
+      expect(@manager).not_to receive(:graph_revision)
+      expect(@manager).not_to receive(:submit)
+
+      result = Legion::Settings.with_overlay(data: { connected: true }) do
+        Legion::TenantContext.with(tenant_id) do
+          described_class.with_admission(function_id: function_id, args: { request_kind: :construct }, source: 'owner', origin: origin) do
+            raise 'must not submit'
+          end
+        end
+      end
+
+      expect(result).to eq(success: false, status: 'task.blocked', reason: :managed_admission_unavailable)
+    end
   end
 end

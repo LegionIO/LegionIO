@@ -208,13 +208,16 @@ module Legion
         resolved = resolver.resolve_origin(function_id: function_id, args: args, origin: origin)
         return admission_hold(reason: resolved[:reason]) if resolved.is_a?(Hash) && resolved[:success] == false
         return admission_hold(reason: :managed_admission_unavailable) unless valid_admission_resolution?(resolved: resolved, origin: origin,
-                                                                                                         function_id: function_id)
+                                                                                                         function_id: function_id, declaration: declaration)
 
         tenant_id = resolved[:tenant_id]
         return admission_hold(reason: :tenant_unavailable) unless tenant_id == Legion::TenantContext.current
         return admission_hold(reason: :root_function_unavailable) unless admission_target_tenant_matches?(target: target, tenant_id: tenant_id)
 
-        chain = admission_chain(name: declaration[:chain_name], chain_id: resolved[:chain_id])
+        chain_name = admission_chain_name(declaration: declaration, resolved: resolved, args: args)
+        return admission_hold(reason: :managed_admission_unavailable) unless chain_name
+
+        chain = admission_chain(name: chain_name, chain_id: resolved[:chain_id])
         return admission_hold(reason: :chain_unavailable) unless chain
 
         manager = tasker_manager
@@ -248,23 +251,44 @@ module Legion
       end
 
       def valid_admission_declaration?(declaration:)
-        declaration.is_a?(Hash) && declaration[:required] == true && declaration[:chain_name].is_a?(String) &&
-          !declaration[:chain_name].strip.empty? && declaration[:scope_kind].is_a?(String) && !declaration[:scope_kind].strip.empty?
+        return false unless declaration.is_a?(Hash) && declaration[:required] == true && valid_admission_scope_kind?(declaration[:scope_kind])
+
+        named = valid_admission_chain_name?(declaration[:chain_name])
+        selected = valid_admission_selector_declaration?(declaration: declaration)
+        (named && !selected) || (selected && !named)
       end
 
-      def valid_admission_resolution?(resolved:, origin:, function_id:)
-        valid_admission_origin?(origin: origin) && valid_admission_response_shape?(resolved: resolved) &&
+      def valid_admission_scope_kind?(value)
+        (value.is_a?(String) && valid_admission_string?(value)) || (value.is_a?(Symbol) && !value.to_s.empty?)
+      end
+
+      def valid_admission_chain_name?(value)
+        value.is_a?(String) && valid_admission_string?(value)
+      end
+
+      def valid_admission_selector_declaration?(declaration:)
+        selector = declaration[:selector]
+        chains = declaration[:chains]
+        return false unless valid_admission_selector_value?(selector) && chains.is_a?(Hash) && !chains.empty?
+
+        names = chains.keys.map(&:to_s)
+        names.uniq.size == names.size && chains.all? { |key, value| valid_admission_selector_value?(key) && valid_admission_chain_name?(value) }
+      end
+
+      def valid_admission_resolution?(resolved:, origin:, function_id:, declaration:)
+        valid_admission_origin?(origin: origin) && valid_admission_response_shape?(resolved: resolved, declaration: declaration) &&
           valid_admission_identity?(resolved: resolved, origin: origin, function_id: function_id) &&
-          valid_admission_commitments?(resolved: resolved)
+          valid_admission_commitments?(resolved: resolved) && valid_admission_selector_resolution?(resolved: resolved, declaration: declaration)
       end
 
       def valid_admission_origin?(origin:)
         origin.is_a?(Hash) && origin.keys.all?(Symbol) && origin.keys.sort == ADMISSION_ORIGIN_FIELDS.sort
       end
 
-      def valid_admission_response_shape?(resolved:)
+      def valid_admission_response_shape?(resolved:, declaration:)
+        allowed = ADMISSION_RESOLUTION_FIELDS + ADMISSION_OPTIONAL_FIELDS + Array(admission_selector_field(declaration: declaration))
         resolved.is_a?(Hash) && resolved[:success] == true && (ADMISSION_RESOLUTION_FIELDS - resolved.keys).empty? &&
-          (resolved.keys - (ADMISSION_RESOLUTION_FIELDS + ADMISSION_OPTIONAL_FIELDS)).empty? &&
+          (resolved.keys - allowed).empty? &&
           (!ADMISSION_OPTIONAL_FIELDS.intersect?(resolved.keys) || ADMISSION_OPTIONAL_FIELDS.all? { |field| resolved.key?(field) })
       end
 
@@ -281,6 +305,35 @@ module Legion
 
         !resolved.key?(:request_digest) || (resolved[:request_revision].is_a?(Integer) && resolved[:request_revision].positive? &&
           canonical_digest?(resolved[:request_digest]))
+      end
+
+      def valid_admission_selector_resolution?(resolved:, declaration:)
+        selector = admission_selector_field(declaration: declaration)
+        return true unless selector
+
+        valid_admission_selector_value?(resolved[selector]) && admission_selector_chain(declaration: declaration, value: resolved[selector])
+      end
+
+      def valid_admission_selector_value?(value)
+        (value.is_a?(String) && valid_admission_string?(value)) || (value.is_a?(Symbol) && !value.to_s.empty?)
+      end
+
+      def admission_selector_field(declaration:)
+        selector = declaration[:selector]
+        selector&.to_sym
+      end
+
+      def admission_chain_name(declaration:, resolved:, args:)
+        return declaration[:chain_name] if declaration[:chain_name]
+
+        selector = admission_selector_field(declaration: declaration)
+        return if args.key?(selector) || args.key?(selector.to_s)
+
+        admission_selector_chain(declaration: declaration, value: resolved.fetch(selector))
+      end
+
+      def admission_selector_chain(declaration:, value:)
+        declaration.fetch(:chains).find { |key, _| key.to_s == value.to_s }&.last
       end
 
       def valid_admission_reference?(value)
@@ -332,13 +385,15 @@ module Legion
           chain_id:          chain[:id],
           chain_name:        chain[:name],
           root_function_id:  target.fetch(:function)[:id],
-          scope_kind:        declaration[:scope_kind],
+          scope_kind:        declaration[:scope_kind].to_s,
           scope_ref:         resolved[:scope_ref],
           tenant_id:         resolved[:tenant_id],
           graph_revision:    resolved[:graph_revision],
           invocation_ref:    resolved[:invocation_ref],
           invocation_digest: resolved[:invocation_digest]
         }
+        selector = admission_selector_field(declaration: declaration)
+        binding[selector] = resolved.fetch(selector).to_s if selector
         binding.merge!(resolved.slice(*ADMISSION_OPTIONAL_FIELDS)) if resolved.key?(:request_digest)
         { source: source.to_s, tenant_id: resolved[:tenant_id], idempotency_key: resolved[:idempotency_key], entry_binding: binding }
       end

@@ -1,5 +1,10 @@
 # Legion Changelog
 
+## [1.9.103] - 2027-01-01
+
+### Added
+- Let a fixed owner resolve a declared selector-to-chain map and symbol scope kind into the same verified native admission binding, rejecting caller-selected chain discriminators.
+
 ## [1.9.102] - 2027-01-01
 
 ### Added
