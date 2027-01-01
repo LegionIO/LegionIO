@@ -32,18 +32,17 @@ RSpec.describe Legion::CLI::Workflow, 'gaia-review' do
   before do |example|
     data = File.join(Gem.loaded_specs.fetch('legion-data').full_gem_path, 'lib/legion/data/migrations')
     synapse = File.join(Gem.loaded_specs.fetch('lex-synapse').full_gem_path, 'lib/legion/extensions/synapse/data/migrations')
+    Sequel::Migrator.run(@db, data)
     if example.metadata[:review_history]
-      Sequel::Migrator.run(@db, data)
       Sequel::Migrator.run(@db, synapse, table: :schema_synapse)
     else
-      # The installer needs only the catalog. A host migration or seed pass
-      # would change this fixture.
+      # The standalone CLI binds the complete native Data model set. Keep
+      # the extension fixture limited to the installer-owned schema.
       schema = File.join(@directory, 'schema')
       Dir.mkdir(schema)
-      files = Dir[File.join(data, '{004,005,006,008,013,014,042,049,057,071}_*.rb')]
-      files << File.join(synapse, '001_create_synapses.rb')
+      files = [File.join(synapse, '001_create_synapses.rb')]
       files.each { |file| File.symlink(file, File.join(schema, File.basename(file))) }
-      Sequel::Migrator.run(@db, schema, allow_missing_migration_files: true)
+      Sequel::Migrator.run(@db, schema, table: :schema_synapse)
     end
 
     # Other host specs declare placeholder constants before Data connects.

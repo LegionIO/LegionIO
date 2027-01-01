@@ -141,6 +141,7 @@ RSpec.describe Legion::CLI::Connection do
       allow(Legion::Data).to receive(:connected?).and_return(false)
       allow(Legion::Data::Connection).to receive(:setup)
       allow(Legion::Data::Connection).to receive(:shutdown)
+      allow(Legion::Data::Models).to receive(:load)
     end
 
     it 'opens only the shared connection and yields no database handle' do
@@ -149,12 +150,14 @@ RSpec.describe Legion::CLI::Connection do
       expect(Legion::Data::Local).not_to receive(:setup)
       result = described_class.with_shared_data(read_only: true) do |*handles|
         expect(handles).to be_empty
+        expect(Legion::Data::Models).to have_received(:load).once
         expect(Legion::Settings[:data]).to include(readonly: true, dev_fallback: false)
         :complete
       end
 
       expect(result).to eq(:complete)
       expect(Legion::Data::Connection).to have_received(:setup).once
+      expect(Legion::Data::Models).to have_received(:load).once
       expect(Legion::Data::Connection).to have_received(:shutdown).once
     end
 
@@ -162,6 +165,7 @@ RSpec.describe Legion::CLI::Connection do
       allow(Legion::Data).to receive(:connected?).and_return(true)
       expect(Legion::Data::Connection).not_to receive(:setup)
       expect(Legion::Data::Connection).not_to receive(:shutdown)
+      expect(Legion::Data::Models).to receive(:load).once
 
       Legion::Settings.with_overlay(data: { readonly: true }) do
         described_class.with_shared_data(read_only: false) do

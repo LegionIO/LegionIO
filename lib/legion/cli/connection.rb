@@ -90,6 +90,7 @@ module Legion
           overrides[:readonly] = true if read_only
           Legion::Settings.with_overlay(data: overrides) do
             Legion::Data::Connection.setup if opened
+            Legion::Data::Models.load
             yield
           ensure
             Legion::Data::Connection.shutdown if opened

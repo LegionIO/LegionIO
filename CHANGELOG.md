@@ -1,5 +1,10 @@
 # Legion Changelog
 
+## [1.9.93] - 2027-01-01
+
+### Fixed
+- Bind native shared Data models before standalone workflow commands use a fresh CLI connection, without running migrations or opening the local store.
+
 ## [1.9.92] - 2026-12-31
 
 ### Changed
