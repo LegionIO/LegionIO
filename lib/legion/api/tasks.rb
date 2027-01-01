@@ -15,6 +15,9 @@ module Legion
           'api_key'  => :api
         }.freeze
         AUTHENTICATION_CONTROL_FIELDS = %i[principal_source principal_authenticated].freeze
+        LOCAL_OPERATION_CONTEXT_FIELDS = %i[
+          principal_id principal_type originating_principal_id originating_principal_type principal_source principal_authenticated
+        ].freeze
         INVALID_TASK_METADATA = Object.new.freeze
 
         BOUND_CONTROL_FIELDS = %i[
@@ -22,6 +25,7 @@ module Legion
           attempt_id execution_token token exchange routing_key runner_routing_key route message_type message_id
           tenant_id principal_id principal_type originating_principal_id originating_principal_type requested_by worker_id
         ].freeze
+        LOCAL_OPERATION_CONTROL_FIELDS = (BOUND_CONTROL_FIELDS + AUTHENTICATION_CONTROL_FIELDS + %i[check_subtask generate_task]).freeze
 
         def self.registered(app)
           register_collection(app)
@@ -42,10 +46,14 @@ module Legion
             body = parse_request_body
             runner_class = body.delete(:runner_class)
             function = body.delete(:function)
+            local_operation = body.delete(:local_operation)
 
             supplied_authentication = body.keys.map(&:to_sym) & AUTHENTICATION_CONTROL_FIELDS
             unless supplied_authentication.empty?
               halt 422, json_error('invalid_task_metadata', 'Request authentication metadata is supplied by the platform', status_code: 422)
+            end
+            unless local_operation.nil? || local_operation == true
+              halt 422, json_error('invalid_task_metadata', 'local_operation must be true when supplied', status_code: 422)
             end
 
             if runner_class.nil?
@@ -57,7 +65,8 @@ module Legion
               halt 422, json_error('missing_field', 'function is required', status_code: 422)
             end
 
-            result = Legion::API::Routes::Tasks.invoke_task_request(body: body, runner_class: runner_class, function: function, env: request.env)
+            result = Legion::API::Routes::Tasks.invoke_task_request(body: body, runner_class: runner_class, function: function,
+                                                                    local_operation: local_operation == true, env: request.env)
             if result.equal?(INVALID_TASK_METADATA)
               halt 422, json_error('invalid_task_metadata', 'Bound task metadata is supplied by the platform', status_code: 422)
             end
@@ -96,32 +105,52 @@ module Legion
             expected_source && identity.source == expected_source && valid_principal_id?(identity.principal_id)
         end
 
-        def self.invoke_task_request(body:, runner_class:, function:, env:)
+        def self.invoke_task_request(body:, runner_class:, function:, env:, local_operation: false)
           declaration = Legion::Runner.declared_entry_binding(runner_class: runner_class, function: function)
-          if declaration.is_a?(Hash) && declaration[:required] == true
+          if local_operation
+            return INVALID_TASK_METADATA unless declaration.nil? && valid_local_task_metadata?(body: body)
+
+            if verified_authenticated_request?(env: env)
+              with_request_context(env: env, verified: true) do |metadata|
+                run_api_task(body: body, runner_class: runner_class, function: function,
+                             options: { verified_request_context: metadata.slice(*LOCAL_OPERATION_CONTEXT_FIELDS), local_operation: true })
+              end
+            else
+              run_api_task(body: body, runner_class: runner_class, function: function, options: { local_operation: true })
+            end
+          elsif declaration.is_a?(Hash) && declaration[:required] == true
             return INVALID_TASK_METADATA unless valid_bound_task_metadata?(body: body)
 
-            with_request_context(env: env) { |metadata| run_api_task(body: body, runner_class: runner_class, function: function, metadata: metadata) }
+            with_request_context(env: env) do |metadata|
+              run_api_task(body: body, runner_class: runner_class, function: function, options: { metadata: metadata })
+            end
           elsif verified_authenticated_request?(env: env)
             with_request_context(env: env, verified: true) do |metadata|
-              run_api_task(body: body, runner_class: runner_class, function: function, metadata: metadata,
-                           verified_request_context: metadata)
+              run_api_task(body: body, runner_class: runner_class, function: function,
+                           options: { metadata: metadata, verified_request_context: metadata })
             end
           else
             run_api_task(body: body, runner_class: runner_class, function: function)
           end
         end
 
-        def self.run_api_task(body:, runner_class:, function:, metadata: {}, verified_request_context: nil)
+        def self.run_api_task(body:, runner_class:, function:, options: {})
           Legion::Ingress.run(
             payload: body, runner_class: runner_class, function: function.to_sym,
             source: 'api', check_subtask: body.fetch(:check_subtask, true),
-            generate_task: body.fetch(:generate_task, true), verified_request_context: verified_request_context, **metadata
+            generate_task: body.fetch(:generate_task, true), verified_request_context: options[:verified_request_context],
+            local_operation: options[:local_operation] == true, **options.fetch(:metadata, {})
           )
         end
 
         def self.valid_bound_task_metadata?(body:)
           overridden = body.keys.map(&:to_sym) & BOUND_CONTROL_FIELDS
+          payload_binding = body[:payload].is_a?(Hash) && body[:payload][:entry_binding].is_a?(Hash)
+          overridden.empty? && !payload_binding
+        end
+
+        def self.valid_local_task_metadata?(body:)
+          overridden = body.keys.map(&:to_sym) & LOCAL_OPERATION_CONTROL_FIELDS
           payload_binding = body[:payload].is_a?(Hash) && body[:payload][:entry_binding].is_a?(Hash)
           overridden.empty? && !payload_binding
         end

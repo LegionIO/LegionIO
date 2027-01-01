@@ -1,6 +1,9 @@
 # frozen_string_literal: true
 
+require 'digest/sha2'
 require_relative 'digital_worker/registry'
+require 'legion/identity/process'
+require 'legion/json'
 require 'legion/tenant_context'
 
 module Legion
@@ -50,7 +53,8 @@ module Legion
 
       # Normalize and execute via Legion::Runner.run.
       # Returns the runner result hash.
-      def run(payload:, runner_class: nil, function: nil, source: 'unknown', principal: nil, verified_request_context: nil, **opts, &) # rubocop:disable Metrics/ParameterLists,Metrics/MethodLength
+      def run(payload:, runner_class: nil, function: nil, source: 'unknown', principal: nil, verified_request_context: nil,
+              local_operation: false, **opts, &) # rubocop:disable Metrics/ParameterLists
         Legion::Logging.info "[Ingress] run: source=#{source} runner_class=#{runner_class} function=#{function}"
         check_subtask = opts.fetch(:check_subtask, true)
         generate_task = opts.fetch(:generate_task, true)
@@ -60,101 +64,17 @@ module Legion
 
         Legion::Logging.debug "[Ingress] payload keys: #{message.keys}"
 
-        rc = message.delete(:runner_class)
-        fn = message.delete(:function)
-
-        if rc.nil?
-          Legion::Logging.warn '[Ingress] runner_class is missing'
-          raise 'runner_class is required'
-        end
-        raise 'function is required' if fn.nil?
-
-        rc_str = rc.to_s
-        raise InvalidRunnerClass, "invalid runner_class format: #{rc_str}" unless rc_str.match?(RUNNER_CLASS_PATTERN)
-
-        fn_str = fn.to_s
-        raise InvalidFunction, "invalid function format: #{fn_str}" unless fn_str.match?(FUNCTION_PATTERN)
-
-        if %w[api acp].include?(source.to_s) && local_only?(runner_class: rc, function: fn)
-          return { success: false, status: 'task.blocked', error: { code: 'local_only', message: 'This operation is local only' } }
-        end
-
-        unless extension_dispatch_allowed?(rc)
-          return {
-            success: false,
-            status:  'task.blocked',
-            error:   { code: 'extension_quiescing', message: "extension for #{rc} is not accepting new work" }
-          }
-        end
-
-        # RAI invariant #2: registration precedes permission
-        if defined?(Legion::DigitalWorker::Registry) && message[:worker_id]
-          Legion::DigitalWorker::Registry.validate_execution!(
-            worker_id:        message[:worker_id],
-            required_consent: message[:required_consent]
-          )
-        end
-
-        if defined?(Legion::Rbac.authorize_execution!)
-          principal ||= Legion::Rbac::Principal.local_admin
-          Legion::Rbac.authorize_execution!(principal: principal, runner_class: rc.to_s, function: fn.to_s)
-        end
-
-        if (reason = bound_entry_unavailable_reason(runner_class: rc, function: fn, message: message))
-          return { success: false, status: 'task.blocked',
-                   error: { code: reason.to_s, message: 'Native managed submission is unavailable' } }
-        end
+        rc, fn = ingress_target!(message: message)
+        target = { runner_class: rc, function: fn }
+        request = { source: source, principal: principal, verified_request_context: verified_request_context, local_operation: local_operation }
+        hold = execution_hold(target: target, message: message, request: request)
+        return hold if hold
 
         Legion::Events.emit('ingress.received', runner_class: rc.to_s, function: fn, source: source)
+        plan = execution_plan(target: target, request: request, controls: { check_subtask: check_subtask, generate_task: generate_task })
+        return plan.fetch(:hold) if plan[:hold]
 
-        resolved_rc = begin
-          resolve_runner_class(rc)
-        rescue InvalidRunnerClass
-          rc
-        end
-
-        local_dispatch = local_runner?(rc, function: fn)
-        local_request_context = verified_request_context_for(source: source, context: verified_request_context) if local_dispatch
-        if local_dispatch
-          Legion::Logging.debug "[Ingress] local execution without task creation: #{rc}.#{fn}"
-          check_subtask = false
-          generate_task = false
-        end
-
-        runner_block = lambda {
-          ctx = message.merge(runner_class: rc.to_s, function: fn.to_s)
-          Legion::Context.with_task_context(ctx) do
-            if local_dispatch
-              # Local execution delivers the full message as kwargs (main's
-              # contract). The payload's task_id/args keys must not be consumed
-              # by Runner.run's control params, and local execution never
-              # creates or updates task records.
-              Legion::Runner.run(
-                runner_class:  resolved_rc,
-                function:      fn,
-                args:          message,
-                check_subtask: false,
-                generate_task: false,
-                **local_request_context,
-                &
-              )
-            else
-              Legion::Runner.run(
-                **message,
-                runner_class:  resolved_rc,
-                function:      fn,
-                check_subtask: check_subtask,
-                generate_task: generate_task, &
-              )
-            end
-          end
-        }
-
-        if defined?(Legion::Telemetry::OpenInference)
-          Legion::Telemetry::OpenInference.tool_span(name: "#{rc}.#{fn}", parameters: message) { |_span| runner_block.call }
-        else
-          runner_block.call
-        end
+        invoke_with_telemetry(runner_class: rc, function: fn, message: message, source: source, plan: plan, &)
       rescue PayloadTooLarge => e
         Legion::Logging.error "[Ingress] payload_too_large: #{e.message}"
         { success: false, status: 'task.blocked', error: { code: 'payload_too_large', message: e.message } }
@@ -236,6 +156,165 @@ module Legion
       end
 
       private
+
+      def ingress_target!(message:)
+        runner_class = message.delete(:runner_class)
+        function = message.delete(:function)
+        if runner_class.nil?
+          Legion::Logging.warn '[Ingress] runner_class is missing'
+          raise 'runner_class is required'
+        end
+        raise 'function is required' if function.nil?
+        raise InvalidRunnerClass, "invalid runner_class format: #{runner_class}" unless runner_class.to_s.match?(RUNNER_CLASS_PATTERN)
+        raise InvalidFunction, "invalid function format: #{function}" unless function.to_s.match?(FUNCTION_PATTERN)
+
+        [runner_class, function]
+      end
+
+      def execution_hold(target:, message:, request:)
+        runner_class, function = target.values_at(:runner_class, :function)
+        source, principal, local_operation = request.values_at(:source, :principal, :local_operation)
+        if %w[api acp].include?(source.to_s) && local_only?(runner_class: runner_class, function: function) && local_operation != true
+          return { success: false, status: 'task.blocked', error: { code: 'local_only', message: 'This operation is local only' } }
+        end
+        return local_operation_hold(reason: :local_operation_unavailable) if local_operation == true && source.to_s != 'api'
+        return extension_quiescing_hold(runner_class: runner_class) unless extension_dispatch_allowed?(runner_class)
+
+        validate_digital_worker!(message: message)
+        authorize_execution!(principal: principal, runner_class: runner_class, function: function)
+        bound_execution_hold(runner_class: runner_class, function: function, message: message)
+      end
+
+      def extension_quiescing_hold(runner_class:)
+        { success: false, status: 'task.blocked',
+          error: { code: 'extension_quiescing', message: "extension for #{runner_class} is not accepting new work" } }
+      end
+
+      def validate_digital_worker!(message:)
+        return unless defined?(Legion::DigitalWorker::Registry) && message[:worker_id]
+
+        Legion::DigitalWorker::Registry.validate_execution!(worker_id: message[:worker_id], required_consent: message[:required_consent])
+      end
+
+      def authorize_execution!(principal:, runner_class:, function:)
+        return unless defined?(Legion::Rbac.authorize_execution!)
+
+        Legion::Rbac.authorize_execution!(principal: principal || Legion::Rbac::Principal.local_admin,
+                                          runner_class: runner_class.to_s, function: function.to_s)
+      end
+
+      def bound_execution_hold(runner_class:, function:, message:)
+        reason = bound_entry_unavailable_reason(runner_class: runner_class, function: function, message: message)
+        return unless reason
+
+        { success: false, status: 'task.blocked',
+          error: { code: reason.to_s, message: 'Native managed submission is unavailable' } }
+      end
+
+      def execution_plan(target:, request:, controls:)
+        runner_class, function = target.values_at(:runner_class, :function)
+        source, verified_request_context, local_operation = request.values_at(:source, :verified_request_context, :local_operation)
+        if local_operation == true
+          return local_operation_plan(runner_class: runner_class, function: function, source: source,
+                                      verified_request_context: verified_request_context)
+        end
+
+        local_dispatch = local_runner?(runner_class, function: function)
+        { local_dispatch: local_dispatch, runner_class: resolved_runner_class(runner_class),
+          check_subtask: local_dispatch ? false : controls.fetch(:check_subtask),
+          generate_task: local_dispatch ? false : controls.fetch(:generate_task),
+          local_context: local_dispatch ? verified_request_context_for(source: source, context: verified_request_context) : {} }
+      end
+
+      def local_operation_plan(runner_class:, function:, source:, verified_request_context:)
+        target = registered_local_operation_target(runner_class: runner_class, function: function)
+        return { hold: local_operation_hold(reason: :local_operation_unavailable) } unless target
+
+        context = verified_request_context_for(source: source, context: verified_request_context).except(:tenant_id)
+        context = process_operation_context(source: source) if context.empty?
+        return { hold: local_operation_hold(reason: :operation_owner_unavailable) } unless context
+
+        { local_dispatch: true, runner_class: target.fetch(:runner_module), check_subtask: false, generate_task: true,
+          local_context: context, local_operation: true }
+      end
+
+      def resolved_runner_class(runner_class)
+        resolve_runner_class(runner_class)
+      rescue InvalidRunnerClass
+        runner_class
+      end
+
+      def invoke_with_telemetry(runner_class:, function:, message:, source:, plan:, &)
+        runner = -> { invoke_runner(runner_class: runner_class, function: function, message: message, source: source, plan: plan, &) }
+        return runner.call unless defined?(Legion::Telemetry::OpenInference)
+
+        Legion::Telemetry::OpenInference.tool_span(name: "#{runner_class}.#{function}", parameters: message) { |_span| runner.call }
+      end
+
+      def invoke_runner(runner_class:, function:, message:, source:, plan:, &)
+        Legion::Context.with_task_context(message.merge(runner_class: runner_class.to_s, function: function.to_s)) do
+          unless plan[:local_dispatch]
+            return Legion::Runner.run(**message, runner_class: plan.fetch(:runner_class), function: function,
+                                                 check_subtask: plan.fetch(:check_subtask), generate_task: plan.fetch(:generate_task), &)
+          end
+
+          Legion::Logging.debug "[Ingress] local execution tracked=#{plan[:local_operation] == true}: #{runner_class}.#{function}"
+          context = plan.fetch(:local_context)
+          context = context.merge(source: source.to_s, function_args: message) if plan[:local_operation] == true
+          Legion::Runner.run(runner_class: plan.fetch(:runner_class), function: function, args: message,
+                             check_subtask: false, generate_task: plan.fetch(:generate_task), **context, &)
+        end
+      end
+
+      def local_operation_hold(reason:)
+        { success: false, status: 'task.blocked', error: { code: reason.to_s, message: 'Tracked local operation is unavailable' } }
+      end
+
+      def process_operation_context(source:)
+        return unless source.to_s == 'api'
+
+        process = Legion::Identity::Process
+        return unless process.resolved? && process.persistent? && process.kind == :human
+        return unless process.db_principal_id.is_a?(Integer) && process.db_principal_id.positive?
+        return if %w[anonymous default fallback local system unknown].include?(process.source.to_s.downcase)
+
+        owner = Digest::SHA256.hexdigest(Legion::JSON.dump(['legion-local-operation-v1', process.db_principal_id]))
+        {
+          principal_id:     "process:#{owner}",
+          principal_type:   process.kind,
+          principal_source: :process,
+          operation_owner:  :process,
+          source:           source.to_s
+        }
+      end
+
+      def registered_local_operation_target(runner_class:, function:)
+        return unless Legion::Settings[:data][:connected]
+
+        runners = Legion::Data::Model::Runner.where(namespace: runner_class.to_s, active: true).all
+        return unless runners.one?
+
+        runner = runners.first
+        extension_id = runner[:extension_id]
+        return unless extension_id.is_a?(Integer) && extension_id.positive?
+
+        extensions = Legion::Data::Model::Extension.where(id: extension_id, active: true).all
+        return unless extensions.one?
+
+        functions = Legion::Data::Model::Function.where(runner_id: runner[:id], name: function.to_s, active: true).all
+        return unless functions.one?
+
+        extension = extensions.first
+        components = Legion::Extensions.loaded_extension_modules.select { |component| component.name == extension[:namespace] }
+        return unless components.one?
+
+        entry = components.first.runners[runner[:name].to_sym]
+        return unless entry.is_a?(Hash) && entry[:runner_module].is_a?(Module)
+        return unless entry[:runner_module].name == runner[:namespace]
+        return unless entry[:class_methods].is_a?(Hash) && entry[:class_methods].key?(function.to_sym)
+
+        { extension: extension, runner: runner, function: functions.first, runner_module: entry[:runner_module] }
+      end
 
       def verified_request_context_for(source:, context:)
         return {} unless source.to_s == 'api' && context.is_a?(Hash)

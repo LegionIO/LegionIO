@@ -1,5 +1,10 @@
 # Legion Changelog
 
+## [1.9.105] - 2027-01-01
+
+### Added
+- Run an explicitly selected API local operation through the native tracked Runner lifecycle only when its active persisted loaded target and resolved owner are present. The task keeps its terminal result without broker publication, lineage, tenant, or CheckSubtask handoff; ordinary remote/fleet dispatch is unchanged.
+
 ## [1.9.104] - 2027-01-01
 
 ### Added
