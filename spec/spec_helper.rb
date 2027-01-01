@@ -3,10 +3,6 @@
 require 'rspec'
 require 'simplecov'
 SimpleCov.start
-require_relative 'support/simplecov_exit_diagnostics'
-if ENV['CI'] == 'true' && !SimpleCov.singleton_class.ancestors.include?(Legion::SpecSupport::SimpleCovExitDiagnostics)
-  SimpleCov.singleton_class.prepend(Legion::SpecSupport::SimpleCovExitDiagnostics)
-end
 require 'bundler/setup'
 require 'legion'
 require 'legion/service'

@@ -19,7 +19,11 @@ RSpec.describe Legion::CLI::Main do
       original_stderr = $stderr
       $stdout = out
       $stderr = err
-      described_class.start(args)
+      begin
+        described_class.start(args)
+      rescue SystemExit => e
+        expect(e.success?).to be(true)
+      end
       [out.string, err.string]
     ensure
       $stdout = original_stdout
