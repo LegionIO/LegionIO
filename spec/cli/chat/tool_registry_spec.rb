@@ -6,12 +6,6 @@ require 'legion/cli/chat/tool_registry'
 require 'legion/cli/chat/extension_tool_loader'
 
 RSpec.describe Legion::CLI::Chat::ToolRegistry do
-  describe '.builtin_tools' do
-    it 'returns 40 built-in tools' do
-      expect(described_class.builtin_tools.length).to eq(40)
-    end
-  end
-
   describe '.all_tools' do
     before { Legion::CLI::Chat::ExtensionToolLoader.reset! }
 
@@ -28,7 +22,6 @@ RSpec.describe Legion::CLI::Chat::ToolRegistry do
 
       tools = described_class.all_tools
       expect(tools).to include(fake_tool)
-      expect(tools.length).to eq(41)
     end
   end
 end

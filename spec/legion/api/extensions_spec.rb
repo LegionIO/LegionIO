@@ -16,7 +16,6 @@ RSpec.describe Legion::API::Routes::Extensions do
     loader.settings[:client] = { name: 'test-node', ready: true }
     loader.settings[:data] = {}
     loader.settings[:transport] = {}
-    loader.settings[:extensions] = {}
   end
 
   let(:fake_runner) do

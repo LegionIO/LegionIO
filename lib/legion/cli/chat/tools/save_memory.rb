@@ -34,7 +34,7 @@ module Legion
             parts << apollo_status if apollo_status
             parts.join("\n")
           rescue StandardError => e
-            Legion::Logging.warn("SaveMemory#execute failed: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.warn("SaveMemory#execute failed: #{e.message}")
             "Error saving memory: #{e.message}"
           end
 
@@ -58,13 +58,11 @@ module Legion
 
             'Also ingested into Apollo knowledge graph.'
           rescue StandardError => e
-            Legion::Logging.debug("SaveMemory#ingest_to_apollo failed: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.debug("SaveMemory#ingest_to_apollo failed: #{e.message}")
             nil
           end
 
           def self.api_port
-            return DEFAULT_PORT unless defined?(Legion::Settings)
-
             Legion::Settings[:api]&.dig(:port) || DEFAULT_PORT
           rescue StandardError
             DEFAULT_PORT

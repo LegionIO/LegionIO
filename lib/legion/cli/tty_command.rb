@@ -39,7 +39,7 @@ module Legion
         app = Legion::TTY::App.new(config_dir: config_dir)
         app.start
       rescue Interrupt
-        Legion::Logging.debug('TtyCommand#interactive interrupted by user') if defined?(Legion::Logging)
+        Legion::Logging.debug('TtyCommand#interactive interrupted by user')
         app&.shutdown
       end
 

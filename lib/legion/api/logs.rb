@@ -36,20 +36,20 @@ module Legion
 
             json_response({ published: true, routing_key: key }, status_code: 201)
           rescue StandardError => e
-            Legion::Logging.error "API POST /api/logs: #{e.class} - #{e.message}" if defined?(Legion::Logging)
+            Legion::Logging.error "API POST /api/logs: #{e.class} - #{e.message}"
             halt 500, json_error('publish_error', e.message, status_code: 500)
           end
         end
 
         def self.validate_log_request!(ctx, body)
           unless VALID_LEVELS.include?(body[:level].to_s)
-            Legion::Logging.warn 'API POST /api/logs returned 422: level must be error or warn' if defined?(Legion::Logging)
+            Legion::Logging.warn 'API POST /api/logs returned 422: level must be error or warn'
             ctx.halt 422, ctx.json_error('invalid_level', 'level must be "error" or "warn"', status_code: 422)
           end
 
           return unless body[:message].to_s.strip.empty?
 
-          Legion::Logging.warn 'API POST /api/logs returned 422: message is required' if defined?(Legion::Logging)
+          Legion::Logging.warn 'API POST /api/logs returned 422: message is required'
           ctx.halt 422, ctx.json_error('missing_field', 'message is required', status_code: 422)
         end
 

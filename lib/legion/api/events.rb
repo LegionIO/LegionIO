@@ -51,7 +51,7 @@ module Legion
             queue.push(SSE_STOP)
             worker.join(0.1)
           rescue ThreadError, IOError, Errno::EPIPE => e
-            Legion::Logging.debug("Events SSE cleanup failed: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.debug("Events SSE cleanup failed: #{e.message}")
           end
 
           def stream_queue(out:, queue:, listener:)
@@ -62,7 +62,7 @@ module Legion
 
                 write_sse_event(out, event)
               rescue IOError, Errno::EPIPE => e
-                Legion::Logging.debug("Events SSE stream broken for #{event[:event]}: #{e.message}") if defined?(Legion::Logging)
+                Legion::Logging.debug("Events SSE stream broken for #{event[:event]}: #{e.message}")
                 break
               end
             ensure

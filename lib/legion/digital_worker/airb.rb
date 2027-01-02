@@ -70,14 +70,10 @@ module Legion
         end
 
         def api_endpoint
-          return nil unless defined?(Legion::Settings)
-
           Legion::Settings.dig(:airb, :api_endpoint)
         end
 
         def api_credentials
-          return nil unless defined?(Legion::Settings)
-
           Legion::Settings.dig(:airb, :credentials)
         end
 
@@ -144,11 +140,11 @@ module Legion
         end
 
         def log_info(msg)
-          Legion::Logging.info "[airb] #{msg}" if defined?(Legion::Logging)
+          Legion::Logging.info "[airb] #{msg}"
         end
 
         def log_warn(msg)
-          Legion::Logging.warn "[airb] #{msg}" if defined?(Legion::Logging)
+          Legion::Logging.warn "[airb] #{msg}"
         end
       end
     end

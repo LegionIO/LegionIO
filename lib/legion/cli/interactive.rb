@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'legion/logging/helper'
 require 'thor'
 require 'legion/version'
 require 'legion/cli/error'
@@ -8,6 +9,8 @@ require 'legion/cli/output'
 module Legion
   module CLI
     class Interactive < Thor
+      include Legion::Logging::Helper
+
       def self.exit_on_failure?
         true
       end
@@ -24,6 +27,9 @@ module Legion
 
       desc 'chat [SUBCOMMAND]', 'Text-based AI conversation'
       subcommand 'chat', Legion::CLI::Chat
+
+      desc 'gaia SUBCOMMAND', 'Inspect your GAIA goals and give feedback'
+      subcommand 'gaia', Legion::CLI::Gaia
 
       desc 'commit', 'Generate AI commit message from staged changes'
       subcommand 'commit', Legion::CLI::Commit
@@ -42,6 +48,8 @@ module Legion
 
       desc 'init', 'Initialize a new Legion workspace'
       subcommand 'init', Legion::CLI::Init
+      desc 'connect PROVIDER', 'Connect external accounts, including chatgpt --instance NAME'
+      subcommand 'connect', Legion::CLI::ConnectCommand
 
       desc 'tty', 'Launch the rich terminal UI'
       subcommand 'tty', Legion::CLI::Tty

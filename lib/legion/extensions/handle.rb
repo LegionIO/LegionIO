@@ -11,7 +11,7 @@ module Legion
 
       attr_reader :lex_name, :gem_name, :active_version, :state, :reload_state, :hot_reloadable,
                   :latest_installed_version, :spec, :gem_dir, :loaded_features, :actors, :routes, :tools, :absorbers,
-                  :runners, :loaded_at, :last_error
+                  :runners, :runner_entries, :loaded_at, :last_error, :lifecycle_id
 
       def initialize(**attrs)
         lex_name = attrs.fetch(:lex_name)
@@ -31,8 +31,10 @@ module Legion
         @tools = Array(attrs.fetch(:tools, [])).dup.freeze
         @absorbers = Array(attrs.fetch(:absorbers, [])).dup.freeze
         @runners = Array(attrs.fetch(:runners, [])).dup.freeze
+        @runner_entries = Array(attrs.fetch(:runner_entries, [])).dup.freeze
         @loaded_at = attrs.fetch(:loaded_at, Time.now)
         @last_error = attrs[:last_error]
+        @lifecycle_id = attrs[:lifecycle_id]
       end
 
       def loaded?
@@ -74,8 +76,10 @@ module Legion
           tools:                    tools,
           absorbers:                absorbers,
           runners:                  runners,
+          runner_entries:           runner_entries,
           loaded_at:                loaded_at,
-          last_error:               last_error
+          last_error:               last_error,
+          lifecycle_id:             lifecycle_id
         }
       end
 

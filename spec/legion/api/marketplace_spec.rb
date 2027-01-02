@@ -30,7 +30,6 @@ RSpec.describe 'Marketplace API routes' do
     loader.settings[:client] = { name: 'test-node', ready: true }
     loader.settings[:data]      = { connected: false }
     loader.settings[:transport] = { connected: false }
-    loader.settings[:extensions] = {}
   end
 
   before(:each) do

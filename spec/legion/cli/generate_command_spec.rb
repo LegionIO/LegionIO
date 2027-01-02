@@ -13,10 +13,8 @@ RSpec.describe Legion::CLI::Generate do
 
   around do |example|
     FileUtils.mkdir_p(lex_dir)
-    original_dir = Dir.pwd
-    Dir.chdir(lex_dir)
-    example.run
-    Dir.chdir(original_dir)
+    Dir.chdir(lex_dir) { example.run }
+  ensure
     FileUtils.rm_rf(parent_dir)
   end
 

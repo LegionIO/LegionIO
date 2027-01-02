@@ -37,6 +37,36 @@ RSpec.describe 'Gaia API routes' do
     test_app
   end
 
+  it 'still accepts a positional application when mounting individual routes' do
+    routes = Legion::API::Routes::Gaia
+    host = Class.new(Sinatra::Base)
+    routes.register_status_route(host)
+    routes.register_channels_route(host)
+    routes.register_buffer_route(host)
+    routes.register_sessions_route(host)
+
+    expect(host.routes.fetch('GET').map { |pattern, *| pattern.to_s })
+      .to include('/api/gaia/status', '/api/gaia/channels', '/api/gaia/buffer', '/api/gaia/sessions')
+  end
+
+  it 'leaves authenticated routes to the library when the host loads first' do
+    gaia = Module.new
+    stub_const('Legion::Gaia', gaia)
+    allow(gaia).to receive(:started?).and_return(true)
+    expect(gaia).not_to receive(:tick_history)
+    expect(gaia).not_to receive(:channel_registry)
+    get '/api/gaia/ticks'
+    expect(last_response.status).to eq(404)
+    post '/api/channels/teams/webhook', '{}'
+    expect(last_response.status).to eq(404)
+  end
+
+  it 'cannot shadow a scoped tick handler registered later' do
+    test_app.get('/api/gaia/ticks') { halt 401 }
+    get '/api/gaia/ticks'
+    expect(last_response.status).to eq(401)
+  end
+
   describe 'GET /api/gaia/status' do
     context 'when gaia is not started' do
       it 'returns 503' do
@@ -120,6 +150,19 @@ RSpec.describe 'Gaia API routes' do
         body = Legion::JSON.load(last_response.body)
         expect(body[:data][:depth]).to eq(3)
         expect(body[:data][:empty]).to eq(false)
+      end
+
+      it 'uses one depth sample even if a signal arrives immediately afterward' do
+        expect(mock_buffer).to receive(:size).once.and_return(0)
+        expect(mock_buffer).not_to receive(:empty?)
+        get '/api/gaia/buffer'
+        expect(Legion::JSON.load(last_response.body)[:data]).to include(depth: 0, empty: true)
+      end
+
+      it 'keeps the empty response when this host has no buffer' do
+        allow(Legion::Gaia).to receive(:sensory_buffer).and_return(nil)
+        get '/api/gaia/buffer'
+        expect(Legion::JSON.load(last_response.body)[:data]).to include(depth: 0, empty: true, max_size: 1000)
       end
 
       it 'returns max_size' do

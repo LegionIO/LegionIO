@@ -10,28 +10,7 @@ module Legion
             ENV['LEGION_LOCAL'] = 'true'
           end
 
-          log_level = options[:log_level]
-
-          # Load settings early, before any legion-* gem requires can trigger auto-load.
-          # This ensures DNS bootstrap and config file loading happen exactly once.
-          require 'legion/json'
-          require 'legion/settings'
-          directories = Legion::Settings::Loader.default_directories.select { |d| Dir.exist?(d) }
-          Legion::Settings.load(config_dirs: directories)
-
-          require 'legion'
-          require 'legion/service'
           require 'legion/process'
-
-          clear_log_file unless options[:daemonize]
-
-          api = options.fetch(:api, true)
-          service_opts = { api: api }
-          service_opts[:log_level] = log_level if log_level
-          service_opts[:http_port] = options[:http_port] if options[:http_port]
-          service_opts[:role] = :lite if options[:lite]
-          Legion.instance_variable_set(:@service, Legion::Service.new(**service_opts))
-          Legion::Logging.info("Started Legion v#{Legion::VERSION}")
 
           process_opts = {
             daemonize:  options[:daemonize],
@@ -39,8 +18,30 @@ module Legion
             logfile:    options[:logfile],
             time_limit: options[:time_limit]
           }.compact
+          if options[:daemonize] && %w[legion legionio].include?(File.basename($PROGRAM_NAME))
+            process_opts[:daemon_argv] = [File.expand_path('../../../exe/legionio', __dir__), *ARGV]
+          end
 
-          Legion::Process.new(process_opts).run!
+          Legion::Process.run!(process_opts) do
+            # Load settings before legion-* requires can trigger auto-load, but
+            # only in the final process, before clients and worker threads start.
+            require 'legion/json'
+            require 'legion/settings'
+            directories = Legion::Settings::Loader.default_directories.select { |d| Dir.exist?(d) }
+            Legion::Settings.load(config_dirs: directories)
+
+            require 'legion'
+            require 'legion/service'
+
+            clear_log_file unless options[:daemonize]
+
+            service_opts = { api: options.fetch(:api, true) }
+            service_opts[:log_level] = options[:log_level] if options[:log_level]
+            service_opts[:http_port] = options[:http_port] if options[:http_port]
+            service_opts[:role] = :lite if options[:lite]
+            Legion.instance_variable_set(:@service, Legion::Service.new(**service_opts))
+            Legion::Logging.info("Started Legion v#{Legion::VERSION}")
+          end
         end
 
         private
@@ -54,7 +55,7 @@ module Legion
 
           File.truncate(path, 0)
         rescue StandardError => e
-          Legion::Logging.warn("Start#clear_log_file failed: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.warn("Start#clear_log_file failed: #{e.message}")
           nil
         end
       end

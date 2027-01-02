@@ -90,6 +90,70 @@ RSpec.describe Legion::API::Middleware::Auth do
     end
   end
 
+  describe 'authorization header parsing' do
+    it 'accepts horizontal separators and sends just the credential to the correct verifier' do
+      expect(app).to receive(:verify_token).with('sample-jwt').and_return(sub: 'reader')
+      expect(app).to receive(:verify_negotiate).with('sample-ticket').and_return(claims: { sub: 'reader' })
+
+      ["bEaReR  \t sample-jwt", "NEGOTIATE\t sample-ticket"].each do |value|
+        env = Rack::MockRequest.env_for('/api/tasks', 'HTTP_AUTHORIZATION' => value)
+        expect(app.call(env).first).to eq(200)
+      end
+    end
+
+    %w[Bearer Negotiate].each do |scheme|
+      it "rejects missing or malformed #{scheme} credentials before verification or API key fallback" do
+        expect(app).not_to receive(:verify_token)
+        expect(app).not_to receive(:verify_negotiate)
+        expect(inner_app).not_to receive(:call)
+        [' ' * 8192, "\t", ' two values', " token\r\n"].each do |suffix|
+          env = Rack::MockRequest.env_for('/api/tasks', 'HTTP_AUTHORIZATION' => scheme + suffix, 'HTTP_X_API_KEY' => 'valid-key-123')
+          expect(app.call(env).first).to eq(401)
+        end
+      end
+    end
+  end
+
+  describe 'Teams bot verification' do
+    let(:path) { '/api/channels/teams/webhook' }
+    let(:routes) { Module.new }
+    let(:router) { double('Router', library_routes: { 'gaia' => routes }) }
+    let(:env) { Rack::MockRequest.env_for(path, method: 'POST', 'HTTP_AUTHORIZATION' => 'Bearer bot-token') }
+
+    before do
+      stub_const('Legion::Gaia::Routes', routes)
+      allow(Legion::API).to receive(:router).and_return(router)
+      allow(routes).to receive(:authenticates_teams_webhook?).and_return(true)
+      allow(app).to receive(:verify_token).and_return(nil)
+    end
+
+    it 'delegates the original bearer to the registered verifier without a worker or user principal' do
+      env['legion.auth'] = { sub: 'other' }
+      env['legion.principal'] = 'other'
+      env['legion.worker_id'] = 'other'
+      expect(inner_app).to receive(:call) do |received|
+        expect(received['HTTP_AUTHORIZATION']).to eq('Bearer bot-token')
+        expect(received.values_at('legion.auth', 'legion.principal', 'legion.worker_id')).to all(be_nil)
+        [401, {}, []] # The bot verifier rejected this test token.
+      end
+      expect(app.call(env).first).to eq(401)
+    end
+
+    it 'does not delegate other methods, paths, missing bearer headers or fallback handlers' do
+      expect(inner_app).not_to receive(:call)
+      expect(app.call(env.merge('REQUEST_METHOD' => 'GET')).first).to eq(401)
+      expect(app.call(env.merge('PATH_INFO' => "#{path}/extra")).first).to eq(401)
+      expect(app.call(env.except('HTTP_AUTHORIZATION')).first).to eq(401)
+      allow(routes).to receive(:authenticates_teams_webhook?).and_return(false)
+      expect(app.call(env).first).to eq(401)
+      allow(routes).to receive(:authenticates_teams_webhook?).and_return(true)
+      allow(router).to receive(:library_routes).and_return({ 'gaia' => Module.new })
+      expect(app.call(env).first).to eq(401)
+      allow(router).to receive(:library_routes).and_return({})
+      expect(app.call(env).first).to eq(401)
+    end
+  end
+
   describe 'Bearer JWT auth' do
     before do
       jwt_error = Class.new(StandardError)
@@ -128,6 +192,29 @@ RSpec.describe Legion::API::Middleware::Auth do
       status, = app.call(env)
       expect(status).to eq(401)
     end
+  end
+
+  it 'separates private verifier failures from the structured event and its exception cause' do
+    request = Rack::MockRequest.env_for('/api/gaia/mind', 'HTTP_AUTHORIZATION' => 'Bearer test')
+    allow(Legion::Crypt::JWT).to receive(:verify) do
+      error = Legion::Crypt::JWT::Error.new('private-verifier-detail')
+      error.instance_variable_set(:@token, 'private-credential')
+      raise error, cause: RuntimeError.new('private-verifier-cause')
+    end
+    expect(app).to receive(:handle_exception) do |failure, **context|
+      expect(failure).to be_a(Legion::Exception::PrivateError)
+      expect(failure.cause).to be_nil
+      expect(failure.instance_variable_defined?(:@token)).to be(false)
+      expect(failure.full_message).not_to include('private-verifier')
+      expect(context).to include(level: :warn, operation: :verify_token, error_class: 'Legion::Crypt::JWT::Error')
+    end
+    expect(app.call(request).first).to eq(401)
+  end
+
+  it 'propagates verifier programming errors' do
+    request = Rack::MockRequest.env_for('/api/gaia/mind', 'HTTP_AUTHORIZATION' => 'Bearer test')
+    allow(Legion::Crypt::JWT).to receive(:verify).and_raise(NoMethodError, 'broken verifier')
+    expect { app.call(request) }.to raise_error(NoMethodError, /broken verifier/)
   end
 
   describe 'API key auth' do

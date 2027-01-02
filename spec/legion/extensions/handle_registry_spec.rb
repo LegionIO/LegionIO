@@ -82,4 +82,38 @@ RSpec.describe Legion::Extensions::HandleRegistry do
     registry.reset!
     expect(registry.all).to be_empty
   end
+
+  it 'copies immutable metadata with an inventory identity that distinguishes resets and boots' do
+    initial = registry.snapshot
+    label = +'original'
+    registry.register('lex-example', last_error: label)
+    captured = registry.snapshot
+    label.replace('caller changed')
+    expect(captured[:handles].first.last_error).to eq('original')
+    expect(captured).to be_frozen
+    expect(captured[:handles]).to be_frozen
+    expect(captured[:handles].first).to be_frozen
+    expect(captured[:handles].first.last_error).to be_frozen
+    expect(registry.snapshot[:generation]).to eq(captured[:generation])
+
+    registry.transition('lex-example', :running)
+    registry.update('lex-example', reload_state: :pending)
+    registry.delete('lex-example')
+    registry.reset!
+    expect(registry.snapshot[:generation]).to include(epoch: initial[:generation][:epoch], sequence: 5)
+    expect(captured[:handles].first.state).to eq(:registered)
+    expect(described_class.new.snapshot[:generation]).not_to eq(initial[:generation])
+  end
+
+  it 'rejects late same-version replacement completion and completion after shutdown' do
+    old = registry.register('lex-example', active_version: '1.2.3', state: :registered)
+    current = registry.register('lex-example', active_version: '1.2.3', state: :registered)
+    generation = registry.snapshot[:generation]
+    expect(registry.transition('lex-example', :loaded, expected_lifecycle_id: old.lifecycle_id)).to be_nil
+    expect(registry.snapshot[:generation]).to eq(generation)
+    registry.transition('lex-example', :stopped, expected_lifecycle_id: current.lifecycle_id)
+    expect(registry.transition('lex-example', :loaded, expected_lifecycle_id: current.lifecycle_id,
+                                                       expected_states:       %i[registered loaded])).to be_nil
+    expect(registry.fetch('lex-example').state).to eq(:stopped)
+  end
 end

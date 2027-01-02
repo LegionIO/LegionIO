@@ -59,9 +59,12 @@ module Legion
     end
 
     def find_system_python3
-      path_python = `command -v python3 2>/dev/null`.strip
+      path_python = ENV.fetch('PATH', '').split(File::PATH_SEPARATOR).filter_map do |directory|
+        candidate = File.join(directory, 'python3')
+        candidate if File.executable?(candidate)
+      end.first
       candidates = SYSTEM_CANDIDATES.dup
-      candidates.unshift(path_python) unless path_python.empty?
+      candidates.unshift(path_python) if path_python
       candidates.uniq.find { |p| File.executable?(p) }
     end
   end

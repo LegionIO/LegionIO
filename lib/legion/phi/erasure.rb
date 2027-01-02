@@ -75,7 +75,7 @@ module Legion
         # Return an erasure marker with minimal forensic metadata (no recoverable data)
         "#{ERASURE_MARKER}[key_id=#{key_id},iv=#{iv.unpack1('H*')},tag=#{tag.unpack1('H*')},len=#{ciphertext.bytesize}]"
       rescue OpenSSL::Cipher::CipherError => e
-        Legion::Logging.warn "Phi::Erasure#encrypt_and_erase cipher error for key_id=#{key_id}: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.warn "Phi::Erasure#encrypt_and_erase cipher error for key_id=#{key_id}: #{e.message}"
         ERASURE_MARKER
       end
 
@@ -100,7 +100,7 @@ module Legion
             source:       'phi_erasure',
             detail:       "method=#{entry[:method]};algorithm=#{entry[:algorithm]};key_id=#{entry[:key_id]}"
           )
-        elsif defined?(Legion::Logging)
+        else
           Legion::Logging.info(
             "[PHI ERASURE] subject=#{entry[:subject_id]} method=#{entry[:method]} " \
             "algorithm=#{entry[:algorithm]} at=#{entry[:erased_at]}"
@@ -108,7 +108,7 @@ module Legion
         end
       rescue StandardError => e
         # Never raise from erasure log — ensure the erase always appears to succeed
-        Legion::Logging.warn "Phi::Erasure#append_erasure_log failed for subject=#{entry[:subject_id]}: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.warn "Phi::Erasure#append_erasure_log failed for subject=#{entry[:subject_id]}: #{e.message}"
       end
 
       public_class_method :erase_for_subject, :erase_record, :erasure_log, :reset_erasure_log!

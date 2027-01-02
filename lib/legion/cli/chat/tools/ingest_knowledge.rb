@@ -51,7 +51,7 @@ module Legion
           rescue Errno::ECONNREFUSED
             'Apollo unavailable (daemon not running). Knowledge was not saved.'
           rescue StandardError => e
-            Legion::Logging.warn("IngestKnowledge#execute failed: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.warn("IngestKnowledge#execute failed: #{e.message}")
             "Error saving to knowledge graph: #{e.message}"
           end
 
@@ -88,8 +88,6 @@ module Legion
           end
 
           def self.apollo_port
-            return DEFAULT_PORT unless defined?(Legion::Settings)
-
             Legion::Settings[:api]&.dig(:port) || DEFAULT_PORT
           rescue StandardError
             DEFAULT_PORT

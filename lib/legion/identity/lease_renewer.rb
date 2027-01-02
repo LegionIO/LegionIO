@@ -54,7 +54,7 @@ module Legion
         new_lease = @provider.provide_token
         @lease.set(new_lease) if new_lease&.valid?
       rescue StandardError => e
-        log_renewal_failure(e)
+        handle_exception(e, level: :warn, operation: 'identity.lease_renewer.renew', provider: @provider_name)
         interruptible_sleep(BACKOFF_SLEEP)
       end
 
@@ -69,14 +69,6 @@ module Legion
       def interruptible_sleep(seconds)
         deadline = Time.now + seconds
         sleep([1, deadline - Time.now].min) while Time.now < deadline && !@stop.true?
-      end
-
-      def log_renewal_failure(error)
-        if defined?(Legion::Logging)
-          log.warn("renewal failed: #{error.message}")
-        else
-          $stderr.puts "[LeaseRenewer][#{@provider_name}] renewal failed: #{error.message}" # rubocop:disable Style/StderrPuts
-        end
       end
     end
   end

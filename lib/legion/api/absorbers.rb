@@ -33,7 +33,7 @@ module Legion
                 input: input, job_id: job_id, context: context
               )
             rescue StandardError => e
-              Legion::Logging.error("Async absorb #{job_id} failed: #{e.message}") if defined?(Legion::Logging)
+              Legion::Logging.error("Async absorb #{job_id} failed: #{e.message}")
             end
 
             json_response({ success: true, job_id: job_id, absorber: PatternMatcher.resolve(input)&.name, status: :accepted })

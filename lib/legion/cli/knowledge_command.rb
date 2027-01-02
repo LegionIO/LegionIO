@@ -274,16 +274,16 @@ module Legion
         true
       end
 
-      class_option :json,     type: :boolean, default: false, desc: 'Output as JSON'
+      class_option :json,     type: :boolean, desc: 'Output as JSON'
       class_option :no_color, type: :boolean, default: false, desc: 'Disable color output'
 
       desc 'query QUESTION', 'Query the knowledge base with optional LLM synthesis'
       option :top_k,      type: :numeric, default: 5, desc: 'Number of source chunks'
       option :synthesize, type: :boolean, default: true,  desc: 'Synthesize an LLM answer'
       option :verbose,    type: :boolean, default: false, desc: 'Show full source metadata'
+      option :source_labels, type: :array, banner: 'NAME [NAME...]', desc: 'Search only these exact document filenames'
       def query(question)
-        result = api_post('/api/knowledge/query',
-                          question: question, top_k: options[:top_k], synthesize: options[:synthesize])
+        result = api_post('/api/knowledge/query', synthesize: options[:synthesize], **query_arguments(question: question))
         out = formatter
         if options[:json]
           out.json(result)
@@ -294,7 +294,7 @@ module Legion
             puts result[:answer]
             out.spacer
           end
-          print_sources(result[:sources] || [], out, verbose: options[:verbose])
+          print_sources(result: result, out: out, verbose: options[:verbose])
         else
           out.warn("Query failed: #{result[:error]}")
         end
@@ -303,14 +303,15 @@ module Legion
 
       desc 'retrieve QUESTION', 'Retrieve source chunks without LLM synthesis'
       option :top_k, type: :numeric, default: 5, desc: 'Number of source chunks'
+      option :source_labels, type: :array, banner: 'NAME [NAME...]', desc: 'Search only these exact document filenames'
       def retrieve(question)
-        result = api_post('/api/knowledge/retrieve', question: question, top_k: options[:top_k])
+        result = api_post('/api/knowledge/retrieve', **query_arguments(question: question))
         out = formatter
         if options[:json]
           out.json(result)
         elsif result[:success]
           out.header("Knowledge Retrieve (#{(result[:sources] || []).size} chunks)")
-          print_sources(result[:sources] || [], out, verbose: true)
+          print_sources(result: result, out: out, verbose: true)
         else
           out.warn("Retrieve failed: #{result[:error]}")
         end
@@ -429,14 +430,44 @@ module Legion
           @formatter ||= Output::Formatter.new(json: options[:json], color: !options[:no_color])
         end
 
-        def print_sources(sources, out, verbose:)
+        def query_arguments(question:, **)
+          if options[:json] && Legion::Logging.current_settings.empty?
+            Legion::CLI::Connection.ensure_logging
+            Legion::Logging.log.reopen($stderr)
+          end
+
+          payload = { question: question, top_k: options[:top_k] }
+          return payload unless options.key?(:source_labels)
+
+          # Earlier daemons drop source_labels even with a newer Knowledge extension.
+          health = api_get('/api/health')
+          version = health[:version] if health.is_a?(Hash)
+          unless version.is_a?(String) && Gem::Version.correct?(version) && Gem::Version.new(version) >= Gem::Version.new('1.9.70')
+            formatter.error('Source filtering requires a LegionIO daemon running 1.9.70 or later')
+            raise SystemExit, 1
+          end
+
+          payload.merge(source_labels: options[:source_labels])
+        end
+
+        def print_sources(result:, out:, verbose:, **)
+          if result.dig(:metadata, :retrieval_status).to_s == 'failed'
+            if result.dig(:metadata, :retrieval_error).to_s == 'ambiguous_source_label'
+              return out.warn('More than one indexed document has the requested filename. Use a unique filename.')
+            end
+
+            return out.warn('Knowledge retrieval failed')
+          end
+
+          sources = result[:sources] || []
           return out.warn('No sources found') if sources.empty?
 
           out.header("Sources (#{sources.size})")
           sources.each_with_index do |s, i|
-            score   = format('%.2f', s[:score].to_f)
+            metric  = s[:score].nil? ? :distance : :score
+            value   = s[metric].nil? ? '' : format('   %<name>s: %<value>.2f', name: metric, value: s[metric])
             heading = s[:heading].to_s.empty? ? '' : " \u00a7 #{s[:heading]}"
-            puts "  #{i + 1}. #{s[:source_file]}#{heading}   score: #{score}"
+            puts "  #{i + 1}. #{s[:source_file]}#{heading}#{value}"
             puts "     #{truncate(s[:content].to_s, 100)}" if verbose
           end
         end

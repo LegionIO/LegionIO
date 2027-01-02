@@ -1,9 +1,42 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
-require 'legion/telemetry/safety_metrics'
+require 'legion/metrics'
 
 RSpec.describe Legion::Telemetry::SafetyMetrics do
+  describe 'event lifecycle' do
+    before do
+      allow(described_class).to receive(:safety_enabled?).and_return(true)
+      described_class.start
+    end
+
+    after { described_class.stop }
+
+    it 'records actual task outcomes and ignores queued work in the failure ratio' do
+      Legion::Events.emit('ingress.received', agent_id: 'worker-1')
+      Legion::Events.emit('task.failed', agent_id: 'worker-1')
+
+      expect(described_class.actions_per_minute('worker-1')).to eq(1)
+      expect(described_class.tool_failure_ratio('worker-1')).to eq(1.0)
+    end
+
+    it 'does not double count after repeated starts' do
+      described_class.start
+      Legion::Events.emit('task.completed', agent_id: 'worker-1')
+
+      expect(described_class.tool_failure_ratio('worker-1')).to eq(0.0)
+      expect(described_class.instance_variable_get(:@windows)[:successes].count).to eq(1)
+    end
+
+    it 'continues collecting events when Prometheus is unavailable' do
+      described_class.stop
+      allow(Legion::Metrics).to receive(:registry).and_return(nil)
+      described_class.start
+      Legion::Events.emit('task.completed', agent_id: 'worker-1')
+
+      expect(described_class.tool_failure_ratio('worker-1')).to eq(0.0)
+    end
+  end
   describe Legion::Telemetry::SlidingWindow do
     let(:window) { described_class.new(60) }
 

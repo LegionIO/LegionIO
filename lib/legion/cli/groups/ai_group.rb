@@ -31,7 +31,7 @@ module Legion
         subcommand 'memory', Legion::CLI::Memory
 
         desc 'mind-growth SUBCOMMAND', 'Autonomous cognitive architecture expansion'
-        subcommand 'mind-growth', Legion::CLI::MindGrowth
+        subcommand 'mind_growth', Legion::CLI::MindGrowth
 
         desc 'swarm SUBCOMMAND', 'Multi-agent swarm orchestration'
         subcommand 'swarm', Legion::CLI::Swarm

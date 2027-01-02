@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/exception'
+require 'legion/logging/helper'
 require 'net/http'
 require 'securerandom'
 
@@ -7,25 +9,24 @@ module Legion
   class API < Sinatra::Base
     module Routes
       module AuthHuman
-        def self.registered(app)
-          register_authorize(app)
-          register_callback(app)
+        extend Legion::Logging::Helper
+
+        def self.registered(app, **)
+          register_authorize(app: app)
+          register_callback(app: app)
         end
 
-        def self.resolve_entra_settings
-          return {} unless defined?(Legion::Settings)
-
+        def self.resolve_entra_settings(**)
           rbac = Legion::Settings[:rbac]
           entra = rbac.is_a?(Hash) ? rbac[:entra] : nil
           return entra if entra.is_a?(Hash)
 
           {}
-        rescue StandardError => e
-          Legion::Logging.debug "AuthHuman#resolve_entra_settings failed: #{e.message}" if defined?(Legion::Logging)
-          {}
         end
 
-        def self.exchange_code(entra, code)
+        def self.exchange_code(config = nil, value = nil, entra: config, code: value, **)
+          raise ArgumentError, 'entra and code are required' if entra.nil? || code.nil?
+
           uri = URI("https://login.microsoftonline.com/#{entra[:tenant_id]}/oauth2/v2.0/token")
           response = Net::HTTP.post_form(uri, {
                                            'client_id'     => entra[:client_id],
@@ -38,22 +39,26 @@ module Legion
           return nil unless response.is_a?(Net::HTTPSuccess)
 
           Legion::JSON.load(response.body)
-        rescue StandardError => e
-          Legion::Logging.warn "AuthHuman#exchange_code failed: #{e.message}" if defined?(Legion::Logging)
+        rescue IOError, SystemCallError, Timeout::Error, SocketError, OpenSSL::SSL::SSLError, Net::ProtocolError, URI::InvalidURIError,
+               Legion::JSON::ParseError => e
+          Legion::Exception::PrivateError.isolate(error: e, message: 'OAuth code exchange failed') do |failure|
+            handle_exception(failure, level: :warn, operation: :exchange_code, error_class: failure.error_class)
+          end
           nil
         end
 
-        def self.register_authorize(app)
+        def self.register_authorize(app:, **)
           app.get '/api/auth/authorize' do
-            entra = Routes::AuthHuman.resolve_entra_settings
-            unless entra[:tenant_id] && entra[:client_id]
-              Legion::Logging.error 'API GET /api/auth/authorize returned 500: Entra OAuth settings are missing'
+            entra = Legion::API::Routes::AuthHuman.resolve_entra_settings
+            unless entra[:tenant_id] && entra[:client_id].is_a?(String) && !entra[:client_id].strip.empty?
+              log.error 'API GET /api/auth/authorize returned 500: Entra OAuth settings are missing'
               halt 500, json_error('entra_not_configured', 'Entra OAuth settings are missing', status_code: 500)
             end
 
             state = Legion::Crypt::JWT.issue(
               { nonce: SecureRandom.hex(16), purpose: 'oauth_state' },
-              ttl: 300
+              signing_key: Legion::API::Token.signing_key,
+              ttl:         300
             )
 
             query = URI.encode_www_form({
@@ -68,41 +73,37 @@ module Legion
           end
         end
 
-        def self.register_callback(app)
+        def self.register_callback(app:, **)
           app.get '/api/auth/callback' do
-            entra = Routes::AuthHuman.resolve_entra_settings
-            unless entra[:tenant_id] && entra[:client_id]
-              Legion::Logging.error 'API GET /api/auth/callback returned 500: Entra OAuth settings are missing'
+            entra = Legion::API::Routes::AuthHuman.resolve_entra_settings
+            audience = entra[:client_id]
+            unless entra[:tenant_id] && audience.is_a?(String) && audience.match?(/\S/)
+              log.error 'API GET /api/auth/callback returned 500: Entra OAuth settings are missing'
               halt 500, json_error('entra_not_configured', 'Entra OAuth settings are missing', status_code: 500)
             end
 
             if params[:error]
-              Legion::Logging.warn "API GET /api/auth/callback returned 400: #{params[:error_description] || params[:error]}"
-              halt 400, json_error('oauth_error', params[:error_description] || params[:error], status_code: 400)
+              log.warn 'API GET /api/auth/callback returned 400: OAuth authorization failed'
+              halt 400, json_error('oauth_error', 'OAuth authorization failed', status_code: 400)
             end
             unless params[:code]
-              Legion::Logging.warn 'API GET /api/auth/callback returned 400: authorization code is required'
+              log.warn 'API GET /api/auth/callback returned 400: authorization code is required'
               halt 400, json_error('missing_code', 'authorization code is required', status_code: 400)
             end
 
-            if params[:state]
-              begin
-                Legion::Crypt::JWT.verify(params[:state])
-              rescue Legion::Crypt::JWT::Error
-                Legion::Logging.warn 'API GET /api/auth/callback returned 400: CSRF state token is invalid or expired'
-                halt 400, json_error('invalid_state', 'CSRF state token is invalid or expired', status_code: 400)
-              end
+            unless Legion::API::Routes::AuthHuman.valid_state?(state: params[:state])
+              halt 400, json_error('invalid_state', 'CSRF state token is invalid or expired', status_code: 400)
             end
 
-            token_response = Routes::AuthHuman.exchange_code(entra, params[:code])
+            token_response = Legion::API::Routes::AuthHuman.exchange_code(entra: entra, code: params[:code])
             unless token_response
-              Legion::Logging.error 'API GET /api/auth/callback returned 502: Failed to exchange code for tokens'
+              log.error 'API GET /api/auth/callback returned 502: Failed to exchange code for tokens'
               halt 502, json_error('token_exchange_failed', 'Failed to exchange code for tokens', status_code: 502)
             end
 
-            id_token = token_response[:id_token] || token_response['id_token']
+            id_token = token_response[:id_token]
             unless id_token
-              Legion::Logging.error 'API GET /api/auth/callback returned 502: Entra did not return an id_token'
+              log.error 'API GET /api/auth/callback returned 502: Entra did not return an id_token'
               halt 502, json_error('no_id_token', 'Entra did not return an id_token', status_code: 502)
             end
 
@@ -110,12 +111,17 @@ module Legion
             issuer = "https://login.microsoftonline.com/#{entra[:tenant_id]}/v2.0"
 
             begin
-              claims = Legion::Crypt::JWT.verify_with_jwks(id_token, jwks_url: jwks_url, issuers: [issuer])
+              claims = Legion::Crypt::JWT.verify_with_jwks(
+                id_token, jwks_url: jwks_url, issuers: [issuer], audience: audience
+              )
             rescue Legion::Crypt::JWT::Error => e
-              Legion::Logging.warn "API GET /api/auth/callback returned 401: #{e.message}"
-              halt 401, json_error('invalid_id_token', e.message, status_code: 401)
+              Legion::Exception::PrivateError.isolate(error: e, message: 'Invalid identity token') do |failure|
+                handle_exception(failure, level: :warn, operation: :verify_id_token, error_class: failure.error_class)
+              end
+              halt 401, json_error('invalid_id_token', 'Invalid identity token', status_code: 401)
             end
 
+            # Role mapping is supplied by the optional legion-rbac gem.
             unless defined?(Legion::Rbac::EntraClaimsMapper)
               halt 501, json_error('claims_mapper_not_available', 'EntraClaimsMapper is not loaded', status_code: 501)
             end
@@ -129,10 +135,11 @@ module Legion
 
             ttl = 28_800
             token = Legion::API::Token.issue_human_token(
-              msid: mapped[:sub], name: mapped[:name], roles: mapped[:roles], ttl: ttl
+              msid: mapped[:sub], name: mapped[:name], roles: mapped[:roles], ttl: ttl,
+              tenant_id: entra[:tenant_id], human_verified: Legion::API::Token.direct_human?(claims: claims)
             )
 
-            Legion::Logging.info "API: human OAuth callback issued token for sub=#{mapped[:sub]}"
+            log.info 'API: human OAuth callback issued token'
             if request.env['HTTP_ACCEPT']&.include?('application/json')
               json_response({
                               access_token: token,
@@ -146,6 +153,18 @@ module Legion
               redirect "#{redirect_url}#access_token=#{token}"
             end
           end
+        end
+
+        def self.valid_state?(state:, **)
+          return false if state.to_s.empty?
+
+          claims = Legion::Crypt::JWT.verify(state, verification_key: Legion::API::Token.signing_key)
+          claims[:purpose] == 'oauth_state' && !claims[:nonce].to_s.empty?
+        rescue Legion::Crypt::JWT::Error => e
+          Legion::Exception::PrivateError.isolate(error: e, message: 'Invalid OAuth state') do |failure|
+            handle_exception(failure, level: :warn, operation: :verify_oauth_state, error_class: failure.error_class)
+          end
+          false
         end
 
         class << self

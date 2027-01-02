@@ -3,10 +3,7 @@
 require 'spec_helper'
 
 RSpec.describe Legion::Extensions::Catalog do
-  before do
-    described_class.reset!
-    allow(Legion::Logging).to receive(:warn)
-  end
+  before { described_class.reset! }
 
   describe '.register' do
     it 'registers an extension with default state :registered' do
@@ -45,13 +42,13 @@ RSpec.describe Legion::Extensions::Catalog do
     it 'publishes to transport when available' do
       allow(described_class).to receive(:publish_transition)
       described_class.transition('lex-detect', :loaded)
-      expect(described_class).to have_received(:publish_transition).with('lex-detect', :loaded)
+      expect(described_class).to have_received(:publish_transition).with(lex_name: 'lex-detect', new_state: :loaded)
     end
 
     it 'persists to Data::Local when available' do
       allow(described_class).to receive(:persist_transition)
       described_class.transition('lex-detect', :loaded)
-      expect(described_class).to have_received(:persist_transition).with('lex-detect', :loaded)
+      expect(described_class).to have_received(:persist_transition).with(lex_name: 'lex-detect', new_state: :loaded)
     end
 
     it 'publishes a raw catalog event instead of using function-backed dynamic messages' do
@@ -129,86 +126,71 @@ RSpec.describe Legion::Extensions::Catalog do
       described_class.register('lex-detect')
       expect { described_class.transition('lex-detect', :loaded) }.not_to raise_error
     end
+  end
 
-    it 'warns once and skips persistence when extension_catalog is missing' do
-      connection = double('Sequel::Database', tables: [])
-      local = Module.new do
-        class << self
-          attr_accessor :connection
-        end
+  describe '.flush_persisted_transitions' do
+    let(:database) { Sequel.sqlite }
+    let(:extra) { Sequel.sqlite }
+    let(:migrations) { File.expand_path('../../../lib/legion/data/local_migrations', __dir__) }
 
-        def self.connected? = true
-        def self.registered_migrations = {}
-      end
-      local.connection = connection
-      allow(local).to receive(:register_migrations)
-      stub_const('Legion::Data::Local', local)
-
+    before do
+      Sequel::Migrator.run(database, migrations)
+      allow(Legion::Data::Local).to receive_messages(connected?: true, connection: database)
+      allow(described_class).to receive(:publish_transition)
+      require 'legion/data/models/local/extension_catalog'
       described_class.register('lex-detect')
+    end
+
+    after do
+      described_class.reset!
+      database.disconnect
+      extra.disconnect
+    end
+
+    it 'registers the host migrations before loading local models' do
+      expect(Legion::Data::Local.registered_migrations.fetch(:extension_catalog)).to eq(migrations)
+    end
+
+    it 'saves only the latest transition and leaves an unchanged row alone' do
+      catalog = Legion::Data::Model::Local::ExtensionCatalog.on(database: database)
       described_class.transition('lex-detect', :loaded)
       described_class.transition('lex-detect', :running)
       described_class.flush_persisted_transitions
-
-      expect(local).to have_received(:register_migrations).with(
-        name: :extension_catalog,
-        path: kind_of(String)
-      ).at_least(:once)
-      expect(Legion::Logging).to have_received(:warn).with(/extension_catalog table is missing/).once
+      expect(catalog.all).to contain_exactly(hash_including(lex_name: 'lex-detect', state: 'running'))
+      catalog.where(lex_name: 'lex-detect').update(updated_at: Time.utc(2020, 1, 1))
+      original = catalog.first.fetch(:updated_at)
+      described_class.transition('lex-detect', :running)
+      described_class.flush_persisted_transitions
+      expect(catalog.first[:updated_at]).to eq(original)
+      described_class.transition('lex-detect', :stopped)
+      described_class.flush_persisted_transitions
+      expect(catalog.first[:state]).to eq('stopped')
     end
 
-    it 'registers the local migration lazily once Data::Local is available' do
-      connection = double('Sequel::Database', tables: [:extension_catalog])
-      dataset = instance_double('Sequel::Dataset', first: nil)
-      model = double('Sequel::Model', where: dataset, insert: true)
-      nil
-      local = Module.new do
-        class << self
-          attr_accessor :connection
-        end
-
-        def self.connected? = true
-        def self.registered_migrations = {}
-      end
-      local.connection = connection
-      allow(connection).to receive(:transaction) { |&blk| blk.call }
-      allow(local).to receive(:register_migrations)
-      allow(local).to receive(:model).with(:extension_catalog).and_return(model)
-      stub_const('Legion::Data::Local', local)
-
-      described_class.register('lex-detect')
+    it 'reports missing storage and retries the batch on the correct connection' do
+      allow(Legion::Data::Local).to receive(:connection).and_return(extra)
+      allow(described_class).to receive(:handle_exception)
       described_class.transition('lex-detect', :loaded)
       described_class.flush_persisted_transitions
-
-      expect(local).to have_received(:register_migrations).with(
-        name: :extension_catalog,
-        path: kind_of(String)
+      expect(described_class).to have_received(:handle_exception).with(
+        a_kind_of(Sequel::DatabaseError), level: :warn, operation: :flush_persisted_transitions
       )
+      expect(Legion::Data::Model::Local::ExtensionCatalog.on(database: database).count).to eq(0)
+
+      allow(Legion::Data::Local).to receive(:connection).and_return(database)
+      described_class.flush_persisted_transitions
+      expect(Legion::Data::Model::Local::ExtensionCatalog.on(database: database).first[:state]).to eq('loaded')
     end
 
-    it 'skips persisted transition updates when the stored state is unchanged' do
-      connection = double('Sequel::Database', tables: [:extension_catalog])
-      existing = double('ExtensionCatalogRow', state: 'loaded')
-      dataset = instance_double('Sequel::Dataset', first: existing)
-      model = double('Sequel::Model', where: dataset)
-      local = Module.new do
-        class << self
-          attr_accessor :connection
-        end
-
-        def self.connected? = true
-        def self.registered_migrations = { extension_catalog: '/tmp/extension_catalog' }
-      end
-      local.connection = connection
-      allow(connection).to receive(:transaction) { |&blk| blk.call }
-      allow(local).to receive(:model).with(:extension_catalog).and_return(model)
-      allow(existing).to receive(:update)
-      stub_const('Legion::Data::Local', local)
-
-      described_class.register('lex-detect')
+    it 'neither reads nor writes the first store after a reconnect' do
+      Sequel::Migrator.run(extra, migrations)
       described_class.transition('lex-detect', :loaded)
       described_class.flush_persisted_transitions
-
-      expect(existing).not_to have_received(:update)
+      allow(Legion::Data::Local).to receive(:connection).and_return(extra)
+      described_class.transition('lex-detect', :stopped)
+      described_class.flush_persisted_transitions
+      expect(Legion::Data::Model::Local::ExtensionCatalog.on(database: database).first[:state]).to eq('loaded')
+      expect(Legion::Data::Model::Local::ExtensionCatalog.on(database: extra).first[:state]).to eq('stopped')
     end
   end
 end

@@ -42,7 +42,7 @@ module Legion
 
             sections.join("\n\n")
           rescue StandardError => e
-            Legion::Logging.warn("SearchMemory#execute failed: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.warn("SearchMemory#execute failed: #{e.message}")
             "Error searching memory: #{e.message}"
           end
 
@@ -64,8 +64,6 @@ module Legion
           end
 
           def self.api_port
-            return DEFAULT_PORT unless defined?(Legion::Settings)
-
             Legion::Settings[:api]&.dig(:port) || DEFAULT_PORT
           rescue StandardError
             DEFAULT_PORT

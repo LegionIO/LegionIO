@@ -1,7 +1,8 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
-require 'legion/audit'
+require 'open3'
+require 'rbconfig'
 require 'legion/runner'
 
 # Minimal runner class for testing
@@ -24,6 +25,17 @@ module TestRunners
 end
 
 RSpec.describe 'Runner.run audit integration' do
+  it 'loads the recorder independently of the optional audit writer and archiver order' do
+    script = <<~RUBY
+      require 'legion'
+      require 'legion/runner'
+      require 'legion/audit/archiver'
+      Legion::Audit.record(event_type: 'runner_execution', action: 'execute', principal_id: 'fixture', resource: 'test')
+    RUBY
+    _, error, status = Open3.capture3({ 'LEGION_MODE' => 'lite' }, RbConfig.ruby, '-Ilib', '-e', script, chdir: File.expand_path('../..', __dir__))
+    expect(status).to be_success, error
+  end
+
   before do
     stub_const('Legion::Exception::HandledTask', Class.new(StandardError)) unless defined?(Legion::Exception::HandledTask)
     allow(Legion::Events).to receive(:emit)

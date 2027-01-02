@@ -44,9 +44,7 @@ RSpec.describe 'Legion::Ingress OpenInference instrumentation' do
       end
     end)
 
-    stub_const('Legion::Runner', Class.new do
-      def self.run(**) = { success: true }
-    end)
+    allow(Legion::Runner).to receive(:run).and_return(success: true)
 
     stub_const('Legion::Events', Class.new do
       def self.emit(*) = nil

@@ -26,8 +26,6 @@ module Legion
         private
 
         def read_vault_config
-          return [nil, nil] unless defined?(Legion::Settings)
-
           crypt = Legion::Settings[:crypt]
           return [nil, nil] unless crypt.is_a?(Hash) && crypt[:vault_enabled]
 
@@ -35,7 +33,7 @@ module Legion
           uri = URI.parse(addr)
           [uri.host || DEFAULT_HOST, uri.port || DEFAULT_PORT]
         rescue StandardError => e
-          Legion::Logging.warn("VaultCheck#read_vault_config failed: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.warn("VaultCheck#read_vault_config failed: #{e.message}")
           [nil, nil]
         end
 

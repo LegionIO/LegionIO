@@ -28,7 +28,7 @@ module Legion
         ).first
         row[:lag]&.to_f
       rescue StandardError => e
-        Legion::Logging.debug "Region::Failover#replication_lag failed: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.debug "Region::Failover#replication_lag failed: #{e.message}"
         nil
       end
 

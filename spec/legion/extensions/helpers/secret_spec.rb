@@ -20,6 +20,10 @@ RSpec.describe Legion::Extensions::Helpers::Secret do
 
   before do
     described_class.reset_identity!
+    stub_const('Legion::Crypt', Module.new { def self.kerberos_principal(**) = nil })
+    stub_const('Legion::Identity::Process', Module.new do
+      def self.resolved? = false
+    end)
     stub_const('Legion::Settings', Module.new do
       extend self
 
@@ -46,16 +50,16 @@ RSpec.describe Legion::Extensions::Helpers::Secret do
       expect(described_class.identity_source).to eq(:kerberos)
     end
 
-    it 'falls back to entra when kerberos is unavailable' do
-      token_cache_instance = double('token_cache', user_principal: 'entra_user')
-      token_cache_class = double('TokenCache', instance: token_cache_instance)
-      allow(token_cache_class).to receive(:respond_to?).with(:instance).and_return(true)
-      allow(token_cache_instance).to receive(:respond_to?).with(:user_principal).and_return(true)
-
-      stub_const('Legion::Extensions::MicrosoftTeams::Helpers::TokenCache', token_cache_class)
+    it 'falls back to the authenticated process identity when kerberos is unavailable' do
+      process = Module.new do
+        def self.resolved? = true
+        def self.trust = :authenticated
+        def self.canonical_name = 'entra_user'
+      end
+      stub_const('Legion::Identity::Process', process)
 
       expect(described_class.resolve_identity!).to eq('entra_user')
-      expect(described_class.identity_source).to eq(:entra)
+      expect(described_class.identity_source).to eq(:identity_process)
     end
   end
 
@@ -77,6 +81,10 @@ RSpec.describe Legion::Extensions::Helpers::SecretAccessor do
   before do
     Legion::Extensions::Helpers::Secret.reset_identity!
     allow(ENV).to receive(:fetch).with('USER', 'default').and_return('testuser')
+    stub_const('Legion::Identity::Process', Module.new do
+      def self.trust = nil
+      def self.canonical_name = 'anonymous'
+    end)
   end
 
   describe '#[]' do

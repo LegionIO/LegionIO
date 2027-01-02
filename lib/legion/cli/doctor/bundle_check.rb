@@ -14,7 +14,7 @@ module Legion
           gemfile = find_gemfile
           return Result.new(name: name, status: :skip, message: 'No Gemfile found') unless gemfile
 
-          stdout, stderr, status = Open3.capture3('bundle check')
+          stdout, stderr, status = Open3.capture3('bundle', 'check')
           if status.success?
             Result.new(name: name, status: :pass, message: 'All gems installed')
           else
@@ -28,7 +28,7 @@ module Legion
             )
           end
         rescue Errno::ENOENT => e
-          Legion::Logging.warn("BundleCheck#run bundler not found: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.warn("BundleCheck#run bundler not found: #{e.message}")
           Result.new(
             name:         name,
             status:       :fail,
@@ -38,7 +38,7 @@ module Legion
         end
 
         def fix
-          system('bundle install')
+          system('bundle', 'install')
         end
 
         private

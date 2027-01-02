@@ -1,8 +1,12 @@
 # frozen_string_literal: true
 
+require 'legion/logging/helper'
+
 module Legion
   module CLI
     class Task < Thor
+      include Legion::Logging::Helper
+
       def self.exit_on_failure?
         true
       end
@@ -49,7 +53,7 @@ module Legion
           end
 
           v = task.values
-          if options[:json]
+          if json_output?
             out.json(v)
             return
           end
@@ -74,8 +78,8 @@ module Legion
             begin
               args = Legion::JSON.load(v[:args])
               out.detail(args)
-            rescue StandardError => e
-              Legion::Logging.debug("TaskCommand#show args parse failed: #{e.message}") if defined?(Legion::Logging)
+            rescue Legion::JSON::ParseError => e
+              handle_exception(e, level: :warn, operation: :show_task_arguments)
               puts "  #{v[:args]}"
             end
           end
@@ -126,6 +130,10 @@ module Legion
       map 'run' => :trigger
       def trigger(function_spec = nil, *args)
         out = formatter
+        if options[:extension] && function_spec&.include?(':')
+          args.unshift(function_spec)
+          function_spec = nil
+        end
         with_data do
           with_transport do
             target = resolve_target(function_spec, out)
@@ -133,7 +141,7 @@ module Legion
 
             result = execute_task(target, payload, out)
 
-            if options[:json]
+            if json_output?
               out.json(result)
             else
               out.spacer
@@ -174,27 +182,32 @@ module Legion
       end
 
       no_commands do # rubocop:disable Metrics/BlockLength
+        def json_output?
+          options[:json] || parent_options&.[](:json)
+        end
+
         def formatter
-          @formatter ||= Output::Formatter.new(
-            json:  options[:json],
-            color: !options[:no_color]
+          @formatter ||= Legion::CLI::Output::Formatter.new(
+            json:  json_output?,
+            color: !(options[:no_color] || parent_options&.[](:no_color))
           )
         end
 
         def with_data
-          Connection.config_dir = options[:config_dir] if options[:config_dir]
-          Connection.log_level = options[:verbose] ? 'debug' : 'error'
-          Connection.ensure_data
+          Legion::CLI::Connection.config_dir = options[:config_dir] if options[:config_dir]
+          Legion::CLI::Connection.log_level = options[:verbose] ? 'debug' : 'error'
+          Legion::CLI::Connection.ensure_data
           yield
-        rescue CLI::Error => e
+        rescue Legion::CLI::Error => e
+          handle_exception(e, level: :warn, operation: :cli_task)
           formatter.error(e.message)
           raise SystemExit, 1
         ensure
-          Connection.shutdown
+          Legion::CLI::Connection.shutdown
         end
 
         def with_transport
-          Connection.ensure_transport
+          Legion::CLI::Connection.ensure_transport if options[:delay].zero?
           yield
         end
 
@@ -206,10 +219,11 @@ module Legion
 
         def format_time(time)
           return '-' if time.nil?
+          return time if time.is_a?(String)
 
           time.strftime('%Y-%m-%d %H:%M:%S')
-        rescue StandardError => e
-          Legion::Logging.debug("TaskCommand#format_time failed: #{e.message}") if defined?(Legion::Logging)
+        rescue RangeError, TypeError => e
+          handle_exception(e, level: :warn, operation: :format_time)
           time.to_s
         end
 
@@ -237,7 +251,7 @@ module Legion
           end
 
           extension = Legion::Data::Model::Extension.where(name: ext_name).first
-          raise CLI::Error, "Extension '#{ext_name}' not found in database" unless extension
+          raise Legion::CLI::Error, "Extension '#{ext_name}' not found in database" unless extension
 
           # Resolve runner
           runners = Legion::Data::Model::Runner.where(extension_id: extension.values[:id])
@@ -245,7 +259,7 @@ module Legion
             trigger_runner = runners.where(name: runner_name).first
           elsif runners.one?
             trigger_runner = runners.first
-            out.success("Auto-selected runner: #{trigger_runner.values[:name]}") unless options[:json]
+            out.success("Auto-selected runner: #{trigger_runner.values[:name]}") unless json_output?
           else
             out.header('Available Runners')
             runners.each_with_index { |r, i| puts "  #{i + 1}. #{r.values[:name]}" }
@@ -254,7 +268,7 @@ module Legion
             runner_name = choice.match?(/^\d+$/) ? runners.all[choice.to_i - 1].values[:name] : choice
             trigger_runner = runners.where(name: runner_name).first
           end
-          raise CLI::Error, "Runner '#{runner_name}' not found" unless trigger_runner
+          raise Legion::CLI::Error, "Runner '#{runner_name}' not found" unless trigger_runner
 
           # Resolve function
           functions = Legion::Data::Model::Function.where(runner_id: trigger_runner.values[:id])
@@ -262,7 +276,7 @@ module Legion
             trigger_function = functions.where(name: func_name).first
           elsif functions.one?
             trigger_function = functions.first
-            out.success("Auto-selected function: #{trigger_function.values[:name]}") unless options[:json]
+            out.success("Auto-selected function: #{trigger_function.values[:name]}") unless json_output?
           else
             out.header('Available Functions')
             functions.each_with_index { |f, i| puts "  #{i + 1}. #{f.values[:name]}" }
@@ -271,21 +285,21 @@ module Legion
             func_name = choice.match?(/^\d+$/) ? functions.all[choice.to_i - 1].values[:name] : choice
             trigger_function = functions.where(name: func_name).first
           end
-          raise CLI::Error, "Function '#{func_name}' not found" unless trigger_function
-
-          function_args = begin
-            Legion::JSON.load(trigger_function.values[:args])
-          rescue StandardError => e
-            Legion::Logging.warn("TaskCommand#resolve_target failed to parse function args: #{e.message}") if defined?(Legion::Logging)
-            {}
-          end
+          raise Legion::CLI::Error, "Function '#{func_name}' not found" unless trigger_function
 
           {
             extension:     extension,
             runner:        trigger_runner,
             function:      trigger_function,
-            function_args: function_args
+            function_args: registered_function_args(function: trigger_function)
           }
+        end
+
+        def registered_function_args(function:)
+          Legion::JSON.load(function.values[:args] || '{}') || {}
+        rescue Legion::JSON::ParseError => e
+          handle_exception(e, level: :warn, operation: :registered_function_args)
+          {}
         end
 
         def parse_args(cli_args, function_args, _out)
@@ -306,14 +320,14 @@ module Legion
               next
             end
 
-            next if options[:json] # interactive mode
+            next if json_output?
 
             req_label = required == 'keyreq' ? '(required)' : '(optional)'
             print "  #{arg_name} #{req_label}: "
             response = $stdin.gets&.chomp
 
             if response.nil? || response.empty?
-              raise CLI::Error, "#{arg_name} is required" if required == 'keyreq'
+              raise Legion::CLI::Error, "#{arg_name} is required" if required == 'keyreq'
 
               next
             end
@@ -324,34 +338,13 @@ module Legion
         end
 
         def execute_task(target, payload, _out)
-          include Legion::Extensions::Helpers::Task
+          require 'legion/extensions/helpers/task'
+          extend Legion::Extensions::Helpers::Task
 
-          ext = target[:extension]
-          runner = target[:runner]
-          func = target[:function]
+          result = enqueue_registered_task(target: target, args: payload, delay: options[:delay])
+          raise Legion::CLI::Error, result[:error] if result[:error]
 
-          status = options[:delay].positive? ? 'task.delayed' : 'task.queued'
-          task = generate_task_id(
-            function_id: func.values[:id],
-            status:      status,
-            runner_id:   runner.values[:id],
-            args:        payload,
-            delay:       options[:delay]
-          )
-
-          return { task_id: task[:task_id], status: 'delayed', delay: options[:delay] } if options[:delay].positive?
-
-          routing_key = "#{ext.values[:exchange]}.#{runner.values[:queue]}.#{func.values[:name]}"
-          message = Legion::Transport::Messages::Dynamic.new(
-            function:    func.values[:name],
-            function_id: func.values[:id],
-            routing_key: routing_key,
-            args:        payload
-          )
-          message.options[:task_id] = task[:task_id]
-          message.publish
-
-          { task_id: task[:task_id], status: 'queued', routing_key: routing_key }
+          result
         end
       end
     end

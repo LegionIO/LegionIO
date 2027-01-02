@@ -17,9 +17,7 @@ module Legion
 
           min_dist = safe_embeddings.map { |se| cosine_distance(input_vec, se) }.min || 1.0
           safe = min_dist <= threshold
-          if !safe && defined?(Legion::Logging)
-            Legion::Logging.warn "[Guardrails] EmbeddingSimilarity rejected input: distance=#{min_dist.round(4)} threshold=#{threshold}"
-          end
+          Legion::Logging.warn "[Guardrails] EmbeddingSimilarity rejected input: distance=#{min_dist.round(4)} threshold=#{threshold}" unless safe
           { safe: safe, distance: min_dist.round(4), threshold: threshold }
         rescue StandardError
           { safe: true, reason: 'embedding failed' }
@@ -53,10 +51,10 @@ module Legion
           )
           score = result[:content].to_s.strip.to_i
           relevant = score >= threshold
-          Legion::Logging.warn "[Guardrails] RAGRelevancy rejected answer: score=#{score} threshold=#{threshold}" if !relevant && defined?(Legion::Logging)
+          Legion::Logging.warn "[Guardrails] RAGRelevancy rejected answer: score=#{score} threshold=#{threshold}" unless relevant
           { relevant: relevant, score: score, threshold: threshold }
         rescue StandardError => e
-          Legion::Logging.warn "Guardrails::RAGRelevancy#check failed: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.warn "Guardrails::RAGRelevancy#check failed: #{e.message}"
           { relevant: true, reason: 'check failed' }
         end
       end

@@ -71,7 +71,7 @@ module Legion
               YAML.safe_load(content, permitted_classes: [Symbol])
             end
           rescue StandardError => e
-            Legion::Logging.debug("AgentRegistry#parse_file failed for #{path}: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.debug("AgentRegistry#parse_file failed for #{path}: #{e.message}")
             nil
           end
 

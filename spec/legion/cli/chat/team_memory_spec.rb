@@ -5,6 +5,7 @@ require 'legion/cli/chat/team_memory'
 
 RSpec.describe Legion::CLI::Chat::TeamMemory do
   before do
+    allow(Legion::Settings).to receive(:dig).and_call_original
     allow(Legion::Logging).to receive(:info)
     allow(Legion::Logging).to receive(:debug)
     allow(Legion::Logging).to receive(:warn)
@@ -64,6 +65,49 @@ RSpec.describe Legion::CLI::Chat::TeamMemory do
       allow(Legion::Settings).to receive(:dig).with(:memory, :team_sync).and_return({ enabled: true })
       hide_const('Legion::Apollo') if defined?(Legion::Apollo)
       expect(described_class.retrieve).to eq([])
+    end
+
+    it 'renders entries from the successful Apollo response envelope' do
+      allow(Legion::Settings).to receive(:dig).with(:memory, :team_sync)
+                                              .and_return({ enabled: true, limit: 5 })
+      allow(described_class).to receive(:git_remote_url).and_return('git@example.com:team/repo.git')
+      stub_const('Legion::Apollo', Module.new do
+        def self.respond_to?(name, *)
+          %i[ingest retrieve].include?(name) || super
+        end
+
+        def self.retrieve(text:, **)
+          raise ArgumentError, 'text must be a String' unless text.is_a?(String)
+
+          { success: true, entries: [{ content: 'Run unit tests before committing.' }] }
+        end
+      end)
+
+      expect(described_class.load_context).to include('- Run unit tests before committing.')
+    end
+
+    {
+      asynchronous: { success: true, mode: :async },
+      failed:       { success: false, entries: [{ content: 'This failed result must not enter context.' }] },
+      empty:        { success: true, entries: [] }
+    }.each do |name, result|
+      it "leaves context empty for an #{name} Apollo response" do
+        allow(Legion::Settings).to receive(:dig).with(:memory, :team_sync).and_return({ enabled: true })
+        allow(described_class).to receive(:git_remote_url).and_return('git@example.com:team/repo.git')
+        client = Module.new do
+          def self.respond_to?(name, *)
+            %i[ingest retrieve].include?(name) || super
+          end
+        end
+        client.define_singleton_method(:retrieve) do |text:, **|
+          raise ArgumentError, 'text must be a String' unless text.is_a?(String)
+
+          result
+        end
+        stub_const('Legion::Apollo', client)
+
+        expect(described_class.load_context).to be_nil
+      end
     end
   end
 

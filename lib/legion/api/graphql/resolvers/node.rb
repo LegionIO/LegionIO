@@ -6,7 +6,7 @@ module Legion
       module Resolvers
         module Node
           def self.resolve
-            name    = defined?(Legion::Settings) ? Legion::Settings[:client][:name] : 'legion'
+            name    = Legion::Settings[:client][:name]
             version = defined?(Legion::VERSION) ? Legion::VERSION : nil
             ready   = defined?(Legion::Readiness) ? Legion::Readiness.ready? : true
             uptime  = defined?(Legion::Process) ? calculate_uptime : nil
@@ -18,7 +18,7 @@ module Legion
               ready:   ready
             }
           rescue StandardError => e
-            Legion::Logging.warn "GraphQL::Node#resolve failed: #{e.message}" if defined?(Legion::Logging)
+            Legion::Logging.warn "GraphQL::Node#resolve failed: #{e.message}"
             { name: nil, version: nil, uptime: nil, ready: false }
           end
 
@@ -29,7 +29,7 @@ module Legion
 
             (Time.now.utc - Legion::Process.started_at).to_i
           rescue StandardError => e
-            Legion::Logging.debug "GraphQL::Node#calculate_uptime failed: #{e.message}" if defined?(Legion::Logging)
+            Legion::Logging.debug "GraphQL::Node#calculate_uptime failed: #{e.message}"
             nil
           end
 

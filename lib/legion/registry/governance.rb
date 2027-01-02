@@ -36,14 +36,12 @@ module Legion
         private
 
         def load_config
-          return DEFAULTS unless defined?(Legion::Settings)
-
           overrides = Legion::Settings.dig(:registry, :governance)
           return DEFAULTS.merge(overrides) if overrides.is_a?(Hash)
 
           DEFAULTS
         rescue StandardError => e
-          Legion::Logging.debug "Registry::Governance#load_config failed: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.debug "Registry::Governance#load_config failed: #{e.message}"
           DEFAULTS
         end
       end

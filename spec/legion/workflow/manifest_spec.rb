@@ -80,4 +80,20 @@ RSpec.describe Legion::Workflow::Manifest do
       expect(rel[:conditions]).to be_a(Hash)
     end
   end
+
+  it 'accepts one in-memory source and preserves typed rules, adoption and owner options' do
+    definition = valid_yaml.merge(chain_id: 73, tenant_id: 'tenant', scope_kind: 'application', scope_ref: 'owner', active: false)
+    definition[:relationships].first.merge!(relationship_id: 91, engine: 'jsonpath', transformation: '$.literal',
+                                            allow_new_chains: false, options: { enrollment: { cutoff: 4 } }, active: false)
+    manifest = described_class.new(definition: definition)
+    definition[:relationships].first[:options][:enrollment][:cutoff] = 99
+    expect(manifest).to be_valid
+    expect(manifest.chain_id).to eq(73)
+    expect(manifest.active).to be(false)
+    expect(manifest.relationships.first).to include(relationship_id: 91, engine: 'jsonpath', transformation: '$.literal',
+                                                    allow_new_chains: false, active: false, options: { enrollment: { cutoff: 4 } })
+    expect(manifest.supplied_relationship_fields(index: 0)).to include(:relationship_id, :engine, :options)
+    expect { described_class.new }.to raise_error(ArgumentError)
+    expect { described_class.new(path: tmpfile.path, definition: valid_yaml) }.to raise_error(ArgumentError)
+  end
 end

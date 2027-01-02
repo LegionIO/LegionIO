@@ -96,7 +96,7 @@ module Legion
           out.header('Starting LLM subsystem...') unless options[:json]
           Legion::LLM.start
         rescue StandardError => e
-          Legion::Logging.error("LlmCommand#boot_llm failed: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.error("LlmCommand#boot_llm failed: #{e.message}")
           out.error("LLM start failed: #{e.message}") unless options[:json]
         end
 
@@ -160,7 +160,7 @@ module Legion
             cfg[:api_key] ? :credentials_present : false
           end
         rescue StandardError => e
-          Legion::Logging.warn("LlmCommand#check_provider_credentials failed: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.warn("LlmCommand#check_provider_credentials failed: #{e.message}")
           false
         end
 

@@ -67,8 +67,6 @@ module Legion
       end
 
       def enforcement_enabled?
-        return false unless defined?(Legion::Settings)
-
         Legion::Settings.dig(:sandbox, :enabled) != false
       end
 

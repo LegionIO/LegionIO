@@ -10,6 +10,29 @@ RSpec.describe Legion::Identity::Resolver do
   before { described_class.reset_all! }
   after  { described_class.reset_all! }
 
+  it 'keeps request settings local when synchronizing the process and Mesh queue' do
+    stub_const('Legion::Settings', Legion::Settings.clone)
+    loader = Legion::Settings::Loader.new
+    Legion::Settings.loader = loader
+    loader[:client] = { name: 'host', ready: true }
+    loader[:extensions] = { mesh: { enabled: true }, knowledge: { scan_extensions: ['.txt'] } }
+    allow(Legion::Identity::Process).to receive(:bind!)
+    allow(Legion::Identity::Process).to receive(:queue_prefix).and_return('new-host')
+
+    request = { mesh: { enabled: false }, knowledge: { scan_extensions: ['.md'] } }
+    Legion::Settings.with_overlay(client: { name: 'request', ready: false }, extensions: request) do
+      described_class.sync_mesh_client!
+      expect(loader[:extensions][:mesh]).to eq(client_name: 'host', enabled: true)
+      described_class.send(:bind_process!, provider: Object.new, identity: {})
+      expect(Legion::Settings[:client][:name]).to eq('request')
+      expect(Legion::Settings[:extensions][:knowledge][:scan_extensions]).to eq(%w[.txt .md])
+    end
+
+    expect(loader[:client]).to eq(name: 'new-host', ready: true)
+    expect(loader[:extensions][:mesh]).to eq(client_name: 'new-host', enabled: true)
+    expect(loader[:extensions][:knowledge][:scan_extensions]).to eq(['.txt'])
+  end
+
   let(:kerberos_provider) do
     Module.new do
       extend self
@@ -215,6 +238,52 @@ RSpec.describe Legion::Identity::Resolver do
       described_class.resolve!
       expect(Legion::Identity::Process.resolved?).to be(true)
       expect(Legion::Identity::Process.canonical_name).to eq('miverso2')
+    end
+
+    context 'with identity persistence' do
+      let(:principal) { Struct.new(:id, :active).new(41, true) }
+      let(:provider) { Struct.new(:id).new(5) }
+      let(:alias_row) { Struct.new(:id, :active).new(73, true) }
+
+      before do
+        stub_const('Legion::Data', Module.new)
+        allow(Legion::Data).to receive(:connected?).and_return(true)
+        %w[Principal Provider Identity AuditLog].each do |name|
+          stub_const("Legion::Data::Model::Identity::#{name}", Class.new)
+        end
+        allow(Legion::Data::Model::Identity::Provider).to receive(:where).and_return([provider])
+        allow(provider).to receive(:update)
+        allow(Legion::Data::Model::Identity::Principal).to receive(:where).and_return([principal])
+        allow(principal).to receive(:update)
+        allow(Legion::Data::Model::Identity::Identity).to receive(:where).and_return([])
+        allow(Legion::Data::Model::Identity::Identity).to receive(:create).and_return(alias_row)
+        allow(Legion::Data::Model::Identity::AuditLog).to receive(:create)
+        allow(described_class).to receive(:persist_identity_json)
+      end
+
+      it 'binds the persisted principal even when the provider has no separate alias' do
+        allow(system_provider).to receive(:resolve).and_return(canonical_name: 'reader', kind: :human)
+        described_class.register(system_provider)
+        result = described_class.resolve!
+        expect(result).to include(db_principal_id: 41, db_identity_id: nil)
+        expect(Legion::Identity::Process.identity_hash).to include(db_principal_id: 41, db_identity_id: nil)
+      end
+
+      it 'binds the active winning alias and clears both IDs when the host loses storage on upgrade' do
+        described_class.register(system_provider)
+        described_class.resolve!
+        expect(Legion::Identity::Process.identity_hash).to include(db_principal_id: 41, db_identity_id: 73)
+        allow(Legion::Data).to receive(:connected?).and_return(false)
+        described_class.upgrade!(kerberos_provider, { canonical_name: 'another-reader' })
+        expect(Legion::Identity::Process.identity_hash).to include(db_principal_id: nil, db_identity_id: nil)
+      end
+
+      it 'does not bind an inactive owner' do
+        principal.active = false
+        described_class.register(system_provider)
+        described_class.resolve!
+        expect(Legion::Identity::Process.identity_hash).to include(db_principal_id: nil, db_identity_id: nil)
+      end
     end
 
     it 'returns the composite hash' do

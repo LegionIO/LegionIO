@@ -4,6 +4,7 @@ require 'spec_helper'
 require 'sinatra/base'
 require 'puma'
 require 'legion/api/default_settings'
+require 'legion/identity/middleware'
 
 RSpec.describe Legion::Service do
   describe '#setup_api' do
@@ -21,6 +22,7 @@ RSpec.describe Legion::Service do
         def self.running? = false
       end)
       allow(service).to receive(:require).and_return(true)
+      allow(Legion::API).to receive(:use)
       allow(Legion::Settings).to receive(:[]).and_call_original
     end
 
@@ -32,10 +34,63 @@ RSpec.describe Legion::Service do
       end
 
       it 'does not configure ssl_bind on puma' do
+        expect(Legion::API).to receive(:use).with(Legion::Identity::Middleware, require_auth: false, bind: api_defaults[:bind])
         expect(Legion::API).not_to receive(:set).with(:ssl_bind_options, anything)
         allow(Legion::API).to receive(:set)
         allow(Thread).to receive(:new).and_return(double(join: nil))
         service.send(:setup_api)
+      end
+    end
+
+    context 'with a busy API port' do
+      before do
+        allow(Legion::Settings).to receive(:[]).with(:api).and_return(api_defaults.merge(bind_retries: 2, bind_retry_wait: 1))
+        allow(Legion::Readiness).to receive(:mark_ready)
+        allow(Legion::Readiness).to receive(:mark_not_ready)
+        allow(Legion::Process).to receive(:quit_flag).and_return(nil)
+        allow(service).to receive(:handle_exception)
+        allow(service).to receive(:sleep)
+        allow(Thread).to receive(:new) do |&job|
+          @api_job = job
+          double(join: nil, kill: nil)
+        end
+      end
+
+      it 'distinguishes an intentional reload from an unexpected listener exit' do
+        quit = Concurrent::AtomicBoolean.new(false)
+        allow(Legion::Process).to receive(:quit_flag).and_return(quit)
+        allow(service).to receive(:port_in_use?).and_return(false)
+        service.setup_api
+        old_listener = @api_job
+        service.shutdown_api
+        service.setup_api
+        old_listener.call
+        expect(quit.true?).to be(false)
+        @api_job.call
+        expect(quit.true?).to be(true)
+      end
+
+      it 'makes one initial attempt plus the configured retries without starting a listener' do
+        allow(service).to receive(:port_in_use?).and_return(true)
+        expect(Legion::API).not_to receive(:run!)
+        service.setup_api
+        @api_job.call
+        expect(service).to have_received(:port_in_use?).exactly(3).times
+        expect(service).to have_received(:sleep).with(1).twice
+        expect(service).to have_received(:handle_exception).with(
+          an_instance_of(Errno::EADDRINUSE), level: :error, operation: :api_bind, attempt: 3
+        )
+        expect(Legion::Readiness).to have_received(:mark_not_ready).with(:api)
+      end
+
+      it 'stops attempting to bind as soon as the server starts' do
+        allow(service).to receive(:port_in_use?).and_return(true, false)
+        expect(Legion::API).to receive(:run!).with(traps: false).once
+        service.setup_api
+        @api_job.call
+        expect(service).to have_received(:port_in_use?).twice
+        expect(service).to have_received(:sleep).once
+        expect(Legion::Readiness).not_to have_received(:mark_not_ready)
       end
     end
 
@@ -89,7 +144,6 @@ RSpec.describe Legion::Service do
         expect(Legion::Logging).to receive(:warn).with(match(/api.tls/i))
         allow(Thread).to receive(:new).and_return(double(join: nil))
         allow(Legion::API).to receive(:set)
-        allow(Legion::API).to receive(:use)
         service.send(:setup_api)
       end
     end

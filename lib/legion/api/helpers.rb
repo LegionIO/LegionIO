@@ -1,8 +1,13 @@
 # frozen_string_literal: true
 
+require 'legion/exception'
+require 'legion/logging/helper'
+
 module Legion
   class API < Sinatra::Base
     module Helpers
+      include Legion::Logging::Helper
+
       def json_response(data, status_code: 200)
         content_type :json
         status status_code
@@ -91,27 +96,60 @@ module Legion
         halt 503, json_error('trace_search_unavailable', 'TraceSearch requires LLM subsystem', status_code: 503)
       end
 
-      def parse_request_body
+      def parse_request_body(**)
         body = request.body.read
         return {} if body.nil? || body.empty?
 
-        Legion::JSON.load(body).transform_keys(&:to_sym)
-      rescue StandardError => e
-        Legion::Logging.warn "API#parse_request_body failed to parse JSON: #{e.message}" if defined?(Legion::Logging)
+        parsed = Legion::JSON.load(body)
+        return parsed if parsed.is_a?(Hash)
+
+        halt 400, json_error('invalid_json', 'request body must be a JSON object', status_code: 400)
+      rescue Legion::JSON::ParseError => e
+        # ParseError may hold the original request in its data and cause.
+        Legion::Exception::PrivateError.isolate(error: e, message: 'Invalid request JSON') do |failure|
+          handle_exception(failure, level: :warn, operation: :parse_request_body, error_class: failure.error_class)
+        end
         halt 400, json_error('invalid_json', 'request body is not valid JSON', status_code: 400)
       end
 
+      # Resolves an extension name to its loaded module. Tiers, in order:
+      #   1. exact full sub-namespace path  (foo-bar, foo_bar, lex-foo-bar)
+      #   2. full path with dash/underscore relaxed
+      #   3. last segment only (legacy callers pass 'plexus', 'entra', ...)
+      # Full-path tiers take precedence so a flat lex-foo_bar and a nested
+      # lex-foo-bar resolve to their own modules when both are loaded.
       def find_extension_module(lex_name)
-        short = lex_name.delete_prefix('lex-')
+        short = lex_name.to_s.delete_prefix('lex-')
+        modules = Legion::Extensions.loaded_extension_modules
+
+        exact = modules.find { |mod| extension_full_name(mod) == short }
+        return exact if exact
+
+        relaxed = modules.find do |mod|
+          full = extension_full_name(mod)
+          full && full.tr('_', '-') == short.tr('_', '-')
+        end
+        return relaxed if relaxed
+
         short_no_sep = short.tr('-', '_').delete('_')
-        Legion::Extensions.loaded_extension_modules.find do |mod|
-          parts = mod.name&.split('::')
-          mod_short = parts&.last&.downcase
+        modules.find do |mod|
+          mod_short = mod.name.to_s.split('::').last.downcase
           mod_short == short.tr('-', '_') ||
             mod_short == short.delete('-') ||
             mod_short == short_no_sep
         end
       end
+
+      # Full sub-namespace below Legion::Extensions in gem form without the
+      # lex- prefix: Foo::Bar -> "foo-bar", FooBar -> "foo_bar". Nil when the
+      # module is not a Legion extension or the name is unknown.
+      def extension_full_name(mod)
+        return nil unless mod.name && defined?(Legion::Extensions) &&
+                          Legion::Extensions.respond_to?(:module_lex_name, true)
+
+        Legion::Extensions.send(:module_lex_name, mod)&.delete_prefix('lex-')
+      end
+      private :extension_full_name
 
       def find_runner_info(ext_mod, runner_name)
         return nil unless ext_mod.respond_to?(:runners)
@@ -140,13 +178,14 @@ module Legion
         record
       end
 
-      def redact_hash(hash, sensitive_keys: %i[password secret token key cert private_key api_key])
+      def redact_hash(data = nil, hash: data, sensitive_keys: %i[password secret token key cert private_key api_key], **)
         return hash unless hash.is_a?(Hash)
 
         hash.each_with_object({}) do |(k, v), result|
           key_sym = k.to_sym
-          result[k] = if v.is_a?(Hash)
-                        redact_hash(v, sensitive_keys: sensitive_keys)
+          # API key maps carry credentials in their keys.
+          result[k] = if v.is_a?(Hash) && key_sym != :api_keys
+                        redact_hash(hash: v, sensitive_keys: sensitive_keys)
                       elsif sensitive_keys.any? { |s| key_sym.to_s.include?(s.to_s) }
                         '[REDACTED]'
                       else
@@ -161,7 +200,7 @@ module Legion
                    .map { |klass| { name: klass.name } }
                    .sort_by { |h| h[:name].to_s }
       rescue NameError => e
-        Legion::Logging.debug "API#transport_subclasses failed for #{base_class}: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.debug "API#transport_subclasses failed for #{base_class}: #{e.message}"
         []
       end
 

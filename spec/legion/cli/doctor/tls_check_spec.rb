@@ -14,15 +14,6 @@ RSpec.describe Legion::CLI::Doctor::TlsCheck do
   end
 
   describe '#run' do
-    context 'when Legion::Settings is not defined' do
-      before { hide_const('Legion::Settings') }
-
-      it 'returns skip' do
-        result = check.run
-        expect(result.status).to eq(:skip)
-      end
-    end
-
     context 'when all TLS is disabled' do
       before do
         allow(Legion::Settings).to receive(:[]).with(:transport).and_return({ tls: { enabled: false } })

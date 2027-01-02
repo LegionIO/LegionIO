@@ -4,11 +4,16 @@ require 'spec_helper'
 
 RSpec.describe Legion::Extensions do
   before do
+    @original_packaged_owners = described_class.instance_variable_get(:@packaged_extension_owner_by_path)
+    described_class.instance_variable_set(:@packaged_extension_owner_by_path,
+                                          'Legion::Extensions::Example'                => 'lex-example',
+                                          'Legion::Extensions::NestedForSpec::Example' => 'lex-nested-for-spec-example')
     described_class.reset_runtime_handles!
     described_class.instance_variable_set(:@loaded_extensions, %w[lex-example])
   end
 
   after do
+    described_class.instance_variable_set(:@packaged_extension_owner_by_path, @original_packaged_owners)
     described_class.reset_runtime_handles!
     described_class.instance_variable_set(:@loaded_extensions, nil)
     described_class.instance_variable_set(:@extensions, nil)
@@ -51,15 +56,17 @@ RSpec.describe Legion::Extensions do
 
   it 'matches multi-segment extension modules to hyphenated lex handles' do
     ext_mod = Module.new do
-      def self.name = 'Legion::Extensions::Llm::Openai'
       def self.runner_modules = []
     end
-    described_class.const_set(:OpenaiForSpec, ext_mod)
-    described_class.register_extension_handle('lex-llm-openai', state: :running)
+    namespace = described_class.const_set(:NestedForSpec, Module.new)
+    namespace.const_set(:Example, ext_mod)
+    described_class.const_set(:NestedAliasForSpec, ext_mod)
+    described_class.register_extension_handle('lex-nested-for-spec-example', state: :running)
 
     expect(described_class.loaded_extension_modules).to contain_exactly(ext_mod)
   ensure
-    described_class.send(:remove_const, :OpenaiForSpec) if described_class.const_defined?(:OpenaiForSpec, false)
+    described_class.send(:remove_const, :NestedAliasForSpec) if described_class.const_defined?(:NestedAliasForSpec, false)
+    described_class.send(:remove_const, :NestedForSpec) if described_class.const_defined?(:NestedForSpec, false)
   end
 
   it 'does not mark a gem loaded when require fails' do

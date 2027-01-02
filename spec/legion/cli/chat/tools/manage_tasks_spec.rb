@@ -150,6 +150,22 @@ RSpec.describe Legion::CLI::Chat::Tools::ManageTasks do
         expect(result).to include('Task ID: 100')
       end
 
+      it 'reports the failure reason for a failed task envelope (422/403)' do
+        response = instance_double(Net::HTTPOK)
+        allow(response).to receive(:body).and_return(
+          JSON.generate({ data: { success: false, status: 'task.failed', error: { code: 503, message: 'backend unavailable' } } })
+        )
+
+        request = instance_double(Net::HTTP::Post)
+        allow(request).to receive(:body=)
+        allow(Net::HTTP::Post).to receive(:new).and_return(request)
+        allow(mock_http).to receive(:request).and_return(response)
+
+        result = tool.call(action: 'trigger', runner_class: 'Node::Runners::Info', function: 'execute')
+        expect(result).to include('Task trigger failed')
+        expect(result).to include('backend unavailable')
+      end
+
       it 'requires runner_class' do
         result = tool.call(action: 'trigger', function: 'execute')
         expect(result).to include('runner_class is required')

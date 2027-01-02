@@ -172,19 +172,25 @@ RSpec.describe Legion::Identity::LeaseRenewer do
       r&.stop!
     end
 
-    it 'logs renewal failures to $stderr when Legion::Logging is unavailable' do
-      # Use a nearly-expired lease so compute_sleep returns MIN_SLEEP (1s) and renewal triggers quickly
-      stale_lease = make_lease(ttl_seconds: 2, offset: 1.9)
-      allow(provider).to receive(:provide_token).and_raise(StandardError, 'boom')
+    it 'publishes renewal failures with provider context while retaining the current lease' do
+      renewer.stop!
+      failure = StandardError.new('boom')
+      events = []
+      allow(provider).to receive(:provide_token).and_raise(failure)
+      allow(Legion::Logging).to receive(:async_producer?).and_return(false)
+      allow(Legion::Logging).to receive(:warn)
+      allow(Legion::Logging).to receive(:publish_exception) do |event:, level:|
+        events << [event, level]
+      end
 
-      hide_const('Legion::Logging') if defined?(Legion::Logging)
+      renewer.send(:renew)
 
-      expect($stderr).to receive(:puts).with(/LeaseRenewer.*vault.*boom/).at_least(:once)
-
-      r = described_class.new(provider_name: :vault, provider: provider, lease: stale_lease)
-      sleep 1.5
-    ensure
-      r&.stop!
+      expect(events.size).to eq(1)
+      event, level = events.first
+      expect(level).to eq(:warn)
+      expect(event).to include(exception_class: 'StandardError', message: 'boom')
+      expect(Legion::JSON.load(event.fetch(:payload_summary))).to include(operation: 'identity.lease_renewer.renew', provider: 'vault')
+      expect(renewer.current_lease).to equal(initial_lease)
     end
   end
 

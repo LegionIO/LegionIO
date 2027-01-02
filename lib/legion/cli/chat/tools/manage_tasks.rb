@@ -45,7 +45,7 @@ module Legion
           rescue Errno::ECONNREFUSED
             'Legion daemon not running (cannot reach task API).'
           rescue StandardError => e
-            Legion::Logging.warn("ManageTasks#execute failed: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.warn("ManageTasks#execute failed: #{e.message}")
             "Error managing tasks: #{e.message}"
           end
 
@@ -100,6 +100,10 @@ module Legion
             return "API error: #{data[:error]}" if data[:error]
 
             result = data[:data] || data
+            if result.is_a?(Hash) && result[:success] == false
+              return "Task trigger failed: #{result.dig(:error, :message) || result[:status] || 'unknown error'}"
+            end
+
             "Task triggered successfully.\n  Task ID: #{result[:task_id]}\n  Runner: #{runner_class}\n  Function: #{function}"
           end
 
@@ -164,8 +168,6 @@ module Legion
           end
 
           def self.api_port
-            return DEFAULT_PORT unless defined?(Legion::Settings)
-
             Legion::Settings[:api]&.dig(:port) || DEFAULT_PORT
           rescue StandardError
             DEFAULT_PORT

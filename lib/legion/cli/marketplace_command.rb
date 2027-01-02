@@ -251,7 +251,7 @@ module Legion
           Connection.ensure_settings(resolve_secrets: false)
           Legion::Extensions::GemSource.setup!
         rescue StandardError => e
-          Legion::Logging.debug("marketplace install: settings not available: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.debug("marketplace install: settings not available: #{e.message}")
         end
 
         result = if options[:source]
@@ -383,7 +383,7 @@ module Legion
 
           Date.parse(date_str)
         rescue ArgumentError => e
-          Legion::Logging.debug("MarketplaceCommand#parse_sunset_date failed to parse '#{date_str}': #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.debug("MarketplaceCommand#parse_sunset_date failed to parse '#{date_str}': #{e.message}")
           nil
         end
       end

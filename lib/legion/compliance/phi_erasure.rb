@@ -19,7 +19,7 @@ module Legion
             verify_result.is_a?(Hash) && verify_result[:erased] != false)
           result
         rescue StandardError => e
-          Legion::Logging.error "[Compliance] PhiErasure#erase failed task_id=#{task_id}: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.error "[Compliance] PhiErasure#erase failed task_id=#{task_id}: #{e.message}"
           { task_id: task_id, erased: false, error: e.message }
         end
 

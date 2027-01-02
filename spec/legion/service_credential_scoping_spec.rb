@@ -120,6 +120,7 @@ RSpec.describe Legion::Service do
       allow(service_instance).to receive(:setup_cluster)
       allow(service_instance).to receive(:setup_llm)
       allow(service_instance).to receive(:setup_apollo)
+      allow(service_instance).to receive(:prewarm_mcp)
       allow(service_instance).to receive(:setup_gaia)
       allow(service_instance).to receive(:setup_telemetry)
       allow(service_instance).to receive(:setup_audit_archiver)
@@ -198,6 +199,7 @@ RSpec.describe Legion::Service do
       allow(service_instance).to receive(:setup_cluster)
       allow(service_instance).to receive(:setup_llm)
       allow(service_instance).to receive(:setup_apollo)
+      allow(service_instance).to receive(:prewarm_mcp)
       allow(service_instance).to receive(:setup_gaia)
       allow(service_instance).to receive(:setup_telemetry)
       allow(service_instance).to receive(:setup_audit_archiver)
@@ -506,7 +508,7 @@ RSpec.describe Legion::Service do
       allow(service).to receive(:shutdown_api)
       allow(service).to receive(:shutdown_apm)
       # Let shutdown_component yield its block so Legion::Crypt.shutdown is actually called
-      allow(service).to receive(:shutdown_component) { |_name, &blk| blk&.call }
+      allow(service).to receive(:shutdown_component) { |**, &blk| blk.call }
       allow(service).to receive(:teardown_logging_transport)
       allow(service).to receive(:shutdown_mtls_rotation)
       allow(service).to receive(:handle_exception)
@@ -523,7 +525,7 @@ RSpec.describe Legion::Service do
         define_singleton_method(:[]) { |key| settings[key] }
         define_singleton_method(:[]=) { |key, value| settings[key] = value }
       end
-      stub_const('Legion::Settings', settings_mod)
+      stub_const('Legion::Settings', settings_mod, transfer_nested_constants: [:Extensions])
 
       metrics_mod = Module.new { def self.reset! = nil }
       stub_const('Legion::Metrics', metrics_mod)
@@ -533,7 +535,7 @@ RSpec.describe Legion::Service do
 
       extensions_mod = Module.new do
         def self.respond_to?(method, *) = method == :shutdown ? true : super
-        def self.shutdown = nil
+        def self.shutdown(**) = nil
       end
       stub_const('Legion::Extensions', extensions_mod)
 
@@ -545,13 +547,16 @@ RSpec.describe Legion::Service do
       stub_const('Legion::Cache', cache_mod)
     end
 
-    context 'when Crypt responds to revoke_bootstrap_lease' do
+    context 'when Crypt started' do
       before do
+        service.instance_variable_set(:@crypt_started, true)
         crypt = Module.new do
           def self.revoke_bootstrap_lease = nil
           def self.shutdown = nil
         end
         stub_const('Legion::Crypt', crypt)
+        stub_const('Legion::Crypt::JwksClient', Module.new)
+        allow(Legion::Crypt::JwksClient).to receive(:stop_background_refresh!)
       end
 
       it 'calls revoke_bootstrap_lease before shutting down Crypt' do
@@ -561,21 +566,16 @@ RSpec.describe Legion::Service do
       end
     end
 
-    context 'when Crypt does not respond to revoke_bootstrap_lease' do
+    context 'when the role never started Crypt' do
       before do
         crypt = Module.new { def self.shutdown = nil }
         stub_const('Legion::Crypt', crypt)
+        stub_const('Legion::Crypt::JwksClient', Module.new)
+        allow(Legion::Crypt::JwksClient).to receive(:stop_background_refresh!)
       end
 
-      it 'does not raise' do
-        expect { service.shutdown }.not_to raise_error
-      end
-    end
-
-    context 'when Legion::Crypt is not defined' do
-      before { hide_const('Legion::Crypt') }
-
-      it 'does not raise' do
+      it 'does not attempt to revoke a lease when no bootstrap was acquired' do
+        expect(Legion::Crypt).not_to receive(:revoke_bootstrap_lease)
         expect { service.shutdown }.not_to raise_error
       end
     end
@@ -605,6 +605,12 @@ RSpec.describe Legion::Service do
       # Stub Legion::Identity::Process to prevent double-leak from prior specs
       identity_process_stub = Module.new { def self.refresh_credentials = nil }
       stub_const('Legion::Identity::Process', identity_process_stub)
+
+      allow(service).to receive(:require).and_call_original
+      allow(service).to receive(:require).with('legion/cache').and_return(true)
+      allow(service).to receive(:require).with('legion/mcp').and_return(true)
+      stub_const('Legion::Transport::Connection', Module.new)
+      allow(Legion::Transport::Connection).to receive(:session_open?).and_return(false)
 
       # Stub Legion::Cache used in reload
       cache_stub = Module.new { def self.setup = nil }
@@ -650,7 +656,7 @@ RSpec.describe Legion::Service do
       extensions_mod = Module.new do
         def self.respond_to?(mth, *) = %i[flush_pending_registrations! shutdown loaded_extension_modules].include?(mth) || super
         def self.flush_pending_registrations! = nil
-        def self.shutdown = nil
+        def self.shutdown(**) = nil
         def self.loaded_extension_modules = []
       end
       tools_mod = Module.new { def self.clear = nil }
@@ -673,6 +679,7 @@ RSpec.describe Legion::Service do
         rbac:       { connected: false },
         extensions: { shutdown_timeout: 5 }
       }
+      settings_mod.define_singleton_method(:get) { |*| settings_hash }
       allow(Legion::Settings).to receive(:[]) { |k| settings_hash[k] }
       allow(Legion::Settings).to receive(:[]=) { |k, v| settings_hash[k] = v }
       allow(Legion::Settings).to receive(:dig) { |*k| settings_hash.dig(*k) }
@@ -695,6 +702,19 @@ RSpec.describe Legion::Service do
         expect(Legion::Crypt).to receive(:start).ordered
         expect(Legion::Crypt).to receive(:fetch_bootstrap_rmq_creds).ordered
         service.reload
+      end
+
+      it 'retries a partial drain before clearing the shutdown signal or restarting services' do
+        allow(Legion::Extensions).to receive(:shutdown).and_return(:quiescing, :drained)
+        allow(Legion::Crypt).to receive(:start)
+        expect(service.reload).to eq(stopped: false, quiescing: true, component: :extensions)
+        expect(Legion::Settings[:client]).to include(shutting_down: true, ready: false)
+        expect(Legion::Crypt).not_to have_received(:start)
+        expect(service).to receive(:setup_gaia).ordered
+        expect(Legion::Dispatch).to receive(:resume!).ordered.and_call_original
+        service.reload
+        expect(Legion::Settings[:client]).to include(shutting_down: false, ready: true)
+        expect(Legion::Crypt).to have_received(:start).once
       end
     end
 

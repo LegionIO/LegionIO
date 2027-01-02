@@ -54,7 +54,7 @@ module Legion
             end
           end
         rescue StandardError => e
-          Legion::Logging.error("Failed to build absorbers: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.error("Failed to build absorbers: #{e.message}")
         end
 
         def absorbers

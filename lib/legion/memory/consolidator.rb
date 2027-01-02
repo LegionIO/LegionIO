@@ -23,7 +23,7 @@ module Legion
             release_lock
           end
         rescue StandardError => e
-          Legion::Logging.error "[Consolidator] failed: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.error "[Consolidator] failed: #{e.message}"
           { success: false, reason: :error, error: e.message }
         end
 
@@ -95,7 +95,7 @@ module Legion
         rescue Errno::EEXIST
           false
         rescue StandardError => e
-          Legion::Logging.debug "[Consolidator] acquire_lock failed: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.debug "[Consolidator] acquire_lock failed: #{e.message}"
           false
         end
 
@@ -139,7 +139,7 @@ module Legion
 
         def extract_transcript_summary(path)
           raw = File.read(path, encoding: 'utf-8')
-          data = defined?(Legion::JSON) ? Legion::JSON.load(raw) : JSON.parse(raw, symbolize_names: true)
+          data = Legion::JSON.load(raw)
           messages = data[:messages] || []
 
           user_msgs = messages.select { |m| m[:role]&.to_s == 'user' }
@@ -149,7 +149,7 @@ module Legion
 
           { name: data[:name], messages: user_msgs.join("\n"), cwd: data[:cwd] }
         rescue StandardError => e
-          Legion::Logging.debug "[Consolidator] transcript parse failed for #{path}: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.debug "[Consolidator] transcript parse failed for #{path}: #{e.message}"
           nil
         end
 
@@ -194,7 +194,7 @@ module Legion
 
           parse_insights(content)
         rescue StandardError => e
-          Legion::Logging.warn "[Consolidator] LLM extraction failed: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.warn "[Consolidator] LLM extraction failed: #{e.message}"
           []
         end
 
@@ -212,7 +212,7 @@ module Legion
           json_match = text.match(/\[.*\]/m)
           return [] unless json_match
 
-          parsed = defined?(Legion::JSON) ? Legion::JSON.load(json_match[0]) : JSON.parse(json_match[0], symbolize_names: true)
+          parsed = Legion::JSON.load(json_match[0])
           return [] unless parsed.is_a?(Array)
 
           parsed.select { |i| i.is_a?(Hash) && (i[:text] || i['text']) }
@@ -229,7 +229,7 @@ module Legion
               scope: :global
             )
           end
-          Legion::Logging.info "[Consolidator] wrote #{insights.length} insights to global memory" if defined?(Legion::Logging)
+          Legion::Logging.info "[Consolidator] wrote #{insights.length} insights to global memory"
         end
 
         def publish_to_apollo(insights)
@@ -245,7 +245,7 @@ module Legion
             )
           end
         rescue StandardError => e
-          Legion::Logging.debug "[Consolidator] Apollo publish failed: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.debug "[Consolidator] Apollo publish failed: #{e.message}"
         end
       end
     end

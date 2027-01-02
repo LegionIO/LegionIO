@@ -87,8 +87,6 @@ module Legion
       end
 
       def log_to_logger(entry)
-        return unless defined?(Legion::Logging)
-
         Legion::Logging.info(
           "[PHI ACCESS] actor=#{entry[:actor]} resource=#{entry[:resource]} " \
           "action=#{entry[:action]} fields=#{entry[:phi_fields].join(',')} " \
@@ -97,7 +95,7 @@ module Legion
       end
 
       def emit_warning(message)
-        Legion::Logging.warn(message) if defined?(Legion::Logging)
+        Legion::Logging.warn(message)
       rescue NoMethodError
         Kernel.warn(message)
       end
@@ -111,7 +109,7 @@ module Legion
 
         Legion::Audit.recent(limit: limit, resource: resource, event_type: AUDIT_EVENT_TYPE)
       rescue StandardError => e
-        Legion::Logging.warn "Phi::AccessLog#query_via_audit failed for resource=#{resource}: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.warn "Phi::AccessLog#query_via_audit failed for resource=#{resource}: #{e.message}"
         []
       end
 

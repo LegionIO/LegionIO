@@ -24,8 +24,10 @@ module Legion
             require file
           end
 
-          models_class.constants.select do |model|
-            models_class.const_get(model).extend Legion::Extensions::Data::Model
+          models_class.constants.each do |name|
+            model = models_class.const_get(name)
+            Legion::Data::Models.bind_model(model: model)
+            model.extend Legion::Extensions::Data::Model
           end
         end
 
@@ -45,15 +47,15 @@ module Legion
       end
 
       def migrate_class
-        @migrate_class ||= Legion::Extensions::Data::Migrator.new(migrations_path, lex_class.to_s, lex_name)
+        Legion::Extensions::Data::Migrator.new(migrations_path, lex_class.to_s, lex_name)
       end
 
       def run
         return true if migrate_class.is_current?
 
         log.debug('Running LEX schema migrator')
-        results = migrate_class.run
-        extension_model.update(schema_version: results)
+        Legion::Data::Migration.migrate_extension(path: migrations_path, namespace: lex_class.to_s, name: lex_name)
+        extension_model
       end
     end
   end

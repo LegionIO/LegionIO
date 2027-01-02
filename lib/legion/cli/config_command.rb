@@ -29,7 +29,7 @@ module Legion
                      %i[client transport data cache crypt extensions api].to_h do |key|
                        [key, Legion::Settings[key]]
                      rescue StandardError => e
-                       Legion::Logging.warn("ConfigCommand#show settings key #{key} read failed: #{e.message}") if defined?(Legion::Logging)
+                       Legion::Logging.warn("ConfigCommand#show settings key #{key} read failed: #{e.message}")
                        [key, nil]
                      end.compact
                    end
@@ -306,7 +306,7 @@ module Legion
 
         def sensitive_key?(key)
           name = key.to_s.downcase
-          name.match?(/(?:\A|_)(?:password|secret|token|key|credential|auth)\z/)
+          %w[approved_sources project_bindings].include?(name) || name.match?(/(?:\A|_)(?:password|secret|token|key|credential|auth)\z/)
         end
 
         def print_nested(out, hash, indent: 0)

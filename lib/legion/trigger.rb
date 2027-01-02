@@ -48,7 +48,7 @@ module Legion
       rescue ArgumentError => e
         { success: false, reason: :unknown_source, error: e.message }
       rescue StandardError => e
-        Legion::Logging.error "[Trigger] process failed: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.error "[Trigger] process failed: #{e.message}"
         dead_letter(source_name, body_raw, e)
         { success: false, reason: :error, error: e.message }
       end
@@ -64,13 +64,13 @@ module Legion
 
         channel = Legion::Transport::Connection.default_channel
         exchange = channel.topic('legion.trigger', durable: true)
-        payload = defined?(Legion::JSON) ? Legion::JSON.dump(envelope.to_h) : envelope.to_h.to_json
+        payload = Legion::JSON.dump(envelope.to_h)
 
         exchange.publish(payload, routing_key: envelope.routing_key, persistent: true,
                                  headers: { 'x-correlation-id' => envelope.correlation_id })
-        Legion::Logging.info "[Trigger] bridged #{envelope.routing_key} (#{envelope.correlation_id})" if defined?(Legion::Logging)
+        Legion::Logging.info "[Trigger] bridged #{envelope.routing_key} (#{envelope.correlation_id})"
       rescue StandardError => e
-        Legion::Logging.error "[Trigger] bridge failed: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.error "[Trigger] bridge failed: #{e.message}"
         raise
       end
 
@@ -101,7 +101,7 @@ module Legion
 
         Legion::Cache.set("trigger:seen:#{envelope.delivery_id}", '1', ttl: 86_400)
       rescue StandardError => e
-        Legion::Logging.debug "[Trigger] mark_seen failed: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.debug "[Trigger] mark_seen failed: #{e.message}"
       end
 
       def dead_letter(source_name, body_raw, error)
@@ -111,10 +111,10 @@ module Legion
         exchange = channel.topic('legion.trigger', durable: true)
         payload = { source: source_name, body: body_raw.to_s[0..4096], error: error.message,
                     timestamp: Time.now.iso8601 }
-        raw = defined?(Legion::JSON) ? Legion::JSON.dump(payload) : payload.to_json
+        raw = Legion::JSON.dump(payload)
         exchange.publish(raw, routing_key: 'trigger.dead_letter', persistent: true)
       rescue StandardError => e
-        Legion::Logging.debug "[Trigger] dead_letter failed: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.debug "[Trigger] dead_letter failed: #{e.message}"
       end
     end
   end

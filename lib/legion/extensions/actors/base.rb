@@ -16,12 +16,33 @@ module Legion
         define_dsl_accessor :remote_invocable, default: true
 
         def runner
-          with_log_context(function) do
-            Legion::Runner.run(runner_class: runner_class, function: function,
+          func = function
+          if func.nil? && respond_to?(:runner_function)
+            func = runner_function
+            warn_runner_function_fallback
+          end
+
+          with_log_context(func) do
+            Legion::Runner.run(runner_class: runner_class, function: func, args: args,
                                check_subtask: check_subtask?, generate_task: generate_task?)
           end
         rescue StandardError => e
           handle_exception(e)
+        end
+
+        # Legacy declarations: actors that set use_runner? true but only declared
+        # runner_function (a manual-path accessor) would raise 'No Function
+        # defined' on every dispatch. Fall back so both declaration styles work
+        # on the runner path; warn once per class so authors migrate to `function`.
+        def warn_runner_function_fallback
+          return if self.class.instance_variable_get(:@runner_function_fallback_warned)
+
+          self.class.instance_variable_set(:@runner_function_fallback_warned, true)
+
+          Legion::Logging.warn(
+            "[Actor] #{self.class} dispatched through the runner_function fallback; " \
+            'declare `function` for the runner path (runner_function is only consulted by the manual path)'
+          )
         end
 
         def manual

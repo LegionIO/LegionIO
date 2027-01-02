@@ -39,7 +39,7 @@ module Legion
           rescue Errno::ECONNREFUSED
             'Legion daemon not running (cannot query extensions API).'
           rescue StandardError => e
-            Legion::Logging.warn("ListExtensions#execute failed: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.warn("ListExtensions#execute failed: #{e.message}")
             "Error listing extensions: #{e.message}"
           end
 
@@ -103,8 +103,6 @@ module Legion
           end
 
           def self.api_port
-            return DEFAULT_PORT unless defined?(Legion::Settings)
-
             Legion::Settings[:api]&.dig(:port) || DEFAULT_PORT
           rescue StandardError
             DEFAULT_PORT

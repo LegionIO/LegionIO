@@ -16,7 +16,7 @@ module Legion
             detail:       { reason: reason, phi: true }
           )
         rescue StandardError => e
-          Legion::Logging.error "[Compliance] PhiAccessLog#log_access failed: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.error "[Compliance] PhiAccessLog#log_access failed: #{e.message}"
         end
       end
     end

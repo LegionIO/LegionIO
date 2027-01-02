@@ -2,6 +2,7 @@
 
 require 'rbconfig'
 require 'fileutils'
+require 'open3'
 
 module Legion
   module CLI
@@ -112,9 +113,9 @@ module Legion
 
         gems.each do |name|
           formatter.spacer unless options[:json]
-          puts "  Installing #{name}..." unless options[:json]
-          output = `#{gem_bin} install #{name} --no-document 2>&1`
-          if $CHILD_STATUS&.success?
+          formatter.info("  Installing #{name}...") unless options[:json]
+          output, status = Open3.capture2e(gem_bin, 'install', name, '--no-document')
+          if status.success?
             installed += 1
           else
             failed += 1

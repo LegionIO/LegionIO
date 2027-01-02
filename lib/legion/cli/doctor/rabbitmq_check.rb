@@ -33,20 +33,16 @@ module Legion
         private
 
         def settings_host
-          return unless defined?(Legion::Settings)
-
           Legion::Settings[:transport]&.dig(:host)
         rescue StandardError => e
-          Legion::Logging.debug("RabbitmqCheck#settings_host failed: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.debug("RabbitmqCheck#settings_host failed: #{e.message}")
           nil
         end
 
         def settings_port
-          return unless defined?(Legion::Settings)
-
           Legion::Settings[:transport]&.dig(:port)
         rescue StandardError => e
-          Legion::Logging.debug("RabbitmqCheck#settings_port failed: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.debug("RabbitmqCheck#settings_port failed: #{e.message}")
           nil
         end
       end

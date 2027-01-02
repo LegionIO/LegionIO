@@ -71,7 +71,7 @@ module Legion
       end
 
       def log_warn(msg)
-        Legion::Logging.warn(msg) if defined?(Legion::Logging)
+        Legion::Logging.warn(msg)
       end
     end
   end

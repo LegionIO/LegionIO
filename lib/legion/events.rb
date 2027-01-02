@@ -21,7 +21,7 @@ module Legion
       end
 
       def emit(event_name, **payload)
-        Legion::Logging.debug "[Events] emit: #{event_name}" if defined?(Legion::Logging)
+        Legion::Logging.debug "[Events] emit: #{event_name}"
         event = {
           event:     event_name.to_s,
           timestamp: Time.now,

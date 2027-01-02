@@ -9,8 +9,6 @@ module Legion
         end
 
         def run
-          return Result.new(name: name, status: :skip, message: 'Legion::Settings not available') unless defined?(Legion::Settings)
-
           issues  = []
           any_tls = false
 

@@ -33,7 +33,7 @@ module Legion
               skill_class:  skill_class_name,
               skill_module: loaded_skill
             }
-            Legion::Logging.debug "[Skills] registered: #{skill_class_name}" if defined?(Legion::Logging)
+            Legion::Logging.debug "[Skills] registered: #{skill_class_name}"
           end
         end
 

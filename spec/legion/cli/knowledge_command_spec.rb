@@ -5,6 +5,7 @@ require 'tmpdir'
 require 'thor'
 require 'legion/cli/output'
 require 'legion/cli/error'
+require 'legion/cli'
 require 'legion/cli/knowledge_command'
 
 RSpec.describe Legion::CLI::Knowledge do
@@ -86,6 +87,71 @@ RSpec.describe Legion::CLI::Knowledge do
 
   let(:monitor_status_result) do
     { total_monitors: 2, total_files: 47 }
+  end
+
+  %w[query retrieve].each do |operation|
+    describe "#{operation} --source-labels" do
+      let(:labels) { ['Garden Notes.md', 'West, spring.md'] }
+      let(:arguments) { [operation, 'Seasonal schedule?', '--source-labels', *labels, '--top-k', '2', '--json'] }
+
+      it 'sends exact filenames after checking the running daemon' do
+        payload = { question: 'Seasonal schedule?', top_k: 2, source_labels: labels }
+        if operation == 'query'
+          payload[:synthesize] = false
+          arguments << '--no-synthesize'
+        end
+        expect_any_instance_of(described_class).to receive(:api_get).with('/api/health').and_return(version: '1.9.70')
+        result = { success: true, sources: [{ source_label: labels.first }] }
+        expect_any_instance_of(described_class).to receive(:api_post).with("/api/knowledge/#{operation}", **payload).and_return(result)
+        expect { Legion::CLI::Main.start(['knowledge', *arguments]) }.to output("#{Legion::JSON.dump(result)}\n").to_stdout
+      end
+
+      it 'keeps settings diagnostics off JSON stdout when opening a fresh CLI' do
+        allow(Legion::Logging).to receive(:current_settings).and_return({})
+        logger = instance_double(Logger)
+        allow(Legion::Logging).to receive(:log).and_return(logger)
+        expect(Legion::CLI::Connection).to receive(:ensure_logging).ordered
+        expect(logger).to receive(:reopen).with($stderr).ordered
+        allow_any_instance_of(described_class).to receive(:api_post).and_return(success: true, sources: [])
+        expect { described_class.start([operation, 'Notes', '--json']) }.to output("#{Legion::JSON.dump({ success: true, sources: [] })}\n").to_stdout
+      end
+
+      it 'does not send a filtered question to an old or unidentified daemon' do
+        expect_any_instance_of(described_class).not_to receive(:api_post)
+        [{ version: '1.9.69' }, { version: 'unknown' }, {}].each do |health|
+          allow_any_instance_of(described_class).to receive(:api_get).with('/api/health').and_return(health)
+          expect do
+            expect { described_class.start(arguments.dup) }.to raise_error(SystemExit) { |error| expect(error.status).to eq(1) }
+          end.to output(/1\.9\.70/).to_stdout
+        end
+      end
+
+      [
+        [{ retrieval_status: 'failed', retrieval_error: 'ambiguous_source_label' }, /More than one indexed document/],
+        [{ retrieval_status: 'failed' }, /Knowledge retrieval failed/],
+        [{ retrieval_status: 'completed' }, /No sources found/]
+      ].each do |metadata, message|
+        it "shows #{message.source} for #{metadata}" do
+          allow_any_instance_of(described_class).to receive(:api_post).and_return(success: true, sources: [], metadata: metadata)
+          expect { described_class.start([operation, 'Notes', '--no-color']) }.to output(message).to_stdout
+        end
+      end
+
+      it 'prints the measured distance without inventing scores for missing values' do
+        sources = [{ source_file: 'A', distance: 0.123 }, { source_file: 'B', score: 0.87 }, { source_file: 'C' }]
+        allow_any_instance_of(described_class).to receive(:api_post).and_return(success: true, sources: sources)
+        output = capture_stdout { described_class.start([operation, 'Sample', '--no-color']) }
+        expect(output).to include('distance: 0.12', 'score: 0.87')
+        expect(output).not_to include('score: 0.00', 'distance: 0.00')
+      end
+
+      it 'omits labels and skips the version check for an unfiltered request' do
+        expect_any_instance_of(described_class).not_to receive(:api_get)
+        expect_any_instance_of(described_class).to receive(:api_post).with("/api/knowledge/#{operation}", hash_excluding(:source_labels))
+                                                                     .and_return(success: true, sources: [])
+        expect { described_class.start([operation, 'Seasonal schedule?', '--json']) }.to output(/sources/).to_stdout
+      end
+    end
   end
 
   describe '#query' do

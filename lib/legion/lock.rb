@@ -29,7 +29,7 @@ module Legion
         result = with_redis { |conn| conn.set(key, token, nx: true, px: ttl) }
         result ? token : nil
       rescue StandardError => e
-        Legion::Logging.debug "Lock#acquire failed for name=#{name}: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.debug "Lock#acquire failed for name=#{name}: #{e.message}"
         nil
       end
 
@@ -38,7 +38,7 @@ module Legion
         result = with_redis { |conn| conn.eval(RELEASE_SCRIPT, keys: [key], argv: [token]) }
         result == 1
       rescue StandardError => e
-        Legion::Logging.debug "Lock#release failed for name=#{name}: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.debug "Lock#release failed for name=#{name}: #{e.message}"
         false
       end
 
@@ -56,14 +56,14 @@ module Legion
         result = with_redis { |conn| conn.eval(EXTEND_SCRIPT, keys: [key], argv: [token, ttl.to_s]) }
         result == 1
       rescue StandardError => e
-        Legion::Logging.debug "Lock#extend_lock failed for name=#{name}: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.debug "Lock#extend_lock failed for name=#{name}: #{e.message}"
         false
       end
 
       def locked?(name)
         with_redis { |conn| conn.exists?(lock_key(name)) }
       rescue StandardError => e
-        Legion::Logging.debug "Lock#locked? failed for name=#{name}: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.debug "Lock#locked? failed for name=#{name}: #{e.message}"
         false
       end
 

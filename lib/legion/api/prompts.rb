@@ -22,7 +22,7 @@ module Legion
               end
               Legion::Extensions::Prompt::Client.new(db: db)
             rescue LoadError => e
-              Legion::Logging.warn "Prompts#prompt_client failed to load lex-prompt: #{e.message}" if defined?(Legion::Logging)
+              Legion::Logging.warn "Prompts#prompt_client failed to load lex-prompt: #{e.message}"
               halt 503, json_error('prompt_unavailable', 'lex-prompt is not loaded', status_code: 503)
             end
           end

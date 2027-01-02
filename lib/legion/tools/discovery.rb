@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/mcp/tool_result'
+
 module Legion
   module Tools
     module Discovery
@@ -25,8 +27,9 @@ module Legion
           exts = loaded_extensions
           log&.info("[Tools::Discovery] scanning #{exts.size} extensions")
 
-          exts.each do |ext|
-            discover_runners(ext)
+          Registry.clear_discovered
+          exts.each do |ext, owner|
+            discover_runners(ext, owner: owner)
           rescue StandardError => e
             handle_exception(e, level: :warn, handled: true, operation: :discovery_process_extension)
           end
@@ -41,7 +44,8 @@ module Legion
 
         def loaded_extensions
           if Legion::Extensions.respond_to?(:loaded_extension_modules)
-            Legion::Extensions.loaded_extension_modules || []
+            modules = Array(Legion::Extensions.loaded_extension_modules).to_h { |ext| [ext, nil] }
+            modules.merge(Legion::Extensions.bundled_tool_modules)
           else
             Legion::Extensions.constants(false).filter_map do |const_name|
               mod = Legion::Extensions.const_get(const_name, false)
@@ -55,8 +59,11 @@ module Legion
           end
         end
 
-        def discover_runners(ext)
+        def discover_runners(ext, owner: nil)
           return unless ext.respond_to?(:runner_modules)
+
+          path = ext.settings_path if ext.respond_to?(:settings_path)
+          return if path && Legion::Extensions.respond_to?(:enabled_path?) && !Legion::Extensions.enabled_path?(settings_path: path)
 
           ext.runner_modules.each do |runner_mod|
             next unless runner_mod.respond_to?(:settings) && runner_mod.settings.is_a?(Hash)
@@ -68,7 +75,7 @@ module Legion
 
             is_deferred = resolve_deferred(ext, runner_mod)
             functions.each do |func_name, meta|
-              register_function(ext, runner_mod, func_name, meta, is_deferred)
+              register_function(ext, runner_mod, func_name, meta, deferred: is_deferred, owner: owner)
             end
           end
         end
@@ -96,11 +103,11 @@ module Legion
           required = []
 
           args.each do |type, name|
-            next if name.nil? || %i[** * block].include?(name)
+            next if name.nil? || %i[keyrest rest block nokey].include?(type)
 
             param_name = name.to_s
-            properties[param_name] = { type: 'string' }
-            required << param_name if type == :req
+            properties[param_name] = {}
+            required << param_name if %i[req keyreq].include?(type)
           end
 
           return {} if properties.empty?
@@ -110,7 +117,7 @@ module Legion
           schema
         end
 
-        def register_function(ext, runner_mod, func_name, meta, is_deferred)
+        def register_function(ext, runner_mod, func_name, meta, **options)
           defn = runner_mod.respond_to?(:definition_for) ? runner_mod.definition_for(func_name) : nil
 
           ext_default = ext.respond_to?(:mcp_tools?) ? ext.mcp_tools? : true
@@ -121,12 +128,13 @@ module Legion
 
           tool_class = build_tool_class(
             ext: ext, runner_mod: runner_mod, func_name: func_name,
-            meta: meta, defn: defn, deferred: is_deferred
+            meta: meta, defn: defn, deferred: options[:deferred]
           )
+          return if Legion::Settings::Extensions.find_tool(tool_class.tool_name)
           return unless Legion::Tools::Registry.register(tool_class)
 
-          register_in_settings_extensions(tool_class, ext, runner_mod, is_deferred)
-          record_tool_owner(ext, tool_class)
+          register_in_settings_extensions(tool_class, ext, runner_mod, **options)
+          record_tool_owner(ext, tool_class, owner: options[:owner])
         end
 
         def resolve_mcp_tools_enabled(ext, runner_mod)
@@ -169,7 +177,7 @@ module Legion
 
         def build_tool_class(ext:, runner_mod:, func_name:, meta:, defn:, deferred:) # rubocop:disable Metrics/ParameterLists
           attrs = tool_attributes(ext, runner_mod, func_name, meta, defn, deferred)
-          create_tool_class(attrs, runner_mod, func_name)
+          create_tool_class(attrs, runner_mod, func_name, symbol_inputs: definition_symbol_inputs(definition: defn))
         end
 
         def tool_attributes(ext, runner_mod, func_name, meta, defn, deferred) # rubocop:disable Metrics/ParameterLists
@@ -178,7 +186,7 @@ module Legion
           {
             tool_name:     defn&.dig(:mcp_prefix) || "legion-#{ext_name}-#{runner_snake}-#{func_name}",
             description:   meta[:desc] || defn&.dig(:desc) || "#{ext_name}##{func_name}",
-            input_schema:  normalize_schema(defn&.dig(:inputs)&.any? ? defn[:inputs] : meta[:options]),
+            input_schema:  defn&.dig(:inputs)&.any? ? schema_from_definition_inputs(defn[:inputs]) : normalize_schema(meta[:options]),
             mcp_category:  defn&.dig(:mcp_category),
             mcp_tier:      defn&.dig(:mcp_tier),
             deferred:      deferred,
@@ -189,7 +197,7 @@ module Legion
           }
         end
 
-        def create_tool_class(attrs, runner_ref, func_ref)
+        def create_tool_class(attrs, runner_ref, func_ref, symbol_inputs: [])
           Class.new(Legion::Tools::Base) do
             tool_name attrs[:tool_name]
             description attrs[:description]
@@ -203,10 +211,14 @@ module Legion
             sticky(attrs[:sticky])
 
             define_singleton_method(:call) do |**params|
+              symbol_inputs.each do |name|
+                params[name] = params[name].to_sym if params[name].is_a?(String)
+              end
               if runner_ref.respond_to?(func_ref)
                 result = runner_ref.public_send(func_ref, **params)
-                text = result.is_a?(String) ? result : Legion::JSON.dump(result)
-                text_response(text)
+                response = text_response(result)
+                response[:error] = true if Legion::MCP::ToolResult.failed?(result: result)
+                response
               else
                 error_response("function #{func_ref} not found on #{runner_ref}")
               end
@@ -217,20 +229,24 @@ module Legion
           end
         end
 
-        def register_in_settings_extensions(tool_class, ext, runner_mod, is_deferred)
+        def register_in_settings_extensions(tool_class, ext, runner_mod, **options)
           return unless defined?(Legion::Settings::Extensions) &&
                         Legion::Settings::Extensions.respond_to?(:register_tool)
 
           ext_name = derive_extension_name(ext)
+          # Canonical key: the exact gem name (lex-llm-plexus, lex-foo_bar),
+          # not the underscore-joined lex_name. Falls back to the legacy form
+          # when the module cannot be mapped to a namespace under Extensions.
+          gem_name = extension_gem_name(ext)
           Legion::Settings::Extensions.register_tool(tool_class.tool_name, {
                                                        description:   tool_class.respond_to?(:description) ? tool_class.description : nil,
                                                        input_schema:  tool_class.respond_to?(:input_schema) ? tool_class.input_schema : {},
                                                        tool_class:    tool_class,
                                                        dispatch_type: :class_call,
-                                                       extension:     "lex-#{ext_name}",
+                                                       extension:     options[:owner] || gem_name || "lex-#{ext_name}",
                                                        runner:        derive_runner_snake(runner_mod),
                                                        source:        :tools_discovery,
-                                                       deferred:      is_deferred,
+                                                       deferred:      options[:deferred],
                                                        trigger_words: tool_class.respond_to?(:trigger_words) ? tool_class.trigger_words : [],
                                                        sticky:        tool_class.respond_to?(:sticky?) ? tool_class.sticky? : true,
                                                        mcp_tier:      tool_class.respond_to?(:mcp_tier) ? tool_class.mcp_tier : nil
@@ -239,11 +255,13 @@ module Legion
           handle_exception(e, level: :warn, handled: true, operation: :register_in_settings_extensions)
         end
 
-        def record_tool_owner(ext, tool_class)
+        def record_tool_owner(ext, tool_class, owner: nil)
           return unless defined?(Legion::Extensions) && Legion::Extensions.respond_to?(:record_extension_resource)
 
-          ext_name = derive_extension_name(ext)
-          Legion::Extensions.record_extension_resource("lex-#{ext_name.tr('_', '-')}", :tools, tool_class.tool_name)
+          # Key against the real owner gem so submodule tools attach to the
+          # gem's handle instead of minting a phantom handle per submodule.
+          gem_name = extension_gem_name(ext) || "lex-#{derive_extension_name(ext).tr('_', '-')}"
+          Legion::Extensions.record_extension_resource(owner || gem_name, :tools, tool_class.tool_name)
         rescue StandardError => e
           handle_exception(e, level: :warn, handled: true, operation: :record_tool_owner)
         end
@@ -275,11 +293,78 @@ module Legion
         end
 
         def normalize_schema(schema)
-          schema = { properties: {} } if schema.nil? || schema.empty?
-          schema = schema.dup
-          schema[:type] ||= 'object'
-          schema[:properties] ||= {}
+          result = (schema || {}).dup
+          result[:type] = 'object' unless result.key?(:type) || result.key?('type')
+          result[:properties] = {} unless result.key?(:properties) || result.key?('properties')
+          result
+        end
+
+        def schema_from_definition_inputs(inputs)
+          return normalize_schema(inputs) if definition_schema_envelope?(inputs: inputs)
+
+          required = []
+          properties = inputs.to_h do |name, descriptor|
+            raise ArgumentError, "definition input #{name} must be a Hash" unless descriptor.is_a?(Hash)
+
+            property = descriptor.dup
+            flag = property.key?(:required) ? property[:required] : property['required']
+            required << name.to_s if flag == true
+            if [true, false].include?(flag)
+              property.delete(:required)
+              property.delete('required')
+            end
+            %i[type].each do |key|
+              key = key.to_s if property.key?(key.to_s)
+              next unless property.key?(key)
+
+              types = property[key]
+              property[key] = types.is_a?(Array) ? types.map { |type| definition_json_type(type: type) }.uniq : definition_json_type(type: types)
+            end
+            [name.to_s, property]
+          end
+          schema = { type: 'object', properties: properties }
+          schema[:required] = required unless required.empty?
           schema
+        end
+
+        def definition_json_type(type:)
+          { 'hash' => 'object', 'symbol' => 'string', 'float' => 'number', 'numeric' => 'number' }.fetch(type.to_s, type.to_s)
+        end
+
+        def definition_symbol_inputs(definition:)
+          inputs = definition&.[](:inputs)
+          return [] unless inputs.is_a?(Hash) && !inputs.empty? && !definition_schema_envelope?(inputs: inputs)
+
+          inputs.filter_map do |name, descriptor|
+            types = descriptor[:type] || descriptor['type']
+            types = [types] unless types.is_a?(Array)
+            name.to_sym if !types.empty? && types.all? { |type| [:symbol, 'symbol'].include?(type) }
+          end.freeze
+        end
+
+        def definition_schema_envelope?(inputs:)
+          type = inputs[:type] || inputs['type']
+          required = inputs[:required] || inputs['required']
+          properties = inputs[:properties] || inputs['properties']
+          return true if type.is_a?(String) || type.is_a?(Symbol) || type.is_a?(Array) || required.is_a?(Array)
+          return true if (inputs[:$schema] || inputs['$schema']).is_a?(String)
+
+          properties.is_a?(Hash) && properties.values.all? { |property| property.is_a?(Hash) || property == true || property == false }
+        end
+
+        # Canonical gem name for a loaded extension module. Prefers the
+        # packaged owner gem (Agentic::Affect::Mood -> lex-agentic-affect,
+        # Llm::Plexus -> lex-llm-plexus) so submodule tools key against a real
+        # gem and its handle; falls back to the namespace-derived name
+        # (lex-foo_bar for FooBar) when no packaged gem owns the namespace.
+        def extension_gem_name(ext)
+          return nil unless ext.name && defined?(Legion::Extensions) &&
+                            Legion::Extensions.respond_to?(:module_lex_name, true)
+
+          owner = (Legion::Extensions.send(:owner_lex_name, ext) if Legion::Extensions.respond_to?(:owner_lex_name, true))
+          owner || Legion::Extensions.send(:module_lex_name, ext)
+        rescue StandardError
+          nil
         end
 
         def derive_extension_name(ext)

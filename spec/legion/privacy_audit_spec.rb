@@ -32,14 +32,23 @@ RSpec.describe 'Enterprise privacy mode audit logging' do
       end
     end
 
-    context 'when Legion::Logging is unavailable' do
-      it 'does not raise' do
-        allow(Legion).to receive(:const_defined?).with('Settings').and_return(true)
-        allow(Legion::Settings).to receive(:respond_to?).with(:enterprise_privacy?).and_return(true)
-        allow(Legion::Settings).to receive(:enterprise_privacy?).and_return(true)
-        allow(Legion).to receive(:const_defined?).with('Logging').and_return(false)
-        expect { Legion::Service.log_privacy_mode_status }.not_to raise_error
-      end
+    it 'uses native privacy and logging dependencies directly' do
+      expect(Legion).not_to receive(:const_defined?).with('Logging')
+      expect(Legion::Settings).to receive(:enterprise_privacy?).and_return(true)
+      allow(Legion::Logging).to receive(:emit_tagged)
+      Legion::Service.log_privacy_mode_status
+      expect(Legion::Logging).to have_received(:emit_tagged).with(:info, /enterprise_data_privacy.*enabled/, any_args)
+    end
+
+    it 'reports operational failures and preserves programming errors' do
+      allow(Legion::Service).to receive(:handle_exception)
+      allow(Legion::Settings).to receive(:enterprise_privacy?).and_raise(IOError, 'private-detail')
+      expect { Legion::Service.log_privacy_mode_status }.not_to raise_error
+      expect(Legion::Service).to have_received(:handle_exception).with(
+        an_instance_of(Legion::Exception::PrivateError), level: :warn, operation: :log_privacy_mode_status, error_class: 'IOError'
+      )
+      allow(Legion::Settings).to receive(:enterprise_privacy?).and_raise(ArgumentError)
+      expect { Legion::Service.log_privacy_mode_status }.to raise_error(ArgumentError)
     end
   end
 end

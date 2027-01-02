@@ -31,7 +31,7 @@ module Legion
           rescue Errno::ECONNREFUSED
             'Apollo unavailable (daemon not running).'
           rescue StandardError => e
-            Legion::Logging.warn("KnowledgeStats#execute failed: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.warn("KnowledgeStats#execute failed: #{e.message}")
             "Error fetching knowledge stats: #{e.message}"
           end
 
@@ -46,8 +46,6 @@ module Legion
           end
 
           def self.apollo_port
-            return DEFAULT_PORT unless defined?(Legion::Settings)
-
             Legion::Settings[:api]&.dig(:port) || DEFAULT_PORT
           rescue StandardError
             DEFAULT_PORT

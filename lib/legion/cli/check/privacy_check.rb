@@ -40,7 +40,7 @@ module Legion
 
           :pass
         rescue StandardError => e
-          Legion::Logging.warn("PrivacyCheck#check_no_cloud_keys failed: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.warn("PrivacyCheck#check_no_cloud_keys failed: #{e.message}")
           :skip
         end
 
@@ -65,7 +65,7 @@ module Legion
           end
           :pass
         rescue StandardError => e
-          Legion::Logging.warn("PrivacyCheck#check_no_external_endpoints failed: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.warn("PrivacyCheck#check_no_external_endpoints failed: #{e.message}")
           :skip
         end
 
@@ -78,9 +78,9 @@ module Legion
         end
 
         def settings_loaded?
-          defined?(Legion::Settings) && Legion::Settings.respond_to?(:enterprise_privacy?)
+          Legion::Settings.respond_to?(:enterprise_privacy?)
         rescue StandardError => e
-          Legion::Logging.debug("PrivacyCheck#settings_loaded? failed: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.debug("PrivacyCheck#settings_loaded? failed: #{e.message}")
           false
         end
       end

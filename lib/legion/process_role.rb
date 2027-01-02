@@ -23,9 +23,9 @@ module Legion
 
     def self.current
       settings = begin
-        defined?(Legion::Settings) ? Legion::Settings[:process] : nil
+        Legion::Settings[:process]
       rescue StandardError => e
-        Legion::Logging.debug "ProcessRole#current failed to read process settings: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.debug "ProcessRole#current failed to read process settings: #{e.message}"
         nil
       end
       return :full unless settings.is_a?(Hash)
@@ -42,7 +42,7 @@ module Legion
 
     def self.warn_unrecognized(key)
       message = "ProcessRole: unrecognized role '#{key}', falling back to :full"
-      if defined?(Legion::Logging) && Legion::Logging.respond_to?(:warn)
+      if Legion::Logging.respond_to?(:warn)
         Legion::Logging.warn(message)
       else
         warn "[Legion] #{message}"

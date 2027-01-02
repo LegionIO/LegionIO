@@ -63,6 +63,16 @@ RSpec.describe Legion::CLI::Detect do
   end
 
   describe 'scan' do
+    it 'prints one plain notice for empty results and preserves the empty JSON list' do
+      allow(Legion::Extensions::Detect).to receive(:scan).and_return([])
+      allow_any_instance_of(described_class).to receive(:gem_installed?).and_return(true)
+
+      expect(capture_stdout { described_class.start(%w[scan --no-color]) })
+        .to eq("No software detected that maps to Legion extensions.\n")
+      json = capture_stdout { described_class.start(%w[scan --json]) }
+      expect(Legion::JSON.load(json)).to eq(detections: [])
+    end
+
     it 'displays detection results' do
       output = capture_stdout { described_class.start(%w[scan --no-color]) }
       expect(output).to include('Claude')

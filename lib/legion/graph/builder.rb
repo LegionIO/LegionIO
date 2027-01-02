@@ -5,7 +5,7 @@ module Legion
     module Builder
       class << self
         def build(chain_id: nil, worker_id: nil, limit: 100) # rubocop:disable Lint/UnusedMethodArgument
-          Legion::Logging.debug "[Graph::Builder] build chain_id=#{chain_id} limit=#{limit}" if defined?(Legion::Logging)
+          Legion::Logging.debug "[Graph::Builder] build chain_id=#{chain_id} limit=#{limit}"
           return { nodes: {}, edges: [] } unless db_available?
 
           ds = Legion::Data.connection[:relationships].limit(limit)
@@ -28,7 +28,7 @@ module Legion
             }
           end
 
-          Legion::Logging.debug "[Graph::Builder] built nodes=#{nodes.size} edges=#{edges.size}" if defined?(Legion::Logging)
+          Legion::Logging.debug "[Graph::Builder] built nodes=#{nodes.size} edges=#{edges.size}"
           { nodes: nodes, edges: edges }
         end
 
@@ -37,7 +37,7 @@ module Legion
         def db_available?
           defined?(Legion::Data) && Legion::Data.connection&.table_exists?(:relationships)
         rescue StandardError => e
-          Legion::Logging.debug "Graph::Builder#db_available? check failed: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.debug "Graph::Builder#db_available? check failed: #{e.message}"
           false
         end
       end

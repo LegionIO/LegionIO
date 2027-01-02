@@ -98,7 +98,7 @@ module Legion
         store_token(name, token)
         token
       rescue StandardError => e
-        Legion::Logging.debug "Lock#acquire_redis failed for name=#{name}: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.debug "Lock#acquire_redis failed for name=#{name}: #{e.message}"
         nil
       end
 
@@ -120,7 +120,7 @@ module Legion
         delete_token(name)
         result == 1
       rescue StandardError => e
-        Legion::Logging.debug "Lock#release_redis failed for name=#{name}: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.debug "Lock#release_redis failed for name=#{name}: #{e.message}"
         false
       end
 
@@ -131,7 +131,7 @@ module Legion
 
         db.fetch('SELECT pg_try_advisory_lock(?) AS acquired', key).first[:acquired]
       rescue StandardError => e
-        Legion::Logging.debug "Lock#acquire_postgres failed for name=#{name}: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.debug "Lock#acquire_postgres failed for name=#{name}: #{e.message}"
         false
       end
 
@@ -152,7 +152,7 @@ module Legion
         result = client.call('EVAL', lua, 1, key, tok, (ttl * 1000).to_s)
         result == 1
       rescue StandardError => e
-        Legion::Logging.debug "Lock#extend_lock_redis failed for name=#{name}: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.debug "Lock#extend_lock_redis failed for name=#{name}: #{e.message}"
         false
       end
 
@@ -163,7 +163,7 @@ module Legion
 
         db.fetch('SELECT pg_advisory_unlock(?) AS released', key).first[:released]
       rescue StandardError => e
-        Legion::Logging.debug "Lock#release_postgres failed for name=#{name}: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.debug "Lock#release_postgres failed for name=#{name}: #{e.message}"
         false
       end
 

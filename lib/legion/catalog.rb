@@ -8,7 +8,7 @@ module Legion
     class << self
       def register_tools(catalog_url:, api_key:)
         tools = collect_mcp_tools
-        Legion::Logging.info "[Catalog] registering #{tools.size} tools to #{catalog_url}" if defined?(Legion::Logging)
+        Legion::Logging.info "[Catalog] registering #{tools.size} tools to #{catalog_url}"
         post_json("#{catalog_url}/api/tools", { tools: tools }, api_key)
       end
 
@@ -16,7 +16,7 @@ module Legion
         entries = workers.map do |w|
           { id: w[:worker_id], status: w[:status], capabilities: w[:capabilities] || [] }
         end
-        Legion::Logging.info "[Catalog] registering #{entries.size} workers to #{catalog_url}" if defined?(Legion::Logging)
+        Legion::Logging.info "[Catalog] registering #{entries.size} workers to #{catalog_url}"
         post_json("#{catalog_url}/api/workers", { workers: entries }, api_key)
       end
 
@@ -25,7 +25,7 @@ module Legion
 
         Legion::MCP.tools.map { |t| { name: t[:name], description: t[:description] } }
       rescue StandardError => e
-        Legion::Logging.warn "Catalog#collect_mcp_tools failed: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.warn "Catalog#collect_mcp_tools failed: #{e.message}"
         []
       end
 
@@ -43,7 +43,7 @@ module Legion
         end
         { status: response.code.to_i, body: response.body }
       rescue StandardError => e
-        Legion::Logging.warn "Catalog#post_json failed for #{url}: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.warn "Catalog#post_json failed for #{url}: #{e.message}"
         { error: e.message }
       end
     end

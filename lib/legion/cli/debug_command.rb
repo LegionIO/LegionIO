@@ -401,7 +401,8 @@ module Legion
           case obj
           when Hash
             obj.each_with_object({}) do |(k, v), h|
-              h[k] = if k.to_s.match?(/password|secret|token|key|credential/i) && v.is_a?(String)
+              h[k] = if %w[approved_sources project_bindings].include?(k.to_s.downcase) ||
+                        (k.to_s.match?(/password|secret|token|key|credential/i) && v.is_a?(String))
                        '[REDACTED]'
                      else
                        redact_deep(v)

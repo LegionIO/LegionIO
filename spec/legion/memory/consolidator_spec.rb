@@ -8,6 +8,11 @@ RSpec.describe Legion::Memory::Consolidator do
   let(:tmpdir) { Dir.mktmpdir }
   let(:lock_file) { File.join(tmpdir, 'memory_consolidation.lock') }
   let(:sessions_dir) { File.join(tmpdir, 'sessions') }
+  let(:consolidation) { nil }
+
+  around do |example|
+    Legion::Settings.with_overlay(memory: { consolidation: consolidation }) { example.run }
+  end
 
   before do
     stub_const('Legion::Memory::Consolidator::LOCK_FILE', lock_file)
@@ -29,21 +34,18 @@ RSpec.describe Legion::Memory::Consolidator do
 
   describe '.enabled?' do
     it 'returns false by default' do
-      allow(Legion::Settings).to receive(:dig).with(:memory, :consolidation).and_return(nil)
       expect(described_class.enabled?).to be false
     end
 
     it 'returns true when enabled in settings' do
-      allow(Legion::Settings).to receive(:dig).with(:memory, :consolidation).and_return({ enabled: true })
-      expect(described_class.enabled?).to be true
+      Legion::Settings.with_overlay(memory: { consolidation: { enabled: true } }) do
+        expect(described_class.enabled?).to be true
+      end
     end
   end
 
   describe '.gate_status' do
-    before do
-      allow(Legion::Settings).to receive(:dig).with(:memory, :consolidation)
-                                              .and_return({ enabled: true, min_hours: 24, min_sessions: 5 })
-    end
+    let(:consolidation) { { enabled: true, min_hours: 24, min_sessions: 5 } }
 
     it 'returns hash with three gates' do
       status = described_class.gate_status
@@ -91,23 +93,16 @@ RSpec.describe Legion::Memory::Consolidator do
   end
 
   describe '.run' do
-    before do
-      allow(Legion::Settings).to receive(:dig).and_return(nil)
-      allow(Legion::Settings).to receive(:dig).with(:memory, :consolidation)
-                                              .and_return({ enabled: true, min_hours: 0, min_sessions: 1 })
-    end
+    let(:consolidation) { { enabled: true, min_hours: 0, min_sessions: 1 } }
 
     it 'returns disabled when not enabled' do
-      allow(Legion::Settings).to receive(:dig).with(:memory, :consolidation).and_return({ enabled: false })
-      result = described_class.run
+      result = Legion::Settings.with_overlay(memory: { consolidation: { enabled: false } }) { described_class.run }
       expect(result[:success]).to be false
       expect(result[:reason]).to eq(:disabled)
     end
 
     it 'returns gates_failed when gates do not pass' do
-      allow(Legion::Settings).to receive(:dig).with(:memory, :consolidation)
-                                              .and_return({ enabled: true, min_hours: 24, min_sessions: 100 })
-      result = described_class.run
+      result = Legion::Settings.with_overlay(memory: { consolidation: { min_hours: 24, min_sessions: 100 } }) { described_class.run }
       expect(result[:success]).to be false
       expect(result[:reason]).to eq(:gates_failed)
     end

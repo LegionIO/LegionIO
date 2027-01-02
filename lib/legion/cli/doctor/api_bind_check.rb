@@ -11,8 +11,6 @@ module Legion
         end
 
         def run
-          return skip_result unless defined?(Legion::Settings)
-
           api_settings = Legion::Settings[:api]
           return skip_result unless api_settings.is_a?(Hash)
 

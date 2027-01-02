@@ -102,7 +102,7 @@ module Legion
         response = http.get(uri.path)
         response.is_a?(Net::HTTPSuccess)
       rescue StandardError => e
-        Legion::Logging.debug("ConfigScaffold#ollama_running? ollama not reachable: #{e.message}") if defined?(Legion::Logging)
+        Legion::Logging.debug("ConfigScaffold#ollama_running? ollama not reachable: #{e.message}")
         false
       end
 

@@ -106,7 +106,7 @@ module Legion
         response = send_negotiate_request(api_url, token)
         handle_negotiate_response(response)
       rescue StandardError => e
-        Legion::Logging.error("Auth#kerberos failed: #{e.message}") if defined?(Legion::Logging)
+        Legion::Logging.error("Auth#kerberos failed: #{e.message}")
         say "Kerberos auth error: #{e.message}", :red
       end
 
@@ -122,7 +122,7 @@ module Legion
 
         def resolve_api_url
           url = options[:api_url]
-          url ||= Legion::Settings.dig(:api, :url) if defined?(Legion::Settings)
+          url ||= Legion::Settings.dig(:api, :url)
           url || 'http://127.0.0.1:4567'
         end
 
@@ -148,7 +148,7 @@ module Legion
             body = begin
               ::JSON.parse(response.body)
             rescue ::JSON::ParserError => e
-              Legion::Logging.debug("Auth#handle_negotiate_response JSON parse failed: #{e.message}") if defined?(Legion::Logging)
+              Legion::Logging.debug("Auth#handle_negotiate_response JSON parse failed: #{e.message}")
               {}
             end
             data = body.is_a?(Hash) ? (body['data'] || body) : {}

@@ -47,7 +47,7 @@ module Legion
         def metering_available?
           defined?(Legion::Data) && Legion::Data.respond_to?(:connection) && !Legion::Data.connection.nil?
         rescue StandardError => e
-          Legion::Logging.debug("CostHelpers#metering_available? check failed: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.debug("CostHelpers#metering_available? check failed: #{e.message}")
           false
         end
 

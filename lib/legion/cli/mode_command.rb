@@ -4,10 +4,15 @@ require 'thor'
 require 'fileutils'
 require 'legion/cli/output'
 require 'legion/cli/connection'
+require 'legion/logging/helper'
+require 'legion/process_role'
+require 'legion/readiness'
 
 module Legion
   module CLI
     class Mode < Thor
+      include Legion::Logging::Helper
+
       SETTINGS_DIR = File.expand_path('~/.legionio/settings')
       ROLE_FILE    = File.join(SETTINGS_DIR, 'role.json')
 
@@ -31,13 +36,13 @@ module Legion
       desc 'show', 'Show current process role and extension profile'
       def show
         out = formatter
-        Connection.ensure_settings(resolve_secrets: false)
+        prepare_mode_read
 
         process_role = Legion::ProcessRole.current
         profile = Legion::Settings.dig(:role, :profile)&.to_s || '(none — all extensions load)'
         custom_exts = Array(Legion::Settings.dig(:role, :extensions))
 
-        if options[:json]
+        if out.json_mode
           out.json({ process_role: process_role, extension_profile: profile,
                      custom_extensions: custom_exts })
           return
@@ -55,9 +60,9 @@ module Legion
       desc 'list', 'List available extension profiles and process roles'
       def list
         out = formatter
-        Connection.ensure_settings(resolve_secrets: false)
+        prepare_mode_read
 
-        if options[:json]
+        if out.json_mode
           out.json({ profiles: PROFILE_DESCRIPTIONS, process_roles: Legion::ProcessRole::ROLES.keys })
           return
         end
@@ -115,8 +120,18 @@ module Legion
       end
 
       no_commands do
+        def prepare_mode_read(**)
+          raise Legion::CLI::Error, 'Settings are reloading. Retry the mode check.' if Legion::Readiness.status[:settings] == false
+
+          if formatter.json_mode && Legion::Logging.current_settings.empty?
+            Legion::CLI::Connection.ensure_logging
+            Legion::Logging.log.reopen($stderr)
+          end
+          Legion::CLI::Connection.ensure_settings(resolve_secrets: false)
+        end
+
         def formatter
-          @formatter ||= Output::Formatter.new(json: options[:json], color: !options[:no_color])
+          @formatter ||= Output::Formatter.new(json: options[:json] || parent_options&.[](:json), color: !options[:no_color])
         end
 
         def validate_inputs!(out, profile)
@@ -187,7 +202,8 @@ module Legion
           profile = new_config.dig(:role, :profile) || new_config.dig('role', 'profile')
           return unless profile
 
-          count = count_extensions_for_profile(profile.to_sym)
+          extensions = new_config.dig(:role, :extensions) || new_config.dig('role', 'extensions')
+          count = count_extensions_for_profile(profile.to_sym, extensions: extensions)
           out.spacer
           puts "  Extensions that would load: #{count}"
         end
@@ -217,17 +233,13 @@ module Legion
           out.dim('  Changes will take effect on next `legionio start`')&.then { |msg| puts msg }
         end
 
-        def count_extensions_for_profile(profile)
-          Legion::Extensions.find_extensions if Legion::Extensions.instance_variable_get(:@extensions).nil?
+        def count_extensions_for_profile(profile, extensions: nil, **)
+          require 'legion/extensions'
+          return '?' if Legion::Readiness.status[:settings] == false
 
-          all_extensions = Legion::Extensions.instance_variable_get(:@extensions) || []
-          all_names = all_extensions.map { |e| e[:gem_name] }
-
-          allowed = Legion::Extensions.allowed_gem_names_for_profile(profile, { extensions: [] })
-          return all_names.count unless allowed
-
-          (all_names & allowed).count
-        rescue StandardError
+          Legion::Extensions.find_extensions(preview_role: { profile: profile, extensions: extensions }).size
+        rescue IOError, SystemCallError, Gem::LoadError => e
+          handle_exception(e, level: :warn, operation: :preview_extension_profile, profile: profile)
           '?'
         end
       end

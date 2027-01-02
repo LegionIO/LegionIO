@@ -1,5 +1,511 @@
 # Legion Changelog
 
+## [1.9.107] - 2027-01-02
+
+### Added
+- Reopen and validate persisted active local bound roots and children before execution, preserve their native CheckSubtask handoff to Tasker, and expose owner-only remote/local root admission boundaries. Optional registered owner bindings retain ordinary unbound LOCAL execution until a durable owner association is available; callers cannot supply binding or routing metadata.
+
+## [1.9.106] - 2027-01-01
+
+### Fixed
+- Carry the active registered Function ID resolved by the Host into explicit LOCAL Runner context before invocation, so immutable owner destinations compare against the same persisted task target without trusting caller metadata.
+
+## [1.9.105] - 2027-01-01
+
+### Added
+- Run an explicitly selected API local operation through the native tracked Runner lifecycle only when its active persisted loaded target and resolved owner are present. The task keeps its terminal result without broker publication, lineage, tenant, or CheckSubtask handoff; ordinary remote/fleet dispatch is unchanged.
+
+## [1.9.104] - 2027-01-01
+
+### Added
+- Carry an already-verified authenticated API principal into unbound local and fleet runner context as an opaque owner key, typed source, and explicit authenticated marker; keep caller-supplied authentication markers out of task invocation metadata.
+
+## [1.9.103] - 2027-01-01
+
+### Added
+- Let a fixed owner resolve a declared selector-to-chain map and symbol scope kind into the same verified native admission binding, rejecting caller-selected chain discriminators.
+
+## [1.9.102] - 2027-01-01
+
+### Added
+- Admit a fixed owner's verified native bound root through Tasker's graph-revision and submit boundary, preserving immutable chain, tenant, origin and request commitments without direct Runner execution or graph mutation.
+
+## [1.9.101] - 2027-01-01
+
+### Fixed
+- Load the public cache API before workflow CLI Data writes attach Sequel cache hooks, and invalidate the chain cache after a receipt-backed relationship restore.
+
+## [1.9.100] - 2027-01-01
+
+### Fixed
+- Export a validated mode-0600 adopted-relationship receipt from one bounded saved Formatter install detail through a read-only Loader graph check, preserving exact preimage data for a later native withdrawal.
+
+## [1.9.99] - 2027-01-01
+
+### Fixed
+- Restore an inactive same-row adopted relationship only through the native Loader withdrawal path with its validated local install receipt and current revision.
+
+## [1.9.98] - 2027-01-01
+
+### Fixed
+- Persist a canonical terminal outcome receipt from the verified native Task claim before publishing its event, carrying the bounded event ID and task reference through the existing observer without changing legacy untracked outcomes.
+
+## [1.9.97] - 2027-01-01
+
+### Changed
+- Retire the Host GAIA review command and policy body after the selected Synapse owner registers its native workflow command and compatibility entry.
+
+## [1.9.96] - 2027-01-01
+
+### Fixed
+- Preserve inherited JSON output for `workflow status NAME`, exposing the existing Loader status receipt including its stored revision and chain identity without changing table output.
+
+## [1.9.95] - 2027-01-01
+
+### Fixed
+- Claim managed Tasker deliveries from their persisted native Task before invoking a runner, carrying the committed attempt and execution token through Context and terminal status updates.
+- Recover a managed child binding from its saved Task envelope when the native delivery omits it, rejecting mismatched inputs, duplicate claims and unclaimed status effects.
+
+## [1.9.94] - 2027-01-01
+
+### Fixed
+- Adopt explicitly identified unchained relationships into named workflows on the original row, preserving task history and refusing undeclared rule or scope changes.
+- Return the bounded adoption preimage and restore an originally inactive row through native revision-checked withdrawal after the named chain is inactive.
+
+## [1.9.93] - 2027-01-01
+
+### Fixed
+- Bind native shared Data models before standalone workflow commands use a fresh CLI connection, without running migrations or opening the local store.
+
+## [1.9.92] - 2026-12-31
+
+### Changed
+- Preserve the established extension model-file loading and public `models_class` path, delegating only native dataset binding and schema migration to Data.
+- Require Data 1.11.26 for model-only binding; retain the original migration journal, legacy migrator class identity and optional no-migration behavior.
+
+## [1.9.91] - 2026-12-31
+
+### Changed
+- Reuse selective shared-data connection ownership for workflow commands without migrations, local-store initialization or closing a caller-owned connection.
+- Declare the existing named local catalog and permission models through Data's published local-model SDK instead of passing its database handle into Sequel.
+
+### Fixed
+- Isolate native request-exception event capture from earlier asynchronous logging and restore the configured logger afterward.
+
+## [1.9.90] - 2026-12-31
+
+### Fixed
+- Load GAIA settings only for selected service bootstrap while retaining native default registration order and disabled-role isolation.
+- Initialize Host defaults after the existing mandatory settings-only MCP declaration, retaining project configuration parsing at the normal settings stage.
+
+### Added
+- Verify published Lex registration identities and Host entry eligibility across a replacement disposable Data connection.
+- Resolve the published Lex test fixture when no explicit source path is selected, and exercise that registry fallback in hosted tests and audit.
+
+## [1.9.89] - 2026-12-31
+
+### Fixed
+- Reject unsupported relationship engines before graph mutation while preserving omitted and explicitly cleared engines.
+- Refuse explicitly false observer event identities before delivery without replacing them with a legacy digest.
+
+## [1.9.88] - 2026-12-31
+
+### Fixed
+- Restore explicit local Coldstart ingestion through its instance API while keeping previews, dry runs and source approvals separate from memory writes.
+- Preserve the local-only storage boundary without daemon fallback, shared storage or host-owned identity and database initialization.
+
+## [1.9.87] - 2026-12-31
+
+### Fixed
+- Keep CLI workflow preview on the existing read-only catalog connection without running global or local migrations.
+- Preserve omitted mapping engines while applying explicit engine clearing, and load the selected optional engine owner before validation.
+- Qualify released Tick with the compatible GAIA consumer instead of the retired callback setter.
+
+## [1.9.86] - 2026-12-31
+
+### Added
+- Preserve immutable native entry bindings through validated task context and payload updates, with declared managed roots held before creation or dispatch until their native admission consumer is deployed.
+- Preview and reconcile stored workflows transactionally with configuration revisions, original IDs, literal mappings, explicit activation and history-preserving withdrawal.
+
+### Fixed
+- Forward the selected dream identity-token file, load the standalone formatter JSON dependency, preserve mapping-engine inventory revisions and apply the existing whole-container configuration redaction policy to tool and diagnostic reads.
+- Apply the existing Subscription lifecycle admission check to both Runner-wrapped and direct stage delivery without changing stage completion ownership.
+- Forward supplied outcome identities without synthesizing durable references from caller attempts; current ordinary model learning remains available when verified native attempt evidence is absent.
+
+### Changed
+- Resolve published companions through existing dependency requirements in CI and audit, retaining source-only fixtures at their published commits and preserving unqualified inputs.
+
+## [1.9.85] - 2026-12-31
+
+### Added
+- Add dormant native owner-module and library-command registration, preserving current host ownership and legacy provider calls.
+- Publish immutable lifecycle generations and read-only operation, descriptor and workflow inventory with explicit coverage and source-change reasons.
+
+### Fixed
+- Keep automatically generated dead-letter exchanges fanout when the primary exchange declares an explicit type, preserving explicit dead-letter classes and other options.
+- Batch local extension registration through the activated Lex 0.3.7+ transactional API, preserving older scalar calls and retaining unacknowledged groups.
+- Detect optional RBAC through its loaded execution API so version-only imports cannot raise missing-constant errors before queued work starts.
+- Publish flat runner input declarations as valid MCP object schemas while preserving explicit JSON Schema, business argument names and required keywords.
+- Keep verified historical Growth trial statistics readable when new enrollment is held, reporting enrollment status separately without activating work.
+
+## [1.9.84] - 2026-12-28
+
+### Fixed
+- Detach `start --daemonize` and re-execute the CLI before loading configuration and starting service threads. This avoids macOS native-library aborts after fork and preserves the launch directory, PID and actor timers.
+- Keep saved Mind Growth receipts visible when the CLI cannot read the proposal cache. Never send an unresolved settings reference as a cache credential or authorize a decision from a missing cache.
+- Show bound and reserved trials, waiting reasons, unassessed input changes, confirmed gains and per-workspace usage coverage from a loaded reactor in `/api/stats`, without exposing proposal contents or local identities.
+
+## [1.9.83] - 2026-12-28
+
+### Fixed
+- Load MCP and Codegen settings defaults before extension actors can admit work, so later MCP initialization cannot change an in-flight repair's frozen review policy.
+
+## [1.9.82] - 2026-12-27
+
+### Fixed
+- Normalize the outgoing CheckSubtask function metadata to a String accepted by the AMQP table encoder on Ruby 4.1, preserving the business arguments.
+- Use restored native settings in privacy and LLM validation fixtures so deferred diagnostic events can read client settings on their own thread. Verify a real asynchronous writer with native client metadata.
+- Declare the TSort dependency extracted from Ruby 4.1 defaults. Build the SQLite test adapter from source on Ruby 4.1 previews while retaining native platform gems on stable Rubies.
+- Exercise canonical nested module ownership in the runtime-handle fixture while retaining alias de-duplication.
+- Require MCP 0.9.13 for the structured tool-result helper used by discovery. Test and audit the same matching MCP and LLM revisions. The LLM companion uses bounded native PDF extraction without the pdf-reader dependency.
+
+### Added
+- Allow a runner definition to publish only explicitly enumerated outcome codes from its returned result, never raw errors or incoming task metadata.
+- Carry those codes through local and Tasker-owned completion and give Learning an execution reference with task ID, attempt and an opaque database/tenant scope.
+- Keep private tasks excluded and preserve the original delivery identity; verify the real Factory failure path through the native Learning consumer.
+
+## [1.9.81] - 2026-12-25
+
+### Added
+- Connect a named ChatGPT subscription to the LegionIO proxy using browser or device authorization. Inspect local status or disconnect that account through the OpenAI extension.
+- Document and test routing an account's published Astra model through OpenAI Responses and Chat Completions for external clients such as Codex and OMP.
+
+## [1.9.80] - 2026-12-24
+
+### Fixed
+- Check the requested scope before displaying GAIA research in text or JSON. When a project review is unavailable, show the command to inspect that goal in the same project.
+
+## [1.9.79] - 2026-12-24
+
+### Fixed
+- Use the same extension enablement check during discovery and Mind Growth inspection. An explicit switch must be Boolean true. A disabled or malformed switch cannot load the optional Self catalog. Saved assessments remain available without importing the full extension host.
+- Require Node 0.3.11 alongside Transport 1.4.33 in the release so per-host routes survive a broker session replacement.
+
+## [1.9.78] - 2026-12-24
+
+### Fixed
+- Respect an explicit actor, runner or extension switch at startup and reload. Only a JSON Boolean true enables a configured switch. Omitted switches keep their existing defaults.
+- Load the optional Self capability catalog on a fresh Mind Growth status read. An unavailable catalog no longer appears in the text report as a measured zero. The saved assessment remains readable.
+- Show the invocation count beside registry fitness and distinguish a change in measured counts from the overall check result when a Growth revision supplies both.
+
+### Changed
+- Require GAIA 0.13.24 and its compatible readers for requested checklist passages, remembered reference decisions and feedback after restart. Test the same companion revisions in both workflow jobs.
+
+## [1.9.77] - 2026-12-24
+
+### Fixed
+- Print the empty result notice as text in the CLI. Keep the empty JSON list unchanged.
+- Keep request-specific settings local when synchronizing the process and Mesh queue. A host reload or identity change no longer saves temporary client or extension settings as process defaults.
+- Require GAIA 0.13.23 for consistent queue depth and idle work reporting, current-turn task selection and reviewed changes to numeric limits.
+
+## [1.9.76] - 2026-12-24
+
+### Added
+- Use a host-approved project on the existing human principal for inference, Coldstart approvals, GAIA reviews and feedback. List IDs with `legion gaia goals`. Ordinary requests without a selector are unchanged.
+- Show the prediction and observed task result separately from forecast accuracy when Synapse supplies both.
+
+### Fixed
+- Require a still-queued task for explicitly conditional skips. Preserve normal skipped results and an active worker's transition to running.
+- Show authorized GAIA source refreshes and project-specific retry hints. Identify withheld drafts and explain missing or invalid reviews. Report queue size and emptiness from the same sample.
+- Render both Mind Growth capability formats and score only observed, active registry entries.
+
+## [1.9.75] - 2026-12-24
+
+### Fixed
+- Show the reason a citation check stopped work in the GAIA owner CLI. List permitted tool receipts when the supporting findings are withheld. Keep JSON unchanged and offer a retry only when the owner response allows it.
+
+## [1.9.74] - 2026-12-24
+
+### Fixed
+- Restore declared queues and dead-letter bindings on the receiving connection after a broker replacement. Keep role and tenant routing separate. Repeated activation no longer duplicates a registered consumer. Requires Transport 1.4.33.
+- Render text, lists and scalar results in `legionio do` without sending a string to the field formatter. Show the routing message and a single help hint in text mode. Use Legion JSON for task requests and responses. Keep settings startup messages off standard output in JSON mode.
+- Use the correct service executable in the examples and instructions for starting a daemon or listing extensions.
+
+## [1.9.73] - 2026-12-24
+
+### Fixed
+- Retire provider timers after their callbacks and jobs drain. Refresh routing settings when the service reloads. Preserve an in-flight lease until release and retry a failed shutdown without retiring earlier owners twice.
+- Leave a manual delivery unacknowledged for the existing channel drain when service shutdown refuses dispatch before the runner starts. Completed work, deliberate skips and retryable errors keep their normal handling.
+- Show saved GAIA outcomes, supported retry instructions and available method-selection evidence in the owner CLI. Explain withheld numeric limits separately from checklist details. Closed work no longer prompts for a second review. Keep JSON output unchanged.
+
+## [1.9.72] - 2026-12-24
+
+### Fixed
+- Complete role and exclusion filtering before publishing discovered extensions. Prevent mode previews or stale lookups during a settings reload from replacing the selected packages.
+- Support cold mode commands and preview explicit extension lists without replacing live state.
+- Reconnect a missing Synapse wrapper on an existing GAIA review route without moving an unchanged activation cutoff. Check the task route and tenant before enrollment.
+- Preserve the startup decision to skip Data across reloads. Report Data as ready only after setup succeeds and allow a disconnected store to recover on a later reload.
+- Check whether the entire requested draft reached the client in the GAIA smoke tests. Verify that omission, a title alone and a later request after withdrawal yield no delivery credit.
+
+## [1.9.71] - 2026-12-24
+
+### Fixed
+- Open the configured proposal cache before Mind Growth reads it. Respect Lite mode and blocked components. Leave a caller’s existing connection open.
+- Show the owner decision, evaluation source and cache acknowledgement separately. Report saved strategy, failed checks and held status without repeating a comparison.
+- Use the approved local build entrypoint and reject a requested phase if the installed extension cannot check it. Report activation in the current process.
+
+## [1.9.70] - 2026-12-24
+
+### Added
+- Accept exact document filenames in Knowledge query and retrieval. Forward `source_labels` from the API and `--source-labels` from the CLI. Reject unavailable or invalid filters before performing a wider search.
+
+### Fixed
+- Load Mind Growth when reading local status from a fresh CLI process. Show the saved proposal, independent assessment and correction state without starting an inference or a build.
+- Distinguish ambiguous filenames, failed retrievals and empty searches in the Knowledge CLI. Display a returned distance as a distance and omit absent scores.
+- Keep a prior Mind Growth evaluation out of a different configuration directory and retain the minimum required version in workflow installation errors.
+- Keep settings diagnostics on stderr so piped Knowledge query and retrieval output can be parsed as JSON.
+- Resolve the host service from the installed LegionIO gem when Settings loads Logging first. Preserve the launcher’s original load sequence.
+
+## [1.9.69] - 2026-12-24
+
+### Fixed
+- Recheck the saved revision of a required document against the same active installation and owner before relying on it. Keep research optional when no source was requested.
+- Rebuild extension migration and model bindings on a replacement data connection. Refresh associations only after the new extension tables exist. Reject a stale shared catalog before a write.
+- Deliver lifecycle and orphan events after the worker update using the existing keyword payload. A successful transition no longer raises an argument error before notifying subscribers.
+
+## [1.9.68] - 2026-12-24
+
+### Added
+- Preview and enroll a scheduled GitHub technical review with `legionio workflow github-eval`. Use Tasker to dispatch independent changes to the registered Eval operation and Synapse to measure their outcomes.
+- Support the local GitHub, Factory and Validator checkouts for testing reviewed proposals. Keep the canary separate from personal learning.
+
+### Changed
+- Exercise useful current-turn guidance separately from the stable partner baseline and the original user text.
+- Preserve the tenant, attempt and execution token on explicit task progress updates. Existing positional calls keep their argument and return contracts.
+
+## [1.9.67] - 2026-12-23
+
+### Added
+- Inspect research for a pursuit with `legion gaia review GOAL_ID`. Select one stage with `--stage plan`, `--stage work` or `--stage verify`. Signed owner checks cover the complete review and individual stages.
+- Preview, enable, inspect or disable the Tasker relationship from Executive to Synapse with `legionio workflow gaia-review`. Read verified reviews and challenge outcomes with `--history`.
+- Load a compatible local Exec checkout for configured Mind Growth project verification.
+- Demonstrate review installation, independent task failures, challenge grading and recovery across restarts in `scripts/gaia_workflow_smoke.rb`.
+
+### Changed
+- Require GAIA 0.13.6 and LLM 0.16.89. Check stable guidance and per-turn recommendations independently across client restarts.
+
+### Fixed
+- Keep the execution tenant on generated tasks. Persist only public fields explicitly marked for handoff on a completed parent. Verify the committed result before starting a dependent job.
+- Load the optional Eval and Dataset clients on standalone evaluation runs. Honor the global JSON flag and report failed evaluations.
+
+## [1.9.66] - 2026-12-23
+
+### Added
+- Read recent GAIA narration with `legionio dream --history`. Show a learning goal, its open question, and the evidence that could change it in `legion gaia mind`. Reading history leaves the review schedule unchanged.
+- Exercise task failures, recovery and personalized decisions across restarts with the local GAIA workflow checks.
+- Compare signed requests and owner ratings through the Responses API. Test the next verified draft and the passage delivered to a later chat after restart.
+- Add a research replay that imports separate runbooks through Knowledge jobs, restarts, then checks how Apollo and a dissenting Plexus reviewer change Executive's decision.
+
+### Fixed
+- Preserve cancellations and terminal task results across late deliveries. Wait for transaction commit before emitting a learning event or starting follow-up work. On workers without database access, hand status to Tasker first and let it verify the completed parent. Deploy Tasker 0.4.1 before updating those workers.
+- Persist payload and function arguments through the positional task helper. If publishing a status or a dependent check fails on a worker, retry only that message. After `transport.task_update_attempts` attempts (default 3), reject the delivery without repeating completed work.
+- Carry a generated task ID into a subscription retry and confirm delivery before acknowledging the original. Report a terminal exception only when no further attempt was delivered, so a later successful run can still start its follow-up.
+- Preserve the subscription's retry decision through Ingress. Keep pending statuses out of the failure listeners and never replay a programming error as a transient delivery.
+- Keep a runner's `status` argument in the original inputs. It cannot mark a newly created task terminal or suppress a follow-up for successful work.
+- Load the audit recorder and runner dependencies from the gem root before the first job completes, even when the archiver is the only other audit component at startup.
+- Locate the five framework extensions under `extensions-framework` in development. Retain the earlier directory layout and exercise Detect with the local Memory binding in CI.
+- Restore generated runner queue bindings after a transport restart. Explicit queue declarations and local-only registrations retain their own routing.
+- Send `task.skipped` and `task.cancelled` on their own event names so intentional deferrals and cancellations do not count as failures. Preserve the task record and the existing runner response.
+- Link a human CLI follow-up to the last delivered response. Keep generated tool continuations on the original request. Forward an explicitly selected identity file to the configured daemon using `legion-llm` 0.16.87. Local chat still works without a token.
+- Require `legion-transport` 1.4.32 for the task protocol loaded by Runner. Test the host with the matching Codegen and Eval review implementations when their sources are present.
+- Preserve an explicit runner failure when exporting a tool result. Deliver the original content, including any partial output, alongside the error flag.
+- Keep the original `Registry::Persistence.persist(entry)` call and the new `entry:` form on the same named Data model.
+- Retain positional arguments for chat turns, saved sessions, model selection, request identity, route registration, poll callbacks and component shutdown. Keyword callers use the same implementations.
+- Preserve the original daemon response fields and report the token totals for each model across CLI tool rounds.
+
+## [1.9.65] - 2026-12-23
+
+### Added
+- Give an admitted GAIA goal access to its selected MCP tools through the local host. Check the current owner and the goal's authorization before creating an operation-scoped session. Requires `legion-gaia` 0.13.5 and `legion-mcp` 0.9.8.
+
+### Fixed
+- Register runners after credential setup on startup and reload. Update the local catalog and its cache when a data-connected registry is active. Other nodes publish registrations through Transport in bounded batches. Keep the actual binding and invocation policy of each component.
+- Send the runner name in the subtask check after successful execution so RabbitMQ can encode the header when a subscription invokes a Ruby module.
+- Recognize redelivered task outcomes across restarts. Separate tenants, attempts and recoveries when recording technical lessons.
+- Load the task helper in both CLI entry points. Preserve the parent command's JSON option, use the registered route for immediate submissions and store delayed tasks with their requested delay in whole seconds. Report rejected publications to the caller.
+
+## [1.9.64] - 2026-12-22
+
+### Fixed
+- Honor a parent extension’s MCP policy for bundled components. Keep separately packaged extensions and deliberate public tools independent. Remove obsolete discovery entries from the host and settings catalogues on reload.
+- Show recognized API routes and route templates in request logs while keeping private path values, headers and queries out of the log.
+
+## [1.9.63] - 2026-12-22
+
+### Added
+- Use `legionio coldstart ingest PATH --approve` or `--revoke` to manage one local source for the verified person. Knowledge checks the approval and exact file revision at each decision.
+- Refresh Coldstart after extension discovery and final identity selection on startup and reload. A personal loopback installation can prepare approved sources without inventing a conversation. Shared listeners wait for the verified person.
+- Show the last dream review, next due work and pending measurements in `legion gaia mind`. Label project activity separately from standing goals and keep the existing JSON response.
+
+### Fixed
+- Check the parent, child and required services before admitting actors. Recheck subscribers at activation. Keep explicit worker counts and register local subscribers once per load.
+- Honor local-only function and module declarations before generic task dispatch or telemetry. Look up policy using the constants the host already loaded.
+- Keep file previews local and require an explicit path. The Coldstart API now returns the current owner binding only. It no longer reads caller-selected files or writes shared traces.
+- Bind public Memory maintenance, restoration and the final checkpoint to the same active GAIA boot. Drain writers and flush technical error counters before saving. Keep storage available to retry a failed write.
+- Send eligible task completions to Learning once and suppress private work before dispatch. Refresh the observer on reload.
+- Use the authenticated request identity for Knowledge reads, ingestion, maintenance and monitor operations. Require the process owner for local files, including the monitor aliases.
+- Honor configured Knowledge query and quality limits when clients omit them. Check the extension corpus path before legacy settings for status requests.
+- Send `legionio dream` and the chat command `/dream` through the owner’s scheduled GAIA review. Distinguish a queued request from a completed review and report unavailable work. Validate the configured wait limit and polling interval before a request. Keep the built-in chat tool on the same local owner client and return only review metadata for `journal`.
+- Report live Mesh capabilities and peer counts without reusing a stale discovery response.
+- Verify Coldstart, delivery, corrections and release checks across 25 fresh Ruby processes. Repeat the same histories while changing source freshness and check the assistant’s HTTP replies.
+- Count each person’s input once in the explicit partner replay and bind delivery to the original context. Leave unseen questions and notices uncredited.
+- Exercise worker denial and one explicitly permitted timer job under enforced access control. Count the planned verification rejection separately from a successful revision.
+- Verify that ratings of an initial diagnostic review change the next signed reply for each person on two installations.
+- Run only nested tool calls the daemon marks as pending client work. Validate the full batch before execution and preserve the original IDs on replay. Require Legion LLM 0.16.83 and GAIA 0.13.4.
+
+## [1.9.62] - 2026-12-22
+
+### Fixed
+- Distinguish text entered in an interactive terminal or editor from generated prompts, piped input and tool continuations using the existing daemon caller source. Only the host establishes identity.
+- Use the LLM routes' Rack completion callback to confirm response delivery. Exercise the mounted client routes across a restart with an isolated fixture provider.
+- Require Legion LLM 0.16.63 and GAIA 0.13.3 for the shared input and delivery handling.
+
+## [1.9.61] - 2026-12-21
+
+### Fixed
+- Keep tools, dispatch and storage available while admitted callbacks and queued jobs finish. A timed-out caller can rejoin the drain without interrupting a final write.
+- Wait for active Once and Loop jobs and subscription deliveries. Stop admitting work on cancellation and let the final delivery acknowledge before closing its channel.
+- Retry a failed GAIA tracker flush on the next shutdown or reload. Signal shutdown to background work before draining and clear the signal before starting replacement services.
+- Serialize shutdown and reload attempts. Stop the old API listener during reload without requesting process exit.
+- Rebuild extension discovery and retire the local dispatcher only after the last worker has finished.
+- Require MCP 0.9.6 for model-scoped tool embedding cache entries and serialized shared server startup.
+- Use Legion LLM 0.16.62 with GAIA 0.13.2 and Imagination 0.1.17. CI and security checks share all 26 companion revisions.
+- Prefer the pinned Legion LLM checkout in CI and keep the explicit sibling path for local development.
+- Check the exact JSON sent to daemon inference for a chat turn and a generated follow-up, including the declared tool schema and conversation history.
+
+## [1.9.60] - 2026-12-21
+
+### Fixed
+- Let the MCP server build its tool embedding index once during startup. Prewarming no longer requests a second pass over the same registry.
+
+## [1.9.59] - 2026-12-20
+
+### Changed
+- Load the owning extensions' defaults once and read GAIA's shutdown timeout from Settings. Move existing Memory, Learning, Tick, Extinction and PrivateCore overrides under `extensions` before upgrading.
+- Require `legion-data` 1.11.12 for the shared extension registry and connection-scoped local catalog and permission models.
+- Include Imagination in the local development bundle. Test the host with the published Data gem, GAIA 0.13.2 and its 23 remaining companion revisions, including Imagination and Language 0.1.16.
+
+### Fixed
+- Run isolated GAIA replay workers from a path-installed bundle as well as the system gem directory.
+- Classify installed identity providers before loading other extensions. Refresh discovery and retire the stopped local dispatcher so changed agentic filters apply and local work resumes on reload.
+- Register pooled Lite consumers through the in-process queue during activation. Synapse subscriptions no longer depend on a RabbitMQ consumer in Lite mode.
+- Report subscription preparation and activation errors with their original exception and release failed consumers. Register pool size and preparation timeout defaults in transport settings.
+- Keep message properties separate from the body when dispatching a subscription, including correlation IDs on Lite preference replies.
+- Persist catalog transitions and approvals through named models. Retry interrupted catalog batches without losing later transitions, and restore saved registry decisions without approving them again.
+- Build independently packaged extensions only in their own loading phase. Parent discovery skips their namespaces even when they are disabled, blocked or filtered by role. Deduplicate category entries and honor agentic exclusions before assigning a category.
+- Keep shared actor base classes out of extension discovery while retaining bundled actor and runner namespaces.
+- Nested extensions in the same gem inherit their parent's `remote_invocable?` default. Local-only extensions keep their runners and explicit actors without generating RabbitMQ subscriptions. Child overrides and separate gems keep their own policy.
+
+## [1.9.58] - 2026-12-19
+
+### Fixed
+- Parse the Bearer and Negotiate schemes once and reject empty or whitespace-containing credentials before verification or API key fallback.
+- Stop new timer callbacks and wait for running Every and Poll jobs before closing shared services. Report unfinished shutdown and reload attempts when the extension deadline expires.
+- Cancel subscriptions through the channel's `open?` contract on both in-process and RabbitMQ transports. Keep shared channels open when setup failed before subscribing.
+
+## [1.9.57] - 2026-12-18
+
+### Fixed
+- Bind the persisted principal and winning provider identity to the running process. Discard previous database IDs on identity upgrades and leave IDs unset when persistence is unavailable.
+- Attribute personal API traffic to the named process user when the host already runs without authentication on loopback. GAIA commands use a token file only when supplied. Authenticated requests keep their existing issuer and tenant scope.
+
+## [1.9.56] - 2026-12-18
+
+### Fixed
+- Use the host's task and session context helpers for exception reporting, including startup without an LLM.
+- Check Executive task completion and saved goal progress in the GAIA replays. The fixture sends signed turns through the GAIA API and uses the standard structured model interface.
+
+## [1.9.55] - 2026-12-18
+
+### Added
+- Inspect personal concepts, hypotheses and goal work with authenticated `legion gaia` commands. Confirm, reject, correct or forget a concept, review the verified artifact, and give feedback on a goal.
+- Accept multilingual corrections from standard input so the text stays out of shell history. Require confirmation for explicit forgetting.
+- Review a pending forget request, keep an item on the verified owner's instruction, and see the interpretation status, plan, checks and rationale behind a goal.
+- Request another attempt at a blocked goal with `legion gaia feedback GOAL_ID retry`. Show the basis of model-reviewed work separately from human feedback.
+- Exercise signed requests, owner controls, and feedback with isolated host replays.
+
+### Fixed
+- Use framework exception reporting without private message text, and honor the configured tool round limit in daemon chat.
+- Reject malformed authentication flags before starting the API and avoid enabling local storage or learning through invalid options.
+- Keep the Mesh preference responder aligned with the host queue name across startup, reload and identity upgrades.
+- Use registered extension shutdown defaults and report unavailable host subsystems through the framework.
+- Load the transport exchange definitions before mounting API routes, including a standalone Rack host.
+- Bound API startup attempts to the configured retry count and report binding failures with the attempt number.
+- Redact personal API paths and request metadata. Keep private inputs, exception causes and inherited conversation identifiers out of host failure reports.
+- Create new chat transcripts with owner-only permissions and keep human token validation details out of API errors.
+- Distinguish access denials from missing human authentication. Avoid adding an empty assistant reply when the daemon rate-limits a chat turn.
+
+### Changed
+- Pass CLI session messages and stored session names by keyword, including `send_message(message:)`, `save(session:, name:)` and `restore(session:, data:)`.
+- Supply request attributes as keywords to `Legion::Identity::Request.from_auth_context`. New identity providers can call `Legion::Identity::Resolver.upgrade_identity!(provider:, result:)`. Keep the existing positional Entra callback.
+
+### Dependencies
+- Require `legion-settings >= 1.4.5` to preserve explicit extension configuration across reloads.
+- Require `legion-apollo >= 0.5.15` for the private-state filter and `legion-gaia >= 0.13.2` for the learning and shutdown contracts. The development Gemfile resolves the 17 local agentic extensions together with Apollo, Knowledge, Mesh and PrivateCore.
+
+## [1.9.54] - 2026-12-18
+
+### Added
+- The personal report explains selected decisions and forecasts. Private task events stay
+  out of the generic outcome observer and its shared operational lessons.
+- Give authenticated humans an issuer-scoped GAIA identity. Preserve the existing RBAC subject and display name.
+- Resolve local GAIA, Mesh and agentic extension checkouts together for development when available.
+- Inspect the authenticated person's agenda and record goal feedback with `legion gaia mind` and `legion gaia feedback`.
+- Replay two signed human histories through the host with `bundle exec ruby scripts/gaia_partner_smoke.rb` using a temporary SQLite store and fixture provider.
+
+### Fixed
+- Connect configured API authentication before identity resolution. Keep shared keys, worker credentials, process aliases and unverified callers out of partner learning.
+- Give GAIA ownership of personal routes and webhook authentication across startup orders. Preserve verified tenant information in new human tokens.
+- Start enabled local learning storage when shared initialization fails on a clean lite node. Respect disabled GAIA roles on reload, report readiness after boot, and protect pending heartbeats while draining before shutdown.
+- Let the daemon own learning so interactive chat no longer ingests a second copy on completion.
+
+## [1.9.53] - 2026-12-16
+### Fixed
+- Require the configured client_id as the JWT audience for the Entra token exchange, human login callback, and worker token exchange; distinguish unconfigured-audience 500s from invalid-credential 401s
+- Map SAML group claims through the RBAC claims mapper with string-keyed group maps and the configured default role
+- Enforce the shared runner/extension remote-invocation policy for HTTP dispatch, including locally loaded runners; function-level prohibitions remain unconditional
+- Preserve raw runner return values and error details (class, message, backtrace) through runner, ingress, sync dispatch, and API routes; return explicit numeric HTTP statuses for failed, blocked, exceptional, and timed-out tasks
+- Route local runner execution through the same outcome contract without creating task records or publishing subtasks
+- Coerce Symbol function names to strings for Sequel task preflight lookups; log sync-dispatch cleanup failures without masking the dispatch result
+- Consume the event names actually emitted (task.completed/task.failed, rbac.denied) in alerts, metrics, and chat notifications; keep the alert.fired envelope name and record its cause as trigger_event
+- Register safety gauges once, refresh them on the gauge cycle, and clear expired or restarted gauges on reset
+- Report LLM provider availability from one inventory snapshot in /api/stats
+- Resolve implicit secret access against the current trusted process identity (verified/authenticated canonical name), keeping Kerberos precedence and shared namespaces
+- Share one in-flight result across concurrent identity group fetches, preserving stale-cache access and propagating fetch failures to all waiters
+- Log identity broker shutdown and lease-renewal failures through structured logging instead of swallowing them or writing to process streams
+- Remove the digital-worker consent sync that invoked a nonexistent consent runner; the registry remains the consent-policy owner
+- Preserve literal subprocess arguments for Python discovery, package management, Git directories, and editor launches
+- Fix NoMethodError crash in `legion fleet setup` gem-install progress output (Formatter has no `output` method)
+- Canonicalize runner outcome statuses to the transport task-status set (timeout to task.expired, short statuses and non-2xx codes to task.failed); status updates no longer hang retrying non-canonical values
+- Deliver the full message as kwargs to local runner execution, matching main, and stop local execution from writing task state
+- Reference the namespaced Legion::LLM::Call::DaemonClient in the chat CLI
+- Require legion/json and legion/settings on the CLI and standalone Service entry paths, fixing NameErrors in legionio version --json and Kerberos auth
+- Carry the original message_id, correlation_id, and reply_to across subscription retry republish
+- Run authored YAML `type: script` commands through /bin/sh for complete glob and multiline semantics, keeping invocation values on stdin
+- Preserve interrupts raised during Chat/Plan formatter initialization instead of routing them into connection and session cleanup that has not started
+- Accumulate per-model usage in daemon chat responses and use the namespaced Legion::LLM::Call::DaemonClient
+- Read the Apollo team-memory response envelope ({success, entries}) instead of a bare entry array
+- Migrate chat status tools to the current legion-llm APIs: Inventory.snapshot/instances/models, Metering::Recorder, Scheduling::Batch, and Quality::ShadowEval; model comparison reads configured pricing from settings
+- Make Readiness status updates atomic under concurrent boot and reload transitions
+
+### Removed
+- Remove the obsolete arbitrage and escalation chat tools whose backing LLM features no longer exist
+
+### Dependencies
+- Require `legion-crypt >= 1.6.2` for audience-enforced JWKS verification
+- Require `legion-llm >= 0.16.41` for the current inventory, metering, scheduling, and daemon-client contracts
+- Require `legion-rbac >= 0.3.5` in the test group for the SAML claims mapper
+
 ## [1.9.52] - 2026-08-07
 ### Fixed
 - `/api/stats` + `legion llm status` now report routing on and read circuit state from Inventory SSOT; removed dead `Discovery::System/Ollama` guards and retargeted CLI discovery at `Inventory::Discovery::System`

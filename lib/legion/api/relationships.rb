@@ -1,5 +1,8 @@
 # frozen_string_literal: true
 
+require 'legion/workflow/loader'
+require 'legion/api/chains'
+
 module Legion
   class API < Sinatra::Base
     module Routes
@@ -14,10 +17,12 @@ module Legion
             Legion::Logging.debug "API: POST /api/relationships params=#{params.keys}"
             require_data!
             body = parse_request_body
-            id = Legion::Data::Model::Relationship.insert(body)
-            record = Legion::Data::Model::Relationship[id]
+            result = Legion::Workflow::Loader.new.create_relationship(attributes: body, expected_revision: body.delete(:expected_revision))
+            Legion::API::Routes::Chains.require_graph_write!(context: self, result: result)
+            record = result.fetch(:record)
+            id = record[:id]
             Legion::Logging.info "API: created relationship #{id}"
-            json_response(record.values, status_code: 201)
+            json_response(record, status_code: 201)
           end
 
           app.get '/api/relationships/:id' do
@@ -29,18 +34,19 @@ module Legion
           app.put '/api/relationships/:id' do
             Legion::Logging.debug "API: PUT /api/relationships/#{params[:id]} params=#{params.keys}"
             require_data!
-            record = find_or_halt(Legion::Data::Model::Relationship, params[:id])
             body = parse_request_body
-            record.update(body)
-            record.refresh
+            result = Legion::Workflow::Loader.new.update_relationship(relationship_id: params[:id].to_i, attributes: body,
+                                                                      expected_revision: body.delete(:expected_revision))
+            Legion::API::Routes::Chains.require_graph_write!(context: self, result: result)
             Legion::Logging.info "API: updated relationship #{params[:id]}"
-            json_response(record.values)
+            json_response(result.fetch(:record))
           end
 
           app.delete '/api/relationships/:id' do
             require_data!
-            record = find_or_halt(Legion::Data::Model::Relationship, params[:id])
-            record.delete
+            result = Legion::Workflow::Loader.new.delete_relationship(relationship_id:   params[:id].to_i,
+                                                                      expected_revision: params[:expected_revision])
+            Legion::API::Routes::Chains.require_graph_write!(context: self, result: result)
             Legion::Logging.info "API: deleted relationship #{params[:id]}"
             json_response({ deleted: true })
           end

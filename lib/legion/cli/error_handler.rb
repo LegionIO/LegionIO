@@ -75,13 +75,13 @@ module Legion
       def wrap(error)
         pattern = PATTERNS.find { |p| error.message.match?(p[:match]) }
         unless pattern
-          handle_exception(error, level: :error, handled: true, operation: :wrap_cli_error, matched: false) if logging_available?
-          log.error("[CLI] unhandled error: #{error.class} - #{error.message}") if logging_available?
+          handle_exception(error, level: :error, handled: true, operation: :wrap_cli_error, matched: false)
+          log.error("[CLI] unhandled error: #{error.class} - #{error.message}")
           return error
         end
 
-        handle_exception(error, level: :warn, handled: true, operation: :wrap_cli_error, code: pattern[:code]) if logging_available?
-        log.warn("[CLI] matched error pattern :#{pattern[:code]} - #{error.message}") if logging_available?
+        handle_exception(error, level: :warn, handled: true, operation: :wrap_cli_error, code: pattern[:code])
+        log.warn("[CLI] matched error pattern :#{pattern[:code]} - #{error.message}")
         Error.actionable(
           code:        pattern[:code],
           message:     "#{pattern[:message]}: #{error.message}",
@@ -96,10 +96,6 @@ module Legion
         error.suggestions.each do |suggestion|
           puts "  #{formatter.colorize('>', :label)} #{suggestion}"
         end
-      end
-
-      def logging_available?
-        defined?(Legion::Logging)
       end
     end
   end

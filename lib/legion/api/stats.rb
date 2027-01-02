@@ -10,6 +10,7 @@ module Legion
           app.get '/api/stats' do
             result = {}
             result[:extensions]  = Routes::Stats.collect_extensions
+            result[:mind_growth] = Routes::Stats.collect_mind_growth
             result[:gaia]        = Routes::Stats.collect_gaia
             result[:transport]   = Routes::Stats.collect_transport
             result[:cache]       = Routes::Stats.collect_cache
@@ -42,6 +43,50 @@ module Legion
           rescue StandardError => e
             { error: e.message }
           end
+
+          # Observe the running extension only. No discovery, operator canary,
+          # model dispatch or proposal payload belongs on this stats route.
+          def collect_mind_growth
+            return { available: false } unless defined?(Legion::Extensions::MindGrowth::Client)
+
+            growth = Legion::Settings.dig(:extensions, :mind_growth)
+            return { available: false } unless growth in { enabled: true, autonomous_build: true, canary: nil }
+
+            enrollment = growth.dig(:local_verification, :enrollment)
+            return { available: false } unless enrollment.is_a?(Hash) || growth.dig(:contract_preparation, :route)
+
+            current = Legion::Extensions::MindGrowth::Client.new.growth_status
+            status = current[:reactor]
+            enrollment_status = current[:enrollment].slice(:status, :reason) if current[:enrollment].is_a?(Hash)
+            unless status in { available: true, controller: Hash, trials: Array => trials }
+              unavailable = { available: false }
+              unavailable[:enrollment] = enrollment_status if enrollment_status && !enrollment_status.empty?
+              return unavailable
+            end
+
+            observations = [status[:controller], *trials]
+            report = { available: true, bound_trials: trials.size, reserved_trials: trials.count { |trial| trial[:reserved] == true },
+                       reported_gains: observations.count { |row| row.dig(:gain, :reported) == true },
+                       usage: observations.map { |row| growth_usage(row: row) } }
+            report[:enrollment] = enrollment_status if enrollment_status && !enrollment_status.empty?
+            waiting = status.dig(:scheduler, :waiting)
+            report[:waiting] = { reason: waiting[:reason], awaiting_preparation: Array(waiting[:awaiting_preparation]).size } if waiting.is_a?(Hash)
+            pairs = trials.filter_map { |trial| trial[:comparison] }
+            unless pairs.empty?
+              report[:comparisons] = { unassessed:     pairs.count { |pair| pair[:status] == 'unassessed' },
+                                       changed_inputs: pairs.count { |pair| pair[:causal_input_change] == true } }
+            end
+            report
+          rescue StandardError => e
+            handle_exception(e, level: :warn, operation: :collect_mind_growth_stats)
+            { available: false }
+          end
+
+          def growth_usage(row:)
+            { requests: row.dig(:model_invocations, :count), observed_tokens: row.dig(:tokens, :observed_total_tokens),
+              complete: row.dig(:tokens, :coverage_complete) == true, reserved: row[:reserved] == true }
+          end
+          private :growth_usage
 
           def collect_gaia
             return { started: false } unless defined?(Legion::Gaia) && Legion::Gaia.respond_to?(:started?) && Legion::Gaia.started?
@@ -139,23 +184,17 @@ module Legion
             info[:default_provider] = s[:default_provider]
             info[:pipeline_enabled] = s[:pipeline_enabled] == true
 
-            if defined?(Legion::LLM::Router) # legit optional-gem guard (standards §6): legion-llm may be absent
+            if defined?(Legion::LLM::Router) && defined?(Legion::LLM::Inventory)
+              snapshot = Legion::LLM::Inventory.snapshot
               info[:routing_enabled] = true
-              info[:provider_health] = Legion::LLM::Inventory.lanes.each_with_object({}) do |lane, h|
-                key = "#{lane[:provider_family]}/#{lane[:instance_id]}"
-                h[key] = { circuit: lane.dig(:health, :circuit_state)&.to_s }
-              rescue StandardError => e
-                handle_exception(e, level: :warn, operation: 'api.stats.provider_health', lane: lane[:id])
-                next # skip the malformed lane, but the failure is logged + published, not swallowed
+              info[:provider_health] = Legion::LLM::Inventory.instances(snapshot: snapshot).each_with_object({}) do |instance, health|
+                key = "#{instance[:provider_family]}/#{instance[:instance_id]}"
+                health[key] = { availability: instance[:availability].to_s }
               end
             else
               info[:routing_enabled] = false
             end
 
-            if defined?(Legion::LLM::ConversationStore)
-              store = Legion::LLM::ConversationStore
-              info[:conversations] = store.respond_to?(:size) ? store.size : nil
-            end
             info
           rescue StandardError => e
             handle_exception(e, level: :warn, operation: 'api.stats.collect_llm')

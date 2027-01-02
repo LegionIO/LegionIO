@@ -142,8 +142,6 @@ module Legion
         end
 
         def settings_timeout
-          return APPROVAL_TIMEOUT_SECONDS unless defined?(Legion::Settings)
-
           Legion::Settings.dig(:digital_worker, :approval_timeout_seconds) || APPROVAL_TIMEOUT_SECONDS
         end
 
@@ -173,11 +171,11 @@ module Legion
         end
 
         def log_info(msg)
-          Legion::Logging.info "[registration] #{msg}" if defined?(Legion::Logging)
+          Legion::Logging.info "[registration] #{msg}"
         end
 
         def log_debug(msg)
-          Legion::Logging.debug "[registration] #{msg}" if defined?(Legion::Logging)
+          Legion::Logging.debug "[registration] #{msg}"
         end
       end
     end

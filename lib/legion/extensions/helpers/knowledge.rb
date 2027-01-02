@@ -64,8 +64,6 @@ module Legion
         # Override to set a custom default query scope for this extension.
         # Resolution: LEX override -> Settings[:apollo][:local][:default_query_scope] -> :all
         def knowledge_default_scope
-          return :all unless defined?(Legion::Settings)
-
           scope = Legion::Settings.dig(:apollo, :local, :default_query_scope)
           scope ? scope.to_sym : :all
         rescue StandardError
@@ -93,7 +91,7 @@ module Legion
 
         def query_local(text:, limit:, **)
           unless local_available?
-            Legion::Logging.debug 'query_knowledge(:local) called but Apollo::Local is not available' if defined?(Legion::Logging)
+            Legion::Logging.debug 'query_knowledge(:local) called but Apollo::Local is not available'
             return { success: false, error: :apollo_not_available }
           end
 
@@ -102,7 +100,7 @@ module Legion
 
         def query_global(text:, limit:, **)
           unless global_available?
-            Legion::Logging.debug 'query_knowledge(:global) called but Apollo is not available' if defined?(Legion::Logging)
+            Legion::Logging.debug 'query_knowledge(:global) called but Apollo is not available'
             return { success: false, error: :apollo_not_available }
           end
 

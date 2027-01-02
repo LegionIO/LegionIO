@@ -13,12 +13,12 @@ module Legion
         settings = begin
           Legion::Settings.dig(:telemetry, :open_inference)
         rescue StandardError => e
-          Legion::Logging.debug "OpenInference#open_inference_enabled? failed to read settings: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.debug "OpenInference#open_inference_enabled? failed to read settings: #{e.message}"
           {}
         end
         settings.is_a?(Hash) ? settings.fetch(:enabled, true) : true
       rescue StandardError => e
-        Legion::Logging.debug "OpenInference#open_inference_enabled? failed: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.debug "OpenInference#open_inference_enabled? failed: #{e.message}"
         false
       end
 
@@ -26,12 +26,12 @@ module Legion
         settings = begin
           Legion::Settings.dig(:telemetry, :open_inference)
         rescue StandardError => e
-          Legion::Logging.debug "OpenInference#include_io? failed to read settings: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.debug "OpenInference#include_io? failed to read settings: #{e.message}"
           {}
         end
         settings.is_a?(Hash) ? settings.fetch(:include_input_output, true) : true
       rescue StandardError => e
-        Legion::Logging.debug "OpenInference#include_io? failed: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.debug "OpenInference#include_io? failed: #{e.message}"
         true
       end
 
@@ -39,12 +39,12 @@ module Legion
         settings = begin
           Legion::Settings.dig(:telemetry, :open_inference)
         rescue StandardError => e
-          Legion::Logging.debug "OpenInference#truncate_limit failed to read settings: #{e.message}" if defined?(Legion::Logging)
+          Legion::Logging.debug "OpenInference#truncate_limit failed to read settings: #{e.message}"
           {}
         end
         settings.is_a?(Hash) ? settings.fetch(:truncate_values_at, DEFAULT_TRUNCATE) : DEFAULT_TRUNCATE
       rescue StandardError => e
-        Legion::Logging.debug "OpenInference#truncate_limit failed: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.debug "OpenInference#truncate_limit failed: #{e.message}"
         DEFAULT_TRUNCATE
       end
 
@@ -217,7 +217,7 @@ module Legion
         span.set_attribute('gen_ai.response.finish_reason', result[:stop_reason].to_s) if result[:stop_reason]
         span.set_attribute('gen_ai.response.model', result[:model].to_s) if result[:model]
       rescue StandardError => e
-        Legion::Logging.debug "OpenInference#annotate_llm_result failed: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.debug "OpenInference#annotate_llm_result failed: #{e.message}"
         nil
       end
 
@@ -227,7 +227,7 @@ module Legion
         val = result.is_a?(Hash) ? result.to_json : result.to_s
         span.set_attribute('output.value', truncate_value(val))
       rescue StandardError => e
-        Legion::Logging.debug "OpenInference#annotate_output failed: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.debug "OpenInference#annotate_output failed: #{e.message}"
         nil
       end
 
@@ -238,7 +238,7 @@ module Legion
         span.set_attribute('eval.passed', result[:passed]) unless result[:passed].nil?
         span.set_attribute('eval.explanation', result[:explanation]) if result[:explanation]
       rescue StandardError => e
-        Legion::Logging.debug "OpenInference#annotate_eval_result failed: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.debug "OpenInference#annotate_eval_result failed: #{e.message}"
         nil
       end
 
@@ -249,7 +249,7 @@ module Legion
         span.set_attribute('guardrail.score', result[:score]) unless result[:score].nil?
         span.set_attribute('output.value', truncate_value(result[:explanation].to_s)) if include_io? && result[:explanation]
       rescue StandardError => e
-        Legion::Logging.debug "OpenInference#annotate_guardrail_result failed: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.debug "OpenInference#annotate_guardrail_result failed: #{e.message}"
         nil
       end
     end

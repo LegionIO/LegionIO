@@ -63,6 +63,18 @@ RSpec.describe Legion::Tools::Base do
       result = tool_class.text_response('raw text')
       expect(result[:content].first[:text]).to eq('raw text')
     end
+
+    it 'preserves the complete content and marks an explicit runner failure' do
+      data = { success: false, turns: 1, transcript: ['partial finding'], error: { code: 'history_unavailable' } }.freeze
+
+      expect(tool_class.text_response(data)).to eq(content: [{ type: 'text', text: Legion::JSON.dump(data) }], error: true)
+    end
+
+    it 'does not reinterpret text or individual rows as a failed operation' do
+      ['{"success":false}', [{ success: false }], { success: true, results: [{ success: false }] }].each do |item|
+        expect(tool_class.text_response(item)).not_to have_key(:error)
+      end
+    end
   end
 
   describe '.error_response' do

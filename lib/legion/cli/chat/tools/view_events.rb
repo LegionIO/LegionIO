@@ -42,7 +42,7 @@ module Legion
           rescue Errno::ECONNREFUSED
             'Legion daemon not running (cannot reach events API).'
           rescue StandardError => e
-            Legion::Logging.warn("ViewEvents#execute failed: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.warn("ViewEvents#execute failed: #{e.message}")
             "Error fetching events: #{e.message}"
           end
 
@@ -78,8 +78,6 @@ module Legion
           end
 
           def self.api_port
-            return DEFAULT_PORT unless defined?(Legion::Settings)
-
             Legion::Settings[:api]&.dig(:port) || DEFAULT_PORT
           rescue StandardError
             DEFAULT_PORT

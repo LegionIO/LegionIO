@@ -48,11 +48,9 @@ module Legion
           end
 
           def extension_settings(extension_name)
-            return nil unless defined?(Legion::Settings)
-
             Legion::Settings[:extensions]&.[](extension_name.to_sym)
           rescue StandardError => e
-            Legion::Logging.warn("ExtensionToolLoader#extension_settings failed for #{extension_name}: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.warn("ExtensionToolLoader#extension_settings failed for #{extension_name}: #{e.message}")
             nil
           end
 
@@ -84,7 +82,7 @@ module Legion
               ext_path = "#{gem_spec.gem_dir}/lib/legion/extensions/#{name}"
               [name, ext_path]
             rescue Gem::MissingSpecError => e
-              Legion::Logging.debug("ExtensionToolLoader#loaded_extension_paths gem not found for #{name}: #{e.message}") if defined?(Legion::Logging)
+              Legion::Logging.debug("ExtensionToolLoader#loaded_extension_paths gem not found for #{name}: #{e.message}")
               nil
             end&.compact || []
           end

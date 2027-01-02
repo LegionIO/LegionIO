@@ -46,7 +46,7 @@ module Legion
           write_paths: declared[:write_paths]
         }
       rescue StandardError => e
-        Legion::Logging.warn "API#build_catalog_permissions failed for #{name}: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.warn "API#build_catalog_permissions failed for #{name}: #{e.message}"
         { sandbox: Legion::Extensions::Permissions.sandbox_path(name), read_paths: [], write_paths: [] }
       end
 
@@ -63,7 +63,7 @@ module Legion
           }]
         end
       rescue StandardError => e
-        Legion::Logging.warn "API#build_catalog_runners failed for #{name}: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.warn "API#build_catalog_runners failed for #{name}: #{e.message}"
         {}
       end
 
@@ -77,7 +77,7 @@ module Legion
           { intent: pattern[:intent_text], tool_chain: pattern[:tool_chain], confidence: pattern[:confidence] }
         end
       rescue StandardError => e
-        Legion::Logging.warn "API#build_catalog_known_intents failed for #{name}: #{e.message}" if defined?(Legion::Logging)
+        Legion::Logging.warn "API#build_catalog_known_intents failed for #{name}: #{e.message}"
         []
       end
     end

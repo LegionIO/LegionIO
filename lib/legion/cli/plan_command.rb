@@ -1,11 +1,16 @@
 # frozen_string_literal: true
 
 require 'thor'
+require 'legion/logging/helper'
+require 'legion/exception'
+require 'legion/cli/error'
 require 'legion/cli/output'
 
 module Legion
   module CLI
     class Plan < Thor
+      include Legion::Logging::Helper
+
       def self.exit_on_failure?
         true
       end
@@ -19,27 +24,32 @@ module Legion
       class_option :no_markdown, type: :boolean, default: false, desc: 'Disable markdown rendering'
 
       desc 'interactive', 'Start plan mode (read-only exploration)'
-      def interactive
+      def interactive(**)
         out = formatter
-        setup_connection
+        begin
+          setup_connection
 
-        chat_obj = create_plan_chat
-        system_prompt = build_plan_prompt
+          chat_obj = create_plan_chat
+          system_prompt = build_plan_prompt
 
-        require 'legion/cli/chat/session'
-        @session = Chat::Session.new(chat: chat_obj, system_prompt: system_prompt)
+          require 'legion/cli/chat/session'
+          @session = Legion::CLI::Chat::Session.new(chat: chat_obj, system_prompt: system_prompt)
 
-        out.header("Legion Plan Mode (#{@session.model_id})")
-        puts out.dim('  Read-only exploration. No file writes or shell commands.')
-        puts out.dim('  Type /save to save plan, /quit to exit')
-        puts
+          out.header("Legion Plan Mode (#{@session.model_id})")
+          puts out.dim('  Read-only exploration. No file writes or shell commands.')
+          puts out.dim('  Type /save to save plan, /quit to exit')
+          puts
 
-        plan_repl(out)
-      rescue Interrupt
-        puts
-        puts out.dim('Interrupted.')
-      ensure
-        Connection.shutdown
+          plan_repl(out: out)
+        rescue Interrupt => e
+          Legion::Exception::PrivateError.isolate(error: e, message: 'Plan interrupted') do |failure|
+            handle_exception(failure, level: :warn, operation: :interactive_plan, error_class: failure.error_class)
+          end
+          puts
+          puts out.dim('Interrupted.')
+        ensure
+          Legion::CLI::Connection.shutdown
+        end
       end
       default_task :interactive
 
@@ -100,16 +110,16 @@ module Legion
           require 'legion/cli/chat/markdown_renderer'
           Chat::MarkdownRenderer.render(text, color: out.color_enabled)
         rescue LoadError => e
-          Legion::Logging.debug("PlanCommand#render_response markdown_renderer not available: #{e.message}") if defined?(Legion::Logging)
+          Legion::Logging.debug("PlanCommand#render_response markdown_renderer not available: #{e.message}")
           text
         end
 
-        def plan_repl(out)
+        def plan_repl(out:, **)
           require 'reline'
           @plan_buffer = String.new
 
           loop do
-            line = Reline.readline("\001\e[38;2;100;200;100m\002plan\001\e[0m\002 > ", true)
+            line = ::Reline.readline("\001\e[38;2;100;200;100m\002plan\001\e[0m\002 > ", true)
             break if line.nil?
 
             stripped = line.strip
@@ -130,17 +140,25 @@ module Legion
             print out.dim(' > ')
 
             buffer = String.new
-            @session.send_message(stripped) { |chunk| buffer << chunk.content if chunk.content }
+            @session.send_message(message: stripped) { |chunk| buffer << chunk.content if chunk.content }
             @plan_buffer << "\n\n#{buffer}" unless buffer.empty?
             print render_response(buffer, out)
             puts
             puts
-          rescue Interrupt
+          rescue Interrupt => e
+            Legion::Exception::PrivateError.isolate(error: e, message: 'Plan turn interrupted') do |failure|
+              handle_exception(failure, level: :warn, operation: :plan_turn, error_class: failure.error_class)
+            end
             puts
             next
-          rescue StandardError => e
+          rescue FrozenError
+            raise
+          rescue Legion::CLI::Error, Legion::CLI::Chat::Session::BudgetExceeded, RuntimeError, SystemCallError, IOError => e
+            report = Legion::Exception::PrivateError.isolate(error: e, message: 'Plan turn failed') do |failure|
+              handle_exception(failure, level: :error, operation: :plan_turn, error_class: failure.error_class)
+            end
             puts
-            out.error("Error: #{e.message}")
+            out.error(report.message)
             puts
           end
 

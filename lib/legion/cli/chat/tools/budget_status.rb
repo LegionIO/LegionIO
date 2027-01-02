@@ -31,7 +31,7 @@ module Legion
             else format_status
             end
           rescue StandardError => e
-            Legion::Logging.warn("BudgetStatus#execute failed: #{e.message}") if defined?(Legion::Logging)
+            Legion::Logging.warn("BudgetStatus#execute failed: #{e.message}")
             "Error checking budget: #{e.message}"
           end
 
@@ -83,7 +83,7 @@ module Legion
           def self.cost_summary
             return empty_summary unless cost_tracker_available?
 
-            Legion::LLM::CostTracker.summary
+            Legion::LLM::Metering::Recorder.summary
           end
 
           def self.budget_guard_available?
@@ -91,7 +91,7 @@ module Legion
           end
 
           def self.cost_tracker_available?
-            defined?(Legion::LLM::CostTracker)
+            defined?(Legion::LLM::Metering::Recorder)
           end
 
           def self.llm_available?
