@@ -108,6 +108,7 @@ RSpec.describe 'Ingress tracked local operations' do
     expect(Legion::JSON.load(task[:results])).to eq(success: true, value: 'local-only')
     expect(result.dig(:result, :context)).to include(principal_type: :human, principal_source: :process, operation_owner: :process)
     expect(result.dig(:result, :context)[:principal_id]).to start_with('process:')
+    expect(result.dig(:result, :context)[:function_id]).to eq(task[:function_id])
     expect(result.dig(:result, :context)).not_to have_key(:principal_authenticated)
   end
 
@@ -172,6 +173,18 @@ RSpec.describe 'Ingress tracked local operations' do
     task = Legion::Data::Model::Task[result.fetch(:task_id)]
     expect(result).to include(success: true, status: 'task.completed', task_id: task.id)
     expect(task.values).to include(tenant_id: nil, parent_id: nil, master_id: nil, relationship_id: nil)
+    expect(result.dig(:result, :context)[:function_id]).to eq(task[:function_id])
+  end
+
+  it 'uses the server-resolved Function ID instead of a caller payload value' do
+    result = Legion::Ingress.run(
+      payload: { value: 'immutable-destination', function_id: 999 }, runner_class: runner.name, function: 'execute',
+      source: 'api', local_operation: true
+    )
+
+    task = Legion::Data::Model::Task[result.fetch(:task_id)]
+    expect(result.dig(:result, :context)[:function_id]).to eq(task[:function_id])
+    expect(result.dig(:result, :context)[:function_id]).not_to eq(999)
   end
 
   it 'refuses an unregistered local target before creating a task or invoking the runner' do

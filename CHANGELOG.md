@@ -1,5 +1,10 @@
 # Legion Changelog
 
+## [1.9.106] - 2027-01-01
+
+### Fixed
+- Carry the active registered Function ID resolved by the Host into explicit LOCAL Runner context before invocation, so immutable owner destinations compare against the same persisted task target without trusting caller metadata.
+
 ## [1.9.105] - 2027-01-01
 
 ### Added

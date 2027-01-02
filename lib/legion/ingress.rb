@@ -235,7 +235,7 @@ module Legion
         return { hold: local_operation_hold(reason: :operation_owner_unavailable) } unless context
 
         { local_dispatch: true, runner_class: target.fetch(:runner_module), check_subtask: false, generate_task: true,
-          local_context: context, local_operation: true }
+          local_context: context.merge(function_id: target.fetch(:function)[:id]), local_operation: true }
       end
 
       def resolved_runner_class(runner_class)

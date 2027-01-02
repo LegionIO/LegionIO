@@ -90,7 +90,7 @@ RSpec.describe 'unbound task request identity' do
     expect(Legion::Ingress).not_to receive(:run)
 
     post '/api/tasks', Legion::JSON.dump({ runner_class: 'UnboundRunner', function: 'work', local_operation: true,
-                                           tenant_id: 'caller-tenant' }), 'CONTENT_TYPE' => 'application/json'
+                                           tenant_id: 'caller-tenant', function_id: 999 }), 'CONTENT_TYPE' => 'application/json'
 
     expect(last_response.status).to eq(422)
     expect(Legion::JSON.load(last_response.body).dig(:error, :code)).to eq('invalid_task_metadata')
