@@ -17,6 +17,11 @@ module Legion
   module Runner
     extend Legion::Logging::Helper
 
+    LOCAL_BOUND_CONTEXT_FIELDS = %i[
+      function_id tenant_id chain_id local_operation entry_binding parent_id master_id relationship_id
+      principal_id principal_type originating_principal_id originating_principal_type principal_source principal_authenticated operation_owner
+    ].freeze
+
     def self.run(runner_class:, function:, task_id: nil, args: nil, check_subtask: true, generate_task: true, parent_id: nil, master_id: nil, catch_exceptions: false, **opts) # rubocop:disable Layout/LineLength, Metrics/ParameterLists
       started_at = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
       lex_tag = derive_lex_tag(runner_class)
@@ -116,7 +121,9 @@ module Legion
 
     def self.prepare_managed_execution(runner_class:, function:, args:, task_context:, **details)
       task_id, options = details.values_at(:task_id, :options)
-      return { held: false } unless managed_execution?(runner_class: runner_class, function: function, task_id: task_id, options: options)
+      context_options = options.merge(task_context.slice(:parent_id, :master_id, :relationship_id))
+      return { held: false } unless managed_execution?(runner_class: runner_class, function: function, task_id: task_id, args: args,
+                                                       options: context_options)
       return { held: true, response: managed_entry_hold(task_id: task_id) } if task_id.nil?
 
       claim = claim_managed_execution(task_context: task_context, args: args)
@@ -128,10 +135,26 @@ module Legion
     end
     private_class_method :prepare_managed_execution
 
-    def self.managed_execution?(runner_class:, function:, task_id:, options:)
+    def self.managed_execution?(runner_class:, function:, task_id:, args:, options:)
+      return false if local_bound_source?(runner_class: runner_class, function: function, task_id: task_id, args: args, options: options)
+
       managed_entry?(runner_class: runner_class, function: function, options: options) || Legion::Runner::Status.managed_task?(task_id: task_id)
     end
     private_class_method :managed_execution?
+
+    def self.local_bound_source?(runner_class:, function:, task_id:, args:, options:)
+      return false unless options[:local_bound_task] == true
+
+      context = Legion::Runner::Status.local_bound_source_context(task_id: task_id, args: args) ||
+                Legion::Runner::Status.local_bound_child_context(task_id: task_id, args: args)
+      return false unless context
+      return false unless context[:runner_class] == runner_class.to_s && context[:function] == function.to_s
+
+      LOCAL_BOUND_CONTEXT_FIELDS.all? do |field|
+        !context.key?(field) || options[field] == context[field]
+      end
+    end
+    private_class_method :local_bound_source?
 
     def self.ensure_task_id(task_id:, generate_task:, runner_class:, function:, **details)
       return task_id unless task_id.nil? && generate_task

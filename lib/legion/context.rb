@@ -63,6 +63,7 @@ module Legion
           :task_id, :parent_id, :master_id, :relationship_id, :function_id, :conversation_id, :chain_id, :function, :runner_class,
           :principal_id, :principal_type, :originating_principal_id, :originating_principal_type, :principal_source, :principal_authenticated,
           :operation_owner,
+          :local_operation,
           :tenant_id, :worker_id, :correlation_id,
           :source, :deadline, :schedule_id, :occurrence_id, :definition_version, :attempt_id, :execution_token
         ).compact

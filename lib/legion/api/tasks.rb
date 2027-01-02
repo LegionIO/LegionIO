@@ -108,7 +108,8 @@ module Legion
         def self.invoke_task_request(body:, runner_class:, function:, env:, local_operation: false)
           declaration = Legion::Runner.declared_entry_binding(runner_class: runner_class, function: function)
           if local_operation
-            return INVALID_TASK_METADATA unless declaration.nil? && valid_local_task_metadata?(body: body)
+            return INVALID_TASK_METADATA unless valid_local_task_metadata?(body: body)
+            return INVALID_TASK_METADATA unless Legion::Ingress.local_operation_entry_binding_allowed?(runner_class: runner_class, function: function)
 
             if verified_authenticated_request?(env: env)
               with_request_context(env: env, verified: true) do |metadata|

@@ -140,6 +140,43 @@ RSpec.describe Legion::Runner, 'managed execution claims' do
     expect(@task.refresh[:status]).to eq('task.queued')
   end
 
+  it 'runs a verified local bound source without a remote claim and publishes its normal check' do
+    owner = { principal_id: 'process:managed-owner', principal_type: :human, principal_source: :process, operation_owner: :process }
+    local_context = {
+      task_id:       @task.id,
+      function_id:   @function.id,
+      function:      'perform',
+      runner_class:  ManagedClaimRunner.name,
+      tenant_id:     'tenant',
+      chain_id:      @chain.id,
+      entry_binding: binding
+    }.merge(owner)
+    allow(Legion::Runner::Status).to receive(:local_bound_source_context).with(task_id: @task.id, args: { value: 1 }).and_return(local_context)
+    allow(Legion::Runner::Status).to receive(:update).and_return({})
+    expect(@updater).not_to receive(:claim_execution)
+    check = double('check_subtask', publish: nil)
+    expect(Legion::Transport::Messages::CheckSubtask).to receive(:new).with(
+      hash_including(task_id: @task.id, function_id: @function.id, chain_id: @chain.id, entry_binding: binding)
+    ).and_return(check)
+
+    response = described_class.run(
+      runner_class:     ManagedClaimRunner,
+      function:         :perform,
+      task_id:          @task.id,
+      function_id:      @function.id,
+      tenant_id:        'tenant',
+      chain_id:         @chain.id,
+      entry_binding:    binding,
+      **owner,
+      local_bound_task: true,
+      args:             { value: 1 },
+      check_subtask:    true,
+      generate_task:    false
+    )
+
+    expect(response).to include(success: true, status: 'task.completed', task_id: @task.id)
+  end
+
   it 'rejects a forged final argument before asking Tasker to claim the task' do
     expect(@updater).not_to receive(:claim_execution)
     expect(ManagedClaimRunner).not_to receive(:perform)

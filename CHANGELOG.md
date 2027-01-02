@@ -1,5 +1,10 @@
 # Legion Changelog
 
+## [1.9.107] - 2027-01-02
+
+### Added
+- Reopen and validate persisted active local bound roots and children before execution, preserve their native CheckSubtask handoff to Tasker, and expose owner-only remote/local root admission boundaries. Optional registered owner bindings retain ordinary unbound LOCAL execution until a durable owner association is available; callers cannot supply binding or routing metadata.
+
 ## [1.9.106] - 2027-01-01
 
 ### Fixed

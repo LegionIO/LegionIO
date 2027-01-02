@@ -13,6 +13,9 @@ module Legion
   module Runner
     module Status
       TERMINAL_OUTCOME_STATUSES = %w[task.completed task.failed task.exception].freeze
+      LOCAL_BOUND_OWNER_FIELDS = %i[
+        principal_id principal_type originating_principal_id originating_principal_type principal_source principal_authenticated operation_owner
+      ].freeze
 
       extend Legion::Logging::Helper
       extend Legion::Transport::Task::Protocol::Helper
@@ -96,6 +99,48 @@ module Legion
         false
       end
 
+      # A local-only bound root has no remote delivery to claim. It may execute
+      # only after the host reopens the persisted root and proves its active
+      # destination, exact arguments, and complete graph binding.
+      def self.local_bound_source_context(task_id:, args:, **)
+        return unless valid_local_bound_source_input?(task_id: task_id, args: args)
+
+        task = Legion::Data::Model::Task[task_id]
+        binding = local_bound_binding(task: task)
+        return unless local_bound_task_matches?(task: task, binding: binding, args: args)
+
+        target = local_bound_target(task: task, local_only: false)
+        owner = local_bound_owner_context(task: task)
+        return unless target && owner && local_bound_chain?(binding: binding)
+
+        local_bound_context(task: task, binding: binding, target: target, owner: owner)
+      rescue Sequel::Error, Legion::JSON::ParseError
+        nil
+      end
+
+      # Tasker persists a local relationship child with the same complete
+      # binding as its parent and an explicit local delivery marker. Reopen it
+      # before execution; no incoming queue/body metadata can select it.
+      def self.local_bound_child_context(task_id:, args:, **)
+        return unless valid_local_bound_source_input?(task_id: task_id, args: args)
+
+        task = Legion::Data::Model::Task[task_id]
+        payload = local_bound_child_payload(task: task)
+        owner = local_bound_owner_context(task: task)
+        return unless payload && owner && local_bound_child_matches?(task: task, payload: payload, args: args, owner: owner)
+
+        target = local_bound_target(task: task, local_only: false)
+        return unless target && local_bound_chain?(binding: payload.fetch(:entry_binding))
+
+        local_bound_context(task: task, binding: payload.fetch(:entry_binding), target: target, owner: owner).merge(
+          parent_id:       task[:parent_id],
+          master_id:       task[:master_id],
+          relationship_id: task[:relationship_id]
+        )
+      rescue Sequel::Error, Legion::JSON::ParseError
+        nil
+      end
+
       def self.valid_binding_identity?(binding:, task:, task_context:, options:)
         fields = %i[chain_id chain_name root_function_id scope_kind scope_ref tenant_id graph_revision]
         return false unless fields.all? { |field| binding.key?(field) && !binding[field].nil? }
@@ -144,6 +189,209 @@ module Legion
         Legion::JSON.load(Legion::JSON.dump(value)) if value.is_a?(Hash)
       end
       private_class_method :task_payload
+
+      def self.local_bound_binding(task:)
+        payload = task_payload(value: task[:payload])
+        return unless payload.is_a?(Hash) && payload[:entry_binding].is_a?(Hash)
+
+        binding = payload[:entry_binding]
+        required = %i[chain_id chain_name root_function_id scope_kind scope_ref tenant_id graph_revision]
+        return unless (required - binding.keys).empty?
+        return unless %i[chain_id root_function_id].all? { |key| binding[key].is_a?(Integer) && binding[key].positive? }
+        return unless %i[chain_name scope_kind scope_ref].all? { |key| binding[key].is_a?(String) && !binding[key].strip.empty? }
+        return unless binding[:graph_revision].is_a?(String) && binding[:graph_revision].match?(/\A[0-9a-f]{64}\z/)
+
+        return binding if payload.keys == [:entry_binding]
+        return unless local_bound_canonical_root_matches?(task: task, payload: payload, binding: binding)
+
+        binding
+      end
+      private_class_method :local_bound_binding
+
+      def self.local_bound_canonical_root_matches?(task:, payload:, binding:)
+        options = payload[:options]
+        return false unless %w[dynamic local].include?(payload[:message_type]) && options.is_a?(Hash)
+        return false unless options[:local_operation] == true
+        return false unless options[:function_id] == task[:function_id] && options[:tenant_id] == task[:tenant_id]
+        return false unless options[:chain_id] == binding[:chain_id] && options[:args] == task_payload(value: task[:function_args])
+        return false unless options.values_at(:parent_id, :master_id, :relationship_id).all?(&:nil?)
+        return false unless options.values_at(:exchange, :routing_key, :runner_routing_key).all?(&:nil?)
+
+        payload.keys.all? { |key| %i[message_type options entry_binding target_revision].include?(key) }
+      end
+      private_class_method :local_bound_canonical_root_matches?
+
+      def self.valid_local_bound_source_input?(task_id:, args:)
+        task_id.is_a?(Integer) && task_id.positive? && args.is_a?(Hash) && Legion::Settings[:data][:connected]
+      end
+      private_class_method :valid_local_bound_source_input?
+
+      def self.local_bound_task_matches?(task:, binding:, args:)
+        task && binding && task[:parent_id].nil? && task[:relationship_id].nil? && task[:status] == 'task.queued' &&
+          task_payload(value: task[:function_args]) == task_payload(value: args) &&
+          binding[:root_function_id] == task[:function_id] && binding[:tenant_id] == task[:tenant_id]
+      end
+      private_class_method :local_bound_task_matches?
+
+      def self.local_bound_target(task:, local_only: true)
+        function = Legion::Data::Model::Function[task[:function_id]]
+        runner = function&.runner
+        extension = runner&.extension
+        return unless function && runner && extension
+        return unless [function, runner, extension].all? { |row| row[:active] == true }
+        return unless !local_only || function[:remote_invocable] == false
+        return unless function[:name].is_a?(String) && runner[:namespace].is_a?(String) && !runner[:namespace].empty?
+
+        { function: function, runner: runner }
+      end
+      private_class_method :local_bound_target
+
+      def self.local_bound_chain?(binding:)
+        Legion::Data::Model::Chain.where(id: binding[:chain_id], name: binding[:chain_name], active: true).all.one?
+      end
+      private_class_method :local_bound_chain?
+
+      def self.local_bound_context(task:, binding:, target:, owner:)
+        function, runner = target.values_at(:function, :runner)
+        {
+          task_id:         task[:id],
+          function_id:     function[:id],
+          function:        function[:name],
+          runner_class:    runner[:namespace],
+          tenant_id:       task[:tenant_id],
+          chain_id:        binding[:chain_id],
+          local_operation: true,
+          entry_binding:   freeze_task_metadata(value: binding)
+        }.merge(owner)
+      end
+      private_class_method :local_bound_context
+
+      def self.local_bound_owner_context(task:)
+        payload = task_payload(value: task[:payload])
+        options = payload&.[](:options)
+        return unless options.is_a?(Hash)
+
+        owner = normalized_local_bound_owner(value: options.slice(*LOCAL_BOUND_OWNER_FIELDS))
+        return unless valid_local_bound_owner?(owner: owner)
+
+        freeze_task_metadata(value: owner)
+      end
+      private_class_method :local_bound_owner_context
+
+      def self.normalized_local_bound_owner(value:)
+        return unless value.is_a?(Hash)
+
+        owner = value.dup
+        owner[:principal_type] = local_human_type(value: owner[:principal_type])
+        return unless owner[:principal_type]
+
+        if owner.key?(:originating_principal_type)
+          owner[:originating_principal_type] = local_human_type(value: owner[:originating_principal_type])
+          return unless owner[:originating_principal_type]
+        end
+        owner[:principal_source] = local_owner_source(value: owner[:principal_source])
+        return unless owner[:principal_source]
+
+        if owner.key?(:operation_owner)
+          owner[:operation_owner] = local_process_owner(value: owner[:operation_owner])
+          return unless owner[:operation_owner]
+        end
+        owner
+      end
+      private_class_method :normalized_local_bound_owner
+
+      def self.local_human_type(value:)
+        :human if [:human, 'human'].include?(value)
+      end
+      private_class_method :local_human_type
+
+      def self.local_owner_source(value:)
+        return :process if [:process, 'process'].include?(value)
+        return :jwt if [:jwt, 'jwt'].include?(value)
+        return :kerberos if [:kerberos, 'kerberos'].include?(value)
+
+        :api if [:api, 'api'].include?(value)
+      end
+      private_class_method :local_owner_source
+
+      def self.local_process_owner(value:)
+        :process if [:process, 'process'].include?(value)
+      end
+      private_class_method :local_process_owner
+
+      def self.valid_local_bound_owner?(owner:)
+        local_process_owner?(owner: owner) || local_verified_owner?(owner: owner)
+      end
+      private_class_method :valid_local_bound_owner?
+
+      def self.local_process_owner?(owner:)
+        owner.keys.sort == %i[operation_owner principal_id principal_source principal_type] && owner[:principal_type] == :human &&
+          owner[:principal_source] == :process && owner[:operation_owner] == :process && valid_local_owner_id?(owner[:principal_id])
+      end
+      private_class_method :local_process_owner?
+
+      def self.local_verified_owner?(owner:)
+        required = %i[principal_id principal_type originating_principal_id originating_principal_type principal_source principal_authenticated]
+        owner.keys.sort == required.sort && owner[:principal_authenticated] == true && owner[:principal_type] == :human &&
+          owner[:originating_principal_type] == :human && owner[:principal_id] == owner[:originating_principal_id] &&
+          %i[jwt kerberos api].include?(owner[:principal_source]) && valid_local_owner_id?(owner[:principal_id])
+      end
+      private_class_method :local_verified_owner?
+
+      def self.valid_local_owner_id?(value)
+        value.is_a?(String) && value.valid_encoding? && !value.strip.empty? && value.bytesize <= 512 && !value.match?(/[[:cntrl:]]/)
+      end
+      private_class_method :valid_local_owner_id?
+
+      def self.local_bound_child_payload(task:)
+        payload = task_payload(value: task&.[](:payload))
+        return unless payload.is_a?(Hash) && payload[:message_type] == 'local' && payload[:entry_binding].is_a?(Hash)
+        return unless payload[:relationship_snapshot].is_a?(Hash) && payload[:target_revision].is_a?(String)
+        return unless payload[:child_index].is_a?(Integer) && payload[:child_index] >= 0
+
+        options = payload[:options]
+        return unless options.is_a?(Hash) && options[:local_operation] == true
+        return unless options.values_at(:exchange, :routing_key, :runner_routing_key).all?(&:nil?)
+
+        payload
+      end
+      private_class_method :local_bound_child_payload
+
+      def self.local_bound_child_matches?(task:, payload:, args:, owner:)
+        binding = payload.fetch(:entry_binding)
+        options = payload.fetch(:options)
+        return false unless task && task[:status] == 'task.queued' && task[:parent_id].is_a?(Integer) && task[:relationship_id].is_a?(Integer)
+        return false unless task_payload(value: task[:function_args]) == task_payload(value: args) && options[:args] == task_payload(value: args)
+        return false unless options.values_at(:function_id, :tenant_id, :chain_id) == [task[:function_id], task[:tenant_id], binding[:chain_id]]
+        return false unless options.values_at(:parent_id, :master_id, :relationship_id) ==
+                            [task[:parent_id], task[:master_id], task[:relationship_id]]
+        return false unless binding[:tenant_id] == task[:tenant_id]
+
+        local_bound_child_parent_matches?(task: task, binding: binding, snapshot: payload.fetch(:relationship_snapshot), owner: owner)
+      end
+      private_class_method :local_bound_child_matches?
+
+      def self.local_bound_child_parent_matches?(task:, binding:, snapshot:, owner:)
+        parent = Legion::Data::Model::Task[task[:parent_id]]
+        root = Legion::Data::Model::Task[task[:master_id]]
+        relationship = Legion::Data::Model::Relationship[task[:relationship_id]]
+        return false unless parent && root && relationship && parent[:status] == 'task.completed' && parent[:tenant_id] == task[:tenant_id]
+        return false unless root[:parent_id].nil? && root[:relationship_id].nil? && root[:tenant_id] == task[:tenant_id]
+        return false unless root[:function_id] == binding[:root_function_id] && local_bound_binding(task: root) == binding
+        return false unless local_bound_owner_context(task: root) == owner
+        return false unless [relationship[:chain_id], relationship[:trigger_id], relationship[:action_id], relationship[:active],
+                             relationship[:status], relationship[:relationship_type]] ==
+                            [binding[:chain_id], parent[:function_id], task[:function_id], true, 'active', 'chain']
+
+        relationship_config_matches?(relationship: relationship, snapshot: snapshot)
+      end
+      private_class_method :local_bound_child_parent_matches?
+
+      def self.relationship_config_matches?(relationship:, snapshot:)
+        fields = %i[id chain_id trigger_id action_id name conditions transformation engine delay allow_new_chains active status relationship_type options debug]
+        snapshot.slice(*fields) == relationship.values.slice(*fields)
+      end
+      private_class_method :relationship_config_matches?
 
       def self.committed_execution_claim(task:)
         payload = canonical_task_payload(task: task)
